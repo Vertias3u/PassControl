@@ -143,3 +143,27 @@ describe("ship gate: registered syntax and observed execution", () => {
       title: "B3-06 property", owner: "Kristiyan Ivanov", disposition: "Re-confirm for 2.0" }] })).toEqual([]);
   });
 });
+
+describe("macOS-only security tests skip on Linux only because a Mac job runs them", () => {
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  const macJob = (files: string) => `jobs:\n  keychain-macos:\n    runs-on: macos-latest\n    steps:\n      - run: npx vitest run ${files}\n`;
+  it("accepts a Linux skip of a listed file when a macOS job runs it", async () => {
+    const { macLaneCovers, MAC_LANE_FILES } = await import("./skip-reporter");
+    for (const file of MAC_LANE_FILES) expect(macLaneCovers(file, "linux", macJob(file))).toBe(true);
+  });
+  it("refuses it on a Mac, for an unlisted file, or when no macOS job runs the file", async () => {
+    const { macLaneCovers, MAC_LANE_FILES } = await import("./skip-reporter");
+    const file = MAC_LANE_FILES[0] as string;
+    expect(macLaneCovers(file, "darwin", macJob(file))).toBe(false);
+    expect(macLaneCovers("tests/holds.redis.test.ts", "linux", macJob("tests/holds.redis.test.ts"))).toBe(false);
+    expect(macLaneCovers(file, "linux", macJob("tests/other.test.ts"))).toBe(false);
+    expect(macLaneCovers(file, "linux", macJob(file).replace("macos-latest", "ubuntu-latest"))).toBe(false);
+    expect(macLaneCovers(file, "linux", "")).toBe(false);
+  });
+  it("the real CI file runs every listed file on macOS, on the public repo only", async () => {
+    const { macLaneCovers, MAC_LANE_FILES } = await import("./skip-reporter");
+    for (const file of MAC_LANE_FILES) expect(macLaneCovers(file, "linux", ci), file).toBe(true);
+    // macOS minutes count 10x on private repos; public repos run them free.
+    expect(ci).toMatch(/keychain-macos:\n(?:.*\n)*?\s+if: github\.repository == 'Vertias3u\/PassControl'/);
+  });
+});

@@ -123,6 +123,30 @@ jobs:
           npm audit --audit-level=high
           ./node_modules/.bin/passcontrol --version
 
+  # The Keychain tests drive the real macOS security(1) binary, so they cannot run
+  # on the Linux jobs. verify skips them, and tests/support/skip-reporter.ts
+  # accepts that skip only because this job runs the same file on a Mac.
+  # Public repo only: macOS minutes are free there and count 10x on private repos.
+  keychain-macos:
+    if: github.repository == 'Vertias3u/PassControl'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Keychain security tests (no skips)
+        run: npx vitest run tests/passport-key-store-os.test.ts
+        env:
+          PASSCONTROL_TEST_LANE: unit
+
   local-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
