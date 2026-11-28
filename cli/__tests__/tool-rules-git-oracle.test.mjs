@@ -73,7 +73,11 @@ describe.skipIf(unavailable)("tool rules against real Git global option arity", 
       expect(options.some(({ option }) => option === "-C")).toBe(true);
       expect(options.some(({ option }) => option === "--git-dir")).toBe(true);
       const baseline = run(["push", "-h"]);
-      expect(baseline.status).toBe(129);
+      // Git 2.50 (macOS) exits 129 after -h usage; Git 2.56 exits 0 (as on the
+      // Linux CI runner). Either is help, never a push; every option form
+      // below must exit exactly as the plain one does on this Git.
+      const helpExit = baseline.status;
+      expect([0, 129]).toContain(helpExit);
       expect(baseline.stdout + baseline.stderr).toMatch(/usage: git push/);
       const before = readdirSync(join(cwd, ".git")).sort();
       const rules = parseToolRules({ rules: [{ tool: "Bash", command: "git push*", effect: "deny" }] });
@@ -98,7 +102,7 @@ describe.skipIf(unavailable)("tool rules against real Git global option arity", 
           cases += 1;
           if (pushHelp) {
             reached += 1;
-            expect(result.status, args.join(" ")).toBe(129);
+            expect(result.status, args.join(" ")).toBe(helpExit);
             expect(output).toMatch(/built-in: git push -h/);
             expect(output).not.toMatch(/run_command:.*(?:receive-pack|send-pack|remote-)/);
             const command = ["git", ...form, "push", "origin"].join(" ");
