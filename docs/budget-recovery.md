@@ -270,13 +270,14 @@ over the old, and answers with `ledger_corrected: true` and the
 figures forever, so on a correction it still shows the number you came to
 replace. Both versions are in `admin_audit`.
 
-- `ledger_recorded` — only meaningful beside `state_lost: true`, and the one
-  answer here that needs you to come back. `false` means that write did **not**
-  land, so the rebuild you are about to run will come back short by exactly
-  `applied_tokens` / `applied_microcents`. **Repeat the resolve before
-  rebuilding** — repeating it retries the write, and a replayed resolve of a
-  state-lost hold reports `state_lost` again rather than "already handled",
-  which exists so that this retry works.
+- `ledger_recorded` — whether your `spent` figure is on record in
+  `agent_spend_adjustments`, which is what a later rebuild reads (every `spent`
+  resolve writes it, state lost or not, since 2026-11-25; a `not_spent` writes
+  nothing, as it charges nothing). `false` means that write did **not** land, so
+  a rebuild would come back short by exactly `applied_tokens` /
+  `applied_microcents`. **Repeat the resolve before rebuilding** — repeating it
+  retries the write (a replay of a state-lost hold reports `state_lost` again
+  rather than "already handled", which exists so that this retry works).
 - `unknown_attempt` — no hold record at all, not even a spent one. Either the
   attempt id never existed, or it was resolved more than 15 minutes ago and its
   tombstone has expired. Nothing moved.
@@ -340,7 +341,8 @@ new generation. A generation mismatch refuses admission.
 
 **Open holds survive a rebuild**, deliberately. A rebuild is not a decision
 about them; their estimates simply become the new `reserved:`. Resolve them
-individually.
+individually. (A hold left over from before the rebuild can still be resolved by
+you; only a late settle from the gateway itself is refused across a rebuild.)
 
 The response tells you what it landed on:
 

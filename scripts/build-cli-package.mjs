@@ -128,6 +128,11 @@ function build() {
   execFileSync(tsc, ["-p", "tsconfig.sdk.json"], { cwd: repoRoot, stdio: "inherit" });
   fs.copyFileSync(path.join(repoRoot, "sdk", "README.md"), path.join(outDir, "sdk", "README.md"));
 
+  // The door's portable ESM helper carries its hand-written declarations.
+  for (const file of ["check-mandate.mjs", "check-mandate.d.mts"]) {
+    fs.copyFileSync(path.join(repoRoot, "sdk", file), path.join(outDir, "sdk", file));
+  }
+
   // npm renders the packaged README, so it must be the SAME document GitHub
   // shows: PUBLIC_README.md, which curate-public.sh publishes as the mirror's
   // README.md. The root README.md is the PRIVATE repo's front page, and shipping
@@ -169,6 +174,10 @@ function build() {
   }
   manifest.type = "module";
   manifest.exports = {
+    "./verify": {
+      types: "./sdk/verify.d.ts",
+      import: "./sdk/verify.js",
+    },
     "./sdk": {
       types: "./sdk/index.d.ts",
       import: "./sdk/index.js",

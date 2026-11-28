@@ -1,8 +1,9 @@
+import { testPassport } from "./support/passport-proof";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const RAW_KEY = "sk-ant-api03-super-secret-key-material";
 // A real Ed25519 public key: 32 zero bytes is a small-order point and is refused.
-const PASSPORT_ID = "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw";
+const PASSPORT_ID = testPassport("tenant-a").passportPubkey;
 const NOW = 1_785_520_000_000;
 
 const mocks = vi.hoisted(() => {
@@ -335,6 +336,7 @@ describe("server-side provider model probe", () => {
       label: "imported",
       name: "Imported agent",
       passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
       models: ["claude-sonnet-*"],
     });
 
@@ -367,6 +369,7 @@ describe("server-side provider model probe", () => {
       expect.objectContaining({
         name: "Imported agent",
         passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
         scopes: [{ provider: "anthropic", models: ["claude-sonnet-*"] }],
       }),
       // F1: an imported agent starts with the default daily limit.
@@ -384,6 +387,7 @@ describe("server-side provider model probe", () => {
       label: "imported",
       name: "Imported agent",
       passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
       models: ["claude-a"],
     });
 
@@ -413,6 +417,7 @@ describe("key import secret and tenant boundaries", () => {
       label: "existing key",
       name: "Imported agent",
       passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
       models: probed.models,
     });
 
@@ -443,6 +448,7 @@ describe("key import secret and tenant boundaries", () => {
       label: "foreign",
       name: "Imported agent",
       passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
       models: ["claude-a"],
     });
     await expect(pending).rejects.toThrow("This key import has expired. Start again.");
@@ -476,6 +482,7 @@ describe("key import secret and tenant boundaries", () => {
         label: "foreign",
         name: "Imported agent",
         passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
         models: ["claude-a"],
       })
     ).rejects.toThrow("This key import has expired. Start again.");
@@ -515,6 +522,7 @@ describe("key import secret and tenant boundaries", () => {
       label: "imported",
       name: "Imported agent",
       passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
       models: ["claude-a"],
     };
     await expect(completeKeyImport(args)).resolves.toMatchObject({ provider: "anthropic" });
@@ -539,6 +547,7 @@ describe("key import secret and tenant boundaries", () => {
         label: "imported",
         name: "Imported agent",
         passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-b").passportProof,
         models: ["claude-a"],
       })
     ).rejects.toThrow("This key import has expired. Start again.");
@@ -572,6 +581,7 @@ describe("key import secret and tenant boundaries", () => {
         label: "imported",
         name: "Imported agent",
         passportPubkey: PASSPORT_ID,
+      passportProof: testPassport("tenant-a").passportProof,
         models: ["claude-a"],
       })
     ).rejects.toThrow("Something went wrong. Please try again.");

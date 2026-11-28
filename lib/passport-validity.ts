@@ -30,8 +30,8 @@
 // the better long-term fix; doing it here would put a public-surface change
 // into the mint path, which is not a blast radius this task wants.
 
-/** The states a public surface may report. `expired` is derived, never stored. */
-export type PassportValidity = "active" | "expired" | "suspended" | "revoked" | "unknown";
+/** Public states: expiry is derived here; `stopped` is applied after live stop reads. */
+export type PassportValidity = "active" | "stopped" | "expired" | "suspended" | "revoked" | "unknown";
 
 export interface PassportValidityInput {
   /** The `agents.status` enum value, as stored. */

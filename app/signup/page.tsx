@@ -10,23 +10,23 @@ export default function SignupPage() {
   if (mode === "closed") {
     return (
       <AuthShell
-        eyebrow="Operator access"
-        title="Signups are closed"
-        description="This deployment is not accepting new operator accounts. Existing operators can still sign in."
+        eyebrow="Operator account"
+        title="Sign-ups are closed"
+        description="This deployment is not accepting new accounts. Existing operators can still sign in."
       >
-        <p className="pc-auth-form__switch"><a href="/login">Return to sign in</a></p>
+        <p className="pc-auth-form__switch"><a href="/login">Back to sign in</a></p>
       </AuthShell>
     );
   }
 
   return (
     <AuthShell
-      eyebrow={mode === "invite" ? "Invite-only access" : "Operator signup"}
-      title="Create your control plane"
+      eyebrow={mode === "invite" ? "Invite-only access" : "Operator account"}
+      title="Create an account"
       description={
         mode === "invite"
-          ? "Use the invite issued for this deployment to create an operator account."
-          : "Create an operator account. You may need to confirm your email before signing in."
+          ? "Use the invite code issued for this deployment to create an account."
+          : "Create your PassControl account. You may need to confirm your email before signing in."
       }
       showAccountTerms
     >

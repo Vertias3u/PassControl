@@ -190,8 +190,9 @@ describe("reading Telegram taps", () => {
     update_id: updateId,
     callback_query: {
       id: `cq${updateId}`,
+      from: { id: 555 },
       data,
-      message: { message_id: message, chat: { id: chat }, text: "PassControl asks", ...extra },
+      message: { message_id: message, chat: { id: chat, type: "private" }, text: "PassControl asks", ...extra },
     },
   });
 
@@ -280,5 +281,42 @@ describe("reading Telegram taps", () => {
     m.url = DISCORD;
     expect(await pollTelegramDecisions("tenant-a", 5)).toEqual({ state: "not_telegram" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Telegram approval actor binding", () => {
+  const tap = (action: string, chat: number, type: string | undefined, from: unknown = 555) => ({ update_id: 20,
+    callback_query: { id:"actor-tap", data:`pc${action}:${ID}`, from:{ id:from },
+      message:{ message_id:42,chat:{id:chat,type},text:"PassControl asks" } } });
+  async function poll(update: unknown) {
+    fetchMock.mockImplementation(async (url: string) => url.includes("/getUpdates") ? json({ok:true,result:[update]}) : json({ok:true}));
+    return pollTelegramDecisions("tenant-a",0);
+  }
+  it("accepts Approve in the owner's configured private chat", async () => {
+    expect(await poll(tap("a",555,"private"))).toEqual({state:"ok",decided:1});
+    expect(m.decide).toHaveBeenCalledWith(expect.objectContaining({decision:"approved"}));
+  });
+  it.each([[-555,"group",777],[-555,"supergroup",555],[555,"private",777],[556,"private",555],[555,undefined,555],[555,"private",undefined]])("refuses Approve from chat=%s type=%s tapper=%s", async (chat,type,from) => {
+    const update=tap("a",chat as number,type as string|undefined,from);
+    if (from === undefined) delete (update.callback_query.from as {id?:unknown}).id;
+    expect(await poll(update)).toEqual({state:"ok",decided:0});
+    expect(m.decide).not.toHaveBeenCalled();
+    const reply=fetchMock.mock.calls.find(([url]) => String(url).endsWith("/answerCallbackQuery"));
+    expect(JSON.parse(reply![1].body).text).toMatch(/owner|private|dashboard/i);
+  });
+  it("accepts a group member's Deny through the existing message binding", async () => {
+    m.url=TELEGRAM.replace("555","-555");
+    expect(await poll(tap("d",-555,"supergroup",777))).toEqual({state:"ok",decided:1});
+    expect(m.decide).toHaveBeenCalledWith(expect.objectContaining({decision:"denied",telegram:expect.objectContaining({chat:"-555"})}));
+  });
+  it("does not turn a replayed callback into a second approval", async () => {
+    m.decide.mockResolvedValue({state:"missing"});
+    expect(await poll(tap("a",555,"private"))).toEqual({state:"ok",decided:0});
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/editMessageText"))).toHaveLength(0);
+  });
+  it("offers only Deny in a group destination", () => {
+    const prompt=formatApprovalPrompt("telegram",{...info,offerClear:true},"-555");
+    expect(prompt.reply_markup.inline_keyboard).toEqual([[{text:"Deny",callback_data:`pcd:${ID}`}]]);
+    expect(prompt.text).toMatch(/group|dashboard|Approvals page/i);
   });
 });

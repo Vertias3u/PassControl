@@ -237,6 +237,7 @@ async function main() {
         user_id: userId,
         name: "demo-agent",
         passport_pubkey: DEMO_PASSPORT_ID,
+        passport_owned_at: new Date().toISOString(),
         status: "active",
         budget_tokens: 200000,
         budget_cents: null,

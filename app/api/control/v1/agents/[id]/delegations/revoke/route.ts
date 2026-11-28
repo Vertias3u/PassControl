@@ -6,8 +6,8 @@
 //
 // Permanent: a revocation is never withdrawn (0081). To let a worker go on, the agent
 // delegates to it again. The agent itself is untouched; suspend it to stop it too.
-export const runtime = "edge";
 
+import { readJsonBody } from "@/lib/control/body";
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";
 import { delegationRevokeMetadata, revokeAgentDelegation, revokeAllAgentDelegations } from "@/lib/delegation/manage";
@@ -20,12 +20,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const handler = control("write", async ({ userId, db, params, keyId, requestId, req }) => {
   const id = params.id ?? "";
   if (!UUID_RE.test(id)) return errorResponse(400, "invalid_id", requestId);
-  let body: { jti?: unknown; all?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return errorResponse(400, "invalid_json", requestId);
-  }
+  const parsed = await readJsonBody(req);
+  if (!parsed.ok) return errorResponse(parsed.status, parsed.code === "invalid_request" ? "invalid_json" : parsed.code, requestId);
+  const body = parsed.body;
   const all = body.all === true;
   if (all === (typeof body.jti === "string")) return errorResponse(400, "invalid_delegation_revoke", requestId);
 

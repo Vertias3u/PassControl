@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -9,7 +10,7 @@ import { retryOnDeadlock } from "./db-deadlock-retry";
  * inside it, so the owner's local database is never migrated by this file.
  * SKIPS only when the database is unreachable.
  */
-const CONTAINER = process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
+const CONTAINER = process.env.TEST_DB_CONTAINER ?? process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
 const MIGRATION = readFileSync(new URL("../db/migrations/0081_signed_delegation.sql", import.meta.url), "utf8");
 
 function psqlOnce(sql: string): { ok: boolean; out: string } {
@@ -28,7 +29,7 @@ function psqlOnce(sql: string): { ok: boolean; out: string } {
 function psql(sql: string): { ok: boolean; out: string } {
   return retryOnDeadlock(() => psqlOnce(sql));
 }
-const live = psql("select 1 from public.agents limit 1;").ok;
+const live = databaseGate({ reachable: psql("select 1 from public.agents limit 1;").ok, target: `${CONTAINER}/postgres` });
 
 /** Run `body` after 0081 inside a transaction that is rolled back whatever happens. */
 function inMigrated(body: string) {

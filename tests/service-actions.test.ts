@@ -92,6 +92,8 @@ describe("addServiceToken", () => {
   it.each([
     ["an unknown service", { service: "slack", label: "", token: "xoxb-1" }],
     ["an empty token", { service: "github", label: "", token: "   " }],
+    // Gemini re-review of b1 (#3): shorter than the echo redactor's floor, so unprotected.
+    ["a token shorter than the redactor protects", { service: "github", label: "", token: "abcde" }],
     ["an oversized token", { service: "github", label: "", token: "g".repeat(501) }],
     ["an oversized label", { service: "github", label: "l".repeat(81), token: "github_pat_x" }],
   ])("refuses %s before anything is stored", async (_label, input) => {

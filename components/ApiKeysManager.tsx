@@ -172,10 +172,10 @@ export function ApiKeysManager({ keys }: { keys: ApiKeyRow[] }) {
                 {copyState === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                 {copyState === "copied" ? "Copied" : "Copy key"}
               </button>
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex min-h-6 items-center gap-2 text-sm">
                 <input
                   type="checkbox"
-                  style={{ width: "auto" }}
+                  className="pc-check"
                   checked={storedAck}
                   onChange={(e) => setStoredAck(e.target.checked)}
                 />

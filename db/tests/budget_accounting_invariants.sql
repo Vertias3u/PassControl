@@ -101,8 +101,8 @@ begin
   end if;
 
   -- 0073. The ledger's period total seeds the gateway's period snapshot, so a
-  -- tenant must not be able to call it (it reads any agent by id), and the
-  -- tenant's own periodic limit must stay editable like its cumulative caps.
+  -- tenant must not be able to call it (it reads any agent by id). Since 0114
+  -- the periodic limit is edited only server-side, like the cumulative caps.
   if has_function_privilege('anon', 'public.agent_period_spend(uuid, timestamptz)', 'execute')
      or has_function_privilege('authenticated', 'public.agent_period_spend(uuid, timestamptz)', 'execute') then
     raise exception 'agent_period_spend must be service_role only';
@@ -110,9 +110,9 @@ begin
   if not has_function_privilege('service_role', 'public.agent_period_spend(uuid, timestamptz)', 'execute') then
     raise exception 'service_role must execute agent_period_spend';
   end if;
-  if not has_column_privilege('authenticated', 'public.agents', 'budget_period', 'update')
-     or not has_column_privilege('authenticated', 'public.agents', 'budget_period_cents', 'update') then
-    raise exception 'authenticated must be able to edit its own periodic limit (0073)';
+  if has_column_privilege('authenticated', 'public.agents', 'budget_period', 'update')
+     or has_column_privilege('authenticated', 'public.agents', 'budget_period_cents', 'update') then
+    raise exception 'authenticated must not edit the periodic limit directly (0114)';
   end if;
 
   -- The budget-state columns decide whether the gateway trusts its own counters.

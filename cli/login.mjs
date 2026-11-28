@@ -33,6 +33,7 @@
 // obvious reuse, which would make a `git clone` the second thing a Cloud user's
 // first command does. This module opens URLs through `openUrl` only, and the
 // test suite asserts it names neither of the cloning helpers.
+import { signPassportProof } from "./passport-proof.mjs";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -545,16 +546,19 @@ export async function loginCommand(opts = {}, deps = {}) {
   const priv = ed25519.utils.randomPrivateKey();
   const passportId = b64url(ed25519.getPublicKey(priv));
   const passportSecret = b64url(priv);
+  const passportProof = signPassportProof(grant.user_id, passportId, priv, origin);
 
   if (agentId) {
     await control(origin, grant.api_key, "POST", `/agents/${encodeURIComponent(agentId)}/rotate`, {
       passportPubkey: passportId,
+      passportProof,
     }, fetchImpl);
     ok(`rotated passport for agent ${agentId}`);
   } else {
     const created = await control(origin, grant.api_key, "POST", "/agents", {
       name: clientName,
       passportPubkey: passportId,
+      passportProof,
       // The demo scope is what makes `proveItWorks` below possible, and it is
       // here rather than added-then-removed for one reason: a brand-new tenant
       // has NO provider key in Vault, so the keyless demo provider is the only

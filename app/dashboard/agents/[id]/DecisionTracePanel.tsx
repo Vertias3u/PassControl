@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import { useFormStatus } from "react-dom";
+import { ChevronDown } from "lucide-react";
 import { SCOPE_PROVIDERS, type ScopeProviderId, offeredProviders } from "@/lib/providers";
 import { useLocalModelsEnabled } from "@/components/dashboard/LocalModels";
 import type { GateStepResult } from "@/lib/gate";
@@ -112,10 +113,7 @@ export function DecisionTracePanel({
     <section className="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-            Ordered capability check
-          </p>
-          <h2 className="mt-2 text-lg font-bold text-foreground">Why would this call pass?</h2>
+          <h2 className="m-0 text-lg font-semibold text-foreground">Why would this call pass?</h2>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">
             Simulate the standard chat endpoint with current gateway state. The result is read-only
             and never resolves a provider key.
@@ -232,10 +230,25 @@ export function DecisionTracePanel({
             </p>
           ) : null}
           <ol className="mt-4 grid list-none gap-2 p-0">
-            {trace.steps.map((step, index) => (
+            {trace.steps.slice(0, 5).map((step, index) => (
               <TraceStep key={step.name} step={step} index={index} />
             ))}
           </ol>
+          {trace.steps.length > 5 ? (
+            <details className="pc-disclosure pc-disclosure--inline">
+              <summary className="pc-disclosure__summary">
+                <span className="pc-disclosure__text">
+                  <strong>Show all ({trace.steps.length})</strong>
+                </span>
+                <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+              </summary>
+              <ol className="m-0 grid list-none gap-2 p-0">
+                {trace.steps.slice(5).map((step, index) => (
+                  <TraceStep key={step.name} step={step} index={index + 5} />
+                ))}
+              </ol>
+            </details>
+          ) : null}
         </div>
       ) : null}
     </section>

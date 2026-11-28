@@ -30,7 +30,6 @@
 // cap can no longer make one at all — the gateway refuses rather than enforce a
 // limit it cannot compute — so `basis` differs from observed cost only for
 // agents with no cost cap, or a token-only one.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

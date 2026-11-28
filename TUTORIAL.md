@@ -32,8 +32,8 @@ minted from it), **scope** (which provider/model/endpoints that agent may use).
 ## 2. Get a working setup
 
 Two paths. **Take the first one unless you specifically want to operate the gateway yourself** —
-it needs Node/npm and access to the Cloud private beta, and it attempts a governed
-demo call after approval. [Request access](https://passcontrol.vertias.eu/beta).
+it needs Node/npm and the Cloud free beta, with open sign-up, and it attempts a governed
+demo call after approval. [Sign up](https://passcontrol.vertias.eu/signup).
 
 ### The fast path — Cloud
 
@@ -155,7 +155,7 @@ You should land on the **Control Tower** dashboard — empty fleet, no spend yet
 **a. Add a provider key.** In the Control Tower, open **Provider Keys** → add an
 **Anthropic** key (`sk-ant-…`). Use a **non-critical** key. It goes straight into the local
 Vault, encrypted — the gateway handles the plaintext secret during injection and forwarding.
-*(Supported providers: OpenAI, Anthropic, Groq, Mistral, Together, DeepSeek, Gemini.)*
+See the supported provider source in [`cli/config.mjs`](./cli/config.mjs) (`PROVIDERS`).
 
 **b. Issue a passport.** Click **Issue passport** (or create an agent). The keypair is
 generated **in your browser**; you'll see the private key **once**. Copy both:
@@ -206,7 +206,7 @@ passcontrol start                  # dashboard + Supabase + Redis (--dashboard-o
 passcontrol restart                # replace the CLI-managed dashboard process
 passcontrol local-logs             # print local dashboard output; --follow is macOS/Linux only
 passcontrol passport import --global --gateway https://YOUR-PASSCONTROL-HOST --id PUBLIC_PASSPORT_ID # hidden secret prompt
-passcontrol mcp                    # local stdio MCP server (chat + list_models)
+passcontrol mcp                    # local stdio MCP server (chat + list_models + budget)
 passcontrol sidecar                # local bridge for Hermes/OpenHands/Aider/Cline/etc.
 passcontrol agent list             # managed passports
 passcontrol spend                  # fleet and per-agent spend
@@ -484,14 +484,14 @@ Supabase — the published CLI ships the CLI only.
 On Cloud your agent can also skip the connector entirely and use a **Direct Agent Key**: lower
 assurance, but no local process at all.
 
-Then point your agent at the sidecar exactly like a provider, API key = anything:
+Then point your agent at the sidecar exactly like a provider, using the `pcs_` sidecar key printed by `passcontrol env <client>`:
 
 - **Base URL:** `http://127.0.0.1:8788/api/v1/anthropic` (or `/api/v1/openai`)
-- **API key:** `sidecar` (ignored — the sidecar replaces it)
+- **API key:** the derived `pcs_` sidecar key printed by `passcontrol env <client>`
 - **Model:** one that your passport's scope allows
 
 For **OpenHands** (LiteLLM under the hood): set the custom model to `anthropic/claude-…`,
-base URL to the sidecar, key to anything. Run a task and watch the Audit Log fill with
+base URL to the sidecar, key to the `pcs_` sidecar key printed by `passcontrol env openhands`. Run a task and watch the Audit Log fill with
 governed calls — the agent is doing real work, and the key stayed in the vault the whole time.
 To print a copy/paste starting point:
 
@@ -544,10 +544,11 @@ embeddings are served on OpenAI, Mistral and Azure only. `useResponsesApi: false
 choice, not a requirement — the CLI preset does not set it, and it never meant OpenAI
 Responses was unsupported.
 
+Export `PASSCONTROL_SIDECAR_KEY` with the `pcs_` sidecar key printed by `passcontrol env <client>`.
 Quick sanity check that scoping works — a blocked endpoint returns `403 blocked_endpoint`:
 
 ```bash
-node -e "fetch('http://127.0.0.1:8788/api/v1/anthropic/v1/files',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:'claude-haiku-4-5'})}).then(async r => console.log(r.status,await r.text()))"
+node -e "fetch('http://127.0.0.1:8788/api/v1/anthropic/v1/files',{method:'POST',headers:{'content-type':'application/json','x-api-key':process.env.PASSCONTROL_SIDECAR_KEY},body:JSON.stringify({model:'claude-haiku-4-5'})}).then(async r => console.log(r.status,await r.text()))"
 # → 403 {"error":"blocked_endpoint"}
 ```
 
@@ -555,8 +556,8 @@ node -e "fetch('http://127.0.0.1:8788/api/v1/anthropic/v1/files',{method:'POST',
 
 ## 7. Connect an MCP client
 
-Claude Desktop, Cursor, and Claude Code can call PassControl's governed `chat` and
-`list_models` tools over local stdio. Put the passport in the global owner-only profile so
+Claude Desktop, Cursor, and Claude Code can call PassControl's governed `chat`,
+`list_models` and `budget` tools (plus `sign_door_request` for Cloud mandates) over local stdio. Put the passport in the global owner-only profile so
 the client config itself stays secret-free:
 
 ```bash

@@ -42,15 +42,9 @@ passcontrol configure cursor --write
 
 ## Claude Code
 
-Claude Code manages this setting through its CLI. Either command below prints the exact
-`claude mcp add` command to run:
-
-```sh
-passcontrol env claude-code
-passcontrol configure claude-code
-```
-
-The equivalent private, user-scoped command is:
+`passcontrol configure claude-code --write` routes Claude Code's model calls through
+the sidecar with env settings and a `PreToolUse` hook. To add the separate MCP tools,
+use Claude Code's own user-scoped command:
 
 ```sh
 claude mcp add --scope user passcontrol -- passcontrol mcp
@@ -69,6 +63,8 @@ from the visa scope, not a live upstream model catalog; a wildcard is not a call
 what is left, when a daily or monthly limit resets, and when the first limit runs out at the
 current rate. It spends nothing and writes no log
 row; like `chat`, it sends a bearer visa, so required sender-proof mode refuses it.
-Providers: OpenAI, Anthropic, Groq, Mistral, Together, DeepSeek, and Gemini (OpenAI-compatible).
+Provider support follows [`cli/mcp/gateway.mjs`](./gateway.mjs) and
+`OPENAI_SHAPE_PROVIDERS` in [`cli/config.mjs`](../config.mjs); xAI is Responses-only
+and cannot use the MCP chat adapter.
 The global profile can use the CLI OS credential store (`passcontrol key status`) rather
 than containing the Passport secret. Custody declarations do not prove storage.

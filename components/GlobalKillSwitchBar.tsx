@@ -36,7 +36,7 @@ export function killSwitchPhase({
 
 export function killSwitchPresentation(phase: KillSwitchPhase, failClosed: boolean) {
   return {
-    disarmed: { color: "var(--success)", Icon: CheckCircle2, label: "DISARMED", desc: "Fleet operational" },
+    disarmed: { color: "var(--pc-valid)", Icon: CheckCircle2, label: "Fleet running", desc: "Fleet running" },
     arming: { color: "var(--warning)", Icon: Loader2, label: "ARMING…", desc: "Applying tenant-wide refusal" },
     disarming: { color: "var(--warning)", Icon: Loader2, label: "DISARMING…", desc: "Restoring governed access" },
     checking: { color: "var(--warning)", Icon: Loader2, label: "CHECKING…", desc: "Reading the kill switch" },
@@ -142,22 +142,28 @@ export function GlobalKillSwitchBar({
   };
 
   const { color, Icon, label, desc } = killSwitchPresentation(phase, failClosed);
+  const quiet = phase === "disarmed";
 
   return (
     <>
       <div
         className="pc-kill-switch"
         data-state={phase}
-        style={{ borderColor: color, background: phase === "armed" ? "rgba(239,68,68,0.08)" : "var(--card)" }}
+        style={{
+          borderColor: quiet ? "var(--pc-line-subtle)" : color,
+          background: phase === "armed" ? "rgba(239,68,68,0.14)" : "var(--pc-surface-1)",
+        }}
       >
         <div className="pc-kill-switch__state">
           <Icon className={pending ? "animate-spin" : ""} style={{ color }} aria-hidden="true" />
           <div>
-            <div className="pc-kill-switch__label" style={{ color }}>
-              Fleet safety · {label}
+            <div className="pc-kill-switch__label" style={quiet ? undefined : { color }}>
+              {quiet ? label : `Fleet safety · ${label}`}
             </div>
             <div className="pc-kill-switch__description">
-              {desc}. Per-agent suspension is independent and is not changed by this switch.
+              {quiet
+                ? "Per-agent suspension is independent and is not changed by this switch."
+                : `${desc}. Per-agent suspension is independent and is not changed by this switch.`}
             </div>
           </div>
         </div>
@@ -182,11 +188,11 @@ export function GlobalKillSwitchBar({
           </button>
         ) : (
           <button
-            className="danger"
+            className="ghost pc-kill-switch__arm"
             disabled={pending}
             onClick={() => setShowConfirm(true)}
           >
-            {phase === "arming" ? "Arming…" : "Engage kill switch"}
+            {phase === "arming" ? "Stopping…" : "Stop all agents"}
           </button>
         )}
       </div>

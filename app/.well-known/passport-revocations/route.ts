@@ -1,3 +1,5 @@
+import { PUBLIC_API_META, publicDocumentEtag } from "@/lib/public-api";
+import { clientIp } from "@/lib/http/client-ip";
 import { loadInstanceSigner, instanceIssuer } from "@/lib/crypto/instanceKey";
 import { signCompactJws } from "@/lib/crypto/jws";
 import { serviceClient } from "@/lib/supabase";
@@ -7,7 +9,6 @@ import {
   loadRevocationEntries,
 } from "@/lib/revocation-list";
 
-export const runtime = "edge";
 export const dynamic = "force-dynamic";
 
 // Served at /.well-known/passport-revocations, beside /.well-known/jwks.json.
@@ -46,7 +47,7 @@ function maxAgeSeconds(): number {
  * makes them stop asking.
  */
 function errorResponse(status: number, code: string, extra: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify({ error: { code } }), {
+  return new Response(JSON.stringify({ error: { code }, ...PUBLIC_API_META }), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
@@ -68,11 +69,7 @@ export async function GET(req: Request): Promise<Response> {
   // an instance that can never answer costs the database nothing.
   if (!signer || !issuer) return unavailable("signing_not_configured");
 
-  const forwarded = req.headers.get("x-forwarded-for") ?? "";
-  const clientIp =
-    forwarded.split(",")[0]?.trim() || req.headers.get("x-real-ip")?.trim() || "unknown";
-
-  const list = await loadRevocationEntries(serviceClient(), clientIp);
+  const list = await loadRevocationEntries(serviceClient(), clientIp(req));
   // 429 rather than 503: "ask again in a minute" and "this instance cannot
   // answer" are different instructions to a machine, and neither is an empty
   // list. The limiter lives inside the loader, so this route cannot skip it.
@@ -91,9 +88,12 @@ export async function GET(req: Request): Promise<Response> {
     seed: signer.seed,
   });
 
-  return new Response(jws, {
-    status: 200,
+  const etag = publicDocumentEtag(jws);
+  const unchanged = req.headers.get("if-none-match") === etag;
+  return new Response(unchanged ? null : jws, {
+    status: unchanged ? 304 : 200,
     headers: {
+      etag,
       "content-type": "application/jose",
       // Short, and with a short stale window. JWKS can afford a day of
       // stale-while-revalidate because keys change on a human timescale; a

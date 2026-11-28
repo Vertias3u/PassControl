@@ -1,3 +1,4 @@
+import { createDoorSigningPath } from "./door-signing.mjs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod/v4";
@@ -131,6 +132,24 @@ export function createMcpServer(options) {
     }
   );
 
+  server.registerTool(
+    "sign_door_request",
+    {
+      title: "Sign a mandate door request",
+      description: "Check the public mandate and sign a request for a named door. Works with subscription agents. Returns a request for the door to check and execute; does not send it or move money. commit true signs the intent for the door to count once.",
+      inputSchema: {
+        targetUri: z.string().url(), method: z.enum(["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS"]),
+        act:z.enum(["read","create","buy","send_message","sign_up"]),
+        amount:z.object({value:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),currency:z.string().regex(/^[A-Z]{3}$/)}).optional(),
+        commit:z.boolean(), body:z.string().max(32768).optional(),
+      },
+      annotations:{destructiveHint:false,idempotentHint:false,openWorldHint:true},
+    },
+    async input=>{
+      try { const result=await createDoorSigningPath(options)(input);return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result}; }
+      catch(error){return toolError(error);}
+    }
+  );
   return server;
 }
 

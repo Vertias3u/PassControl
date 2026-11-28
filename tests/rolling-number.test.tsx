@@ -85,3 +85,15 @@ describe("RollingNumber first paint", () => {
     expect(out).toContain('aria-hidden="true"');
   });
 });
+
+
+describe("summary spend below one cent", () => {
+  it.each([0.00000001, 0.000042, 0.000208, 0.005, 0.009999])("shows %s as positive sub-cent spend for both readers", (value) => {
+    const html = renderToStaticMarkup(<RollingNumber value={value} format="dollars" />);
+    expect(html).toContain('class="sr-only">&lt;$0.01</span>');
+    expect(html).toContain('data-rolling-value="true">&lt;$0.01</span>');
+  });
+  it.each([[0, "$0.00"], [0.01, "$0.01"], [1.25, "$1.25"], [-0.005, "$-0.01"]])("keeps %s unchanged", (value, expected) => {
+    expect(renderToStaticMarkup(<RollingNumber value={value as number} format="dollars" />)).toContain(`>${expected}</span>`);
+  });
+});

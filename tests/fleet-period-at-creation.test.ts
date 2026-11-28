@@ -1,3 +1,4 @@
+import { testPassport } from "./support/passport-proof";
 // F1: lib/fleet can create an agent WITH a periodic limit, but only when its
 // caller hands one over explicitly as a trusted option. It never derives one
 // from the request body and never invents a default, because the control API
@@ -14,7 +15,7 @@ import { createAgent, createDirectAgent } from "@/lib/fleet";
 const DAY_20 = { budget_period: "day" as const, budget_period_cents: 2000 };
 const input = {
   name: "bot",
-  passportPubkey: randomBytes(32).toString("base64url"),
+  ...testPassport("u1"),
   scopes: [{ provider: "anthropic", models: ["claude-*"] }],
 };
 

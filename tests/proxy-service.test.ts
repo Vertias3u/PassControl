@@ -1027,3 +1027,21 @@ describe("Discord", () => {
     expectNothingSent();
   });
 });
+
+
+it.each(["text/event-stream", "application/octet-stream", "application/json"])("scrubs escaped token on the svc %s stream path and reports safely", async (contentType) => {
+  const escaped = [...TOKEN].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+  // The JSON case exceeds the inspect gate; the other cases stream immediately.
+  const value = `{"padding":"${contentType === "application/json" ? "!".repeat(1_050_000) : ""}","echo":"${escaped}"}`;
+  const input = contentType === "text/event-stream" ? `event: error\ndata: ${value}\n\n` : value;
+  const chunks = input.split(/(?<=\\u[0-9a-f]{2})/i);
+  h.fetch.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(c) { for (const chunk of chunks) c.enqueue(new TextEncoder().encode(chunk)); c.close(); },
+  }), { headers: { "content-type": contentType } }));
+  const res = await call("GET", "/user");
+  expect(res.status).toBe(200);
+  const raw = await res.text();
+  expect(raw === input.replace(escaped, "[REDACTED_PROVIDER_KEY]")).toBe(true);
+  expect(h.captureSecurityEvent).toHaveBeenCalledWith("svc.service_token_reflected", expect.anything());
+  expect(JSON.stringify([h.captureSecurityEvent.mock.calls, h.writeLog.mock.calls])).not.toContain(TOKEN);
+});

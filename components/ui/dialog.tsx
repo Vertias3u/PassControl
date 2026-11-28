@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 
 export function Dialog({
   open,
+  id,
   onOpenChange,
   title,
   description,
@@ -15,6 +16,8 @@ export function Dialog({
   showClose = true,
 }: {
   open: boolean;
+  /** Stable namespace for a singleton rendered across a server component boundary. */
+  id?: string;
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
   description?: ReactNode;
@@ -24,8 +27,9 @@ export function Dialog({
   showClose?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  const descriptionId = useId();
+  const generatedId = useId();
+  const titleId = `${id ?? generatedId}-title`;
+  const descriptionId = `${id ?? generatedId}-description`;
 
   useEffect(() => {
     const dialog = ref.current;

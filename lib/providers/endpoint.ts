@@ -115,7 +115,13 @@ function parseStructurally(value: unknown): URL | null {
   // `/v1/%2e%2e/admin` and `/v1/.%2E/admin` were stored as `/admin`; and for
   // http(s) it reads `\` as `/`, so `/v1\..\admin` was too. A backslash has no
   // legitimate place in a base path, so any backslash is refused outright.
-  const rawPath = candidate.slice(candidate.indexOf(url.host) + url.host.length);
+  // Found STRUCTURALLY: everything from the first `/`, `\`, `?` or `#` after the
+  // scheme's `://`. It used to be found by searching for the normalized host, which a
+  // host typed in another case misses, matching a copy of the host later in the path
+  // instead and leaving an empty path to check (whole-repo review 2026-11-25, Gemini b1).
+  const afterScheme = candidate.indexOf("://") + 3;
+  const pathStart = candidate.slice(afterScheme).search(/[/\\?#]/);
+  const rawPath = pathStart === -1 ? "" : candidate.slice(afterScheme + pathStart);
   if (rawPath.includes("\\")) return null;
   if (rawPath.split("/").some(isDotSegment)) return null;
   return url;

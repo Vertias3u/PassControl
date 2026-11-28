@@ -153,9 +153,11 @@ export function formatApprovalPrompt(kind: AlertDestinationKind, info: ApprovalP
       info.dashboardUrl,
     ];
     const deny = { text: "Deny", callback_data: `pcd:${info.id}` };
-    const answer = preview.omitted ? [deny] : [{ text: "Approve", callback_data: `pca:${info.id}` }, deny];
+    const privateChat = /^[1-9][0-9]*$/.test(chatId ?? "");
+    if (!privateChat) lines.push("In group chats only Deny is available. Approve on the Approvals page.");
+    const answer = preview.omitted || !privateChat ? [deny] : [{ text: "Approve", callback_data: `pca:${info.id}` }, deny];
     // Its own row: ending the hold is a different act from answering this question.
-    const clear = info.offerClear ? [[{ text: "Clear the hold", callback_data: `pcc:${info.id}` }]] : [];
+    const clear = info.offerClear && privateChat ? [[{ text: "Clear the hold", callback_data: `pcc:${info.id}` }]] : [];
     return {
       chat_id: chatId ?? "",
       text: lines.join("\n"),
@@ -266,7 +268,8 @@ type TelegramUpdate = {
   callback_query?: {
     id?: unknown;
     data?: unknown;
-    message?: { message_id?: unknown; chat?: { id?: unknown }; text?: unknown; edit_date?: unknown };
+    from?: { id?: unknown };
+    message?: { message_id?: unknown; chat?: { id?: unknown; type?: unknown }; text?: unknown; edit_date?: unknown };
   };
 };
 
@@ -335,7 +338,19 @@ export async function pollTelegramDecisions(userId: string, waitSeconds: number,
       const pauseMatch = typeof query.data === "string" ? PAUSE_CALLBACK.exec(query.data) : null;
       const stopMatch = typeof query.data === "string" ? STOP_CALLBACK.exec(query.data) : null;
       const clearMatch = typeof query.data === "string" ? CLEAR_CALLBACK.exec(query.data) : null;
-      if (clearMatch && query.message?.edit_date !== undefined) {
+      // Telegram private chat ids are the recipient's user id. There is no
+      // separately collected Telegram owner identity; a group/username destination
+      // cannot establish one. Unknown identity/type fails closed for authority.
+      const target = telegramTarget(read.destination);
+      const ownerId = target?.chatId ?? "";
+      const actorId = query.from?.id;
+      const ownerTapped = /^[1-9][0-9]*$/.test(ownerId)
+        && (typeof actorId === "number" && Number.isSafeInteger(actorId) || typeof actorId === "string" && /^[1-9][0-9]*$/.test(actorId))
+        && String(actorId) === ownerId && String(chat) === ownerId
+        && query.message?.chat?.type === "private";
+      if ((match?.[1] === "a" || clearMatch || pauseMatch) && !ownerTapped) {
+        answer = "Only the owner's private Telegram chat can approve, clear a hold, or resume spending. Use the dashboard. Deny is still available.";
+      } else if (clearMatch && query.message?.edit_date !== undefined) {
         answer = "This message was changed after PassControl sent it. Use the agent's page.";
       } else if (clearMatch && text && (typeof chat === "number" || typeof chat === "string") && typeof message === "number") {
         const agentId = await approvalAgentForTap({

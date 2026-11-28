@@ -17,8 +17,8 @@ npm run dev:stack      # starts Supabase + Redis, applies migrations, seeds a de
 npm run dev:docker     # runs the app with .env.docker loaded
 ```
 
-That starts Supabase locally, Redis-over-REST, applies migrations, and seeds the dev login
-documented in the README. Docker Desktop and the Supabase CLI are required; host `psql` is
+That starts Supabase locally, Redis-over-REST, applies migrations, and prompts for (or generates) a local dev login;
+see README.md. Docker Desktop and the Supabase CLI are required; host `psql` is
 not. Use Node 22+ for the full stack; see [OS prerequisites](./docs/self-host.md#setup-says-a-prerequisite-is-missing).
 
 For local synthetic calls, `PASSCONTROL_DEMO=1` enables the keyless demo provider.

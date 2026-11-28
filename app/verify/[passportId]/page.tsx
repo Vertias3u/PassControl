@@ -4,16 +4,14 @@
 // no invite code. Someone hands you a passport id; this tells you whether we
 // issued it and whether it is still valid. Nothing else.
 //
-// It deliberately does NOT answer "would a call from this agent succeed right
-// now". That depends on tenant kill state, budgets and policy — all of which
-// are operational, all of which are private, and one of which lives in Redis
-// that an unauthenticated page has no business amplifying traffic into. This
-// page reads the passport's own lifecycle and stops there. The copy below says
-// so out loud so nobody mistakes a green badge for an authorization decision.
+// Validity includes live tenant/platform kills, denylisting and agent suspension.
+// An unreadable stop answers unavailable. Budgets, scopes and receiving-service
+// permission still decide whether a particular call may proceed.
 import { IssuerReachNotice } from "@/components/IssuerReachNotice";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { headers } from "next/headers";
+import { clientIpFrom } from "@/lib/http/client-ip";
 import { notFound } from "next/navigation";
 import { SiteLogo, SITE_BRAND_LABEL } from "@/components/SiteBrand";
 import { serviceClient } from "@/lib/supabase";
@@ -33,17 +31,6 @@ export const metadata: Metadata = {
   // id anyone has ever linked to is not a feature.
   robots: { index: false, follow: false },
 };
-
-/**
- * The first forwarded hop. Behind Vercel this is the client; behind nothing it
- * is empty and every anonymous caller shares one bucket, which is the safe way
- * for that to fail.
- */
-async function clientIp(): Promise<string> {
-  const header = await headers();
-  const forwarded = header.get("x-forwarded-for") ?? "";
-  return forwarded.split(",")[0]?.trim() || header.get("x-real-ip")?.trim() || "unknown";
-}
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -94,7 +81,7 @@ export default async function VerifyPassportPage({
   // would throw URIError on an input like `100%2525` — a stack trace on the only
   // unauthenticated route in the app, reachable by anyone with a URL bar.
   const { passportId } = await params;
-  const result = await lookupPublicPassport(serviceClient(), passportId ?? "", await clientIp());
+  const result = await lookupPublicPassport(serviceClient(), passportId ?? "", clientIpFrom(await headers()));
 
   if (!result.ok && result.reason === "not_found") notFound();
 

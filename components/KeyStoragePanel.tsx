@@ -56,10 +56,7 @@ export function KeyStoragePanel({
       data-key-storage={view.dataState}
       aria-labelledby="passport-key-storage-heading"
     >
-      <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-        Declared by the agent
-      </p>
-      <h2 id="passport-key-storage-heading" className="mt-2 mb-0 text-lg font-bold">
+      <h2 id="passport-key-storage-heading" className="m-0 text-lg font-semibold">
         Passport key custody
       </h2>
       <p className="mt-2 mb-0 text-sm leading-6 text-muted-foreground">

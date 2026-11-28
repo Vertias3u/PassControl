@@ -4,7 +4,7 @@ import { WORKSPACE_EXPORT_SCHEMA_VERSION } from "@/lib/workspace-export";
 // @ts-expect-error — plain .mjs CLI module, no types
 import { WORKSPACE_IMPORT_MAX_VERSION } from "../cli/config.mjs";
 // @ts-expect-error — plain .mjs CLI module, no types
-import { importCompletionMessage, noAgentCreateMessage } from "../cli/workspace-import-report.mjs";
+import { importCompletionMessage, noAgentCreateMessage, passportReattachmentLines } from "../cli/workspace-import-report.mjs";
 
 async function source(path: string): Promise<string> {
   return readFile(new URL(`../${path}`, import.meta.url), "utf8");
@@ -94,5 +94,35 @@ describe("passcontrol export / import", () => {
       .toMatch(/already holds every agent/i);
     expect(importCompletionMessage({ complete: false, agents: { created: ["billing"] } }))
       .toMatch(/completed partially/i);
+  });
+});
+
+describe("passport re-attachment report", () => {
+  const report = { passports_to_reattach: [{ name: "held", id: "00000000-0000-4000-8000-000000000001" }, { name: "missing", id: "00000000-0000-4000-8000-000000000002" }, { name: "refused", id: "00000000-0000-4000-8000-000000000003" }] };
+  const options = { dashboardOrigin: "https://gateway.example" };
+
+  it("counts only successful attachments and gives each keyless agent its own recovery link", () => {
+    expect(passportReattachmentLines(report, [
+      { attached: true }, { attached: false, code: "key_unavailable" },
+      { attached: false, code: "passport_key_in_use" },
+    ], options)).toEqual([
+      "Re-attached 1 of 3 passport(s).",
+      "missing — restored without a passport (private key unavailable on this machine). Re-attach it from the agent's page in the dashboard: https://gateway.example/dashboard/agents/00000000-0000-4000-8000-000000000002",
+      "refused — restored without a passport (passport_key_in_use). Re-attach it from the agent's page in the dashboard: https://gateway.example/dashboard/agents/00000000-0000-4000-8000-000000000003",
+    ]);
+  });
+
+  it("warns in a dry run without claiming a passport was attached", () => {
+    expect(passportReattachmentLines({ ...report, agents: { create: 3 } }, [], { ...options, preview: true }))
+      .toEqual(["Restored agents will need their passport re-attached; this CLI will try using private keys held on this machine after import."]);
+  });
+
+  it("adds nothing for older servers, including their dry runs", () => {
+    expect(passportReattachmentLines({}, [], options)).toEqual([]);
+    expect(passportReattachmentLines({ agents: { create: 2 } }, [], { ...options, preview: true })).toEqual([]);
+  });
+
+  it("does not warn about a dry run that creates no agents", () => {
+    expect(passportReattachmentLines({ passports_to_reattach: [], agents: { create: 0 } }, [], { ...options, preview: true })).toEqual([]);
   });
 });

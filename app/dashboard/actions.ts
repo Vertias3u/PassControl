@@ -1,12 +1,16 @@
 "use server";
-// Control Tower server actions. Ownership is enforced via the user-scoped
-// Supabase client (RLS) before any privileged kill-switch / Redis write.
+
+import { passportProofProblem } from "@/lib/auth/passport-proof";
+import { clientIpFrom } from "@/lib/http/client-ip";
+// Control Tower server actions. Verify the session with the user-scoped client;
+// table writes use the service role with explicit ownership from that session.
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { serviceClient } from "@/lib/supabase";
 import { userClient } from "@/lib/supabase/server";
 import {
   validateAgentInput,
+  validateAgentUpdate,
   validateAgentProfileInput,
   validateProviderKeyInput,
   validateRotateInput,
@@ -59,6 +63,7 @@ import {
 } from "@/lib/new-agent-spend-limit";
 import { deploymentDefaultDailyLimitCents } from "@/lib/new-agent-spend-limit.server";
 import { mfaAuthorizedUser } from "@/lib/mfa";
+import { AGENT_POLICY_COLUMNS, agentPolicyLoosens } from "@/lib/dashboard-policy-change";
 import { observeKillState } from "@/lib/state/killswitch";
 
 async function requireUser() {
@@ -74,6 +79,7 @@ type RequiredUser = Awaited<ReturnType<typeof requireUser>>;
 type CreateAgentInput = {
   name: string;
   passportPubkey: string;
+  passportProof?: string;
   scopes: { provider: string; models: string[] }[];
   budget_tokens?: number | null;
   budget_cents?: number | null;
@@ -695,7 +701,7 @@ async function revokeDirectAgentKeyBody(agentId: string, keyId: string): Promise
 
 /** Upgrade a direct-first agent to passport signing in place. The private half
  * is generated and retained by the browser; this action accepts only public key material. */
-async function attachAgentPassportBody(agentId: string, passportPubkey: string): Promise<void> {
+async function attachAgentPassportBody(agentId: string, passportPubkey: string, passportProof?: string): Promise<void> {
   const { db, user } = await requireUser();
   await requireCredentialMfa(db, user);
   if (!UUID_RE.test(String(agentId))) throw new ActionError("This agent is unavailable.");
@@ -703,7 +709,8 @@ async function attachAgentPassportBody(agentId: string, passportPubkey: string):
     serviceClient(),
     user.id,
     agentId,
-    passportPubkey
+    passportPubkey,
+    passportProof
   );
   if (!result.ok) throw new ActionError(result.message ?? "The signing passport could not be attached.");
   await recordAdminAction({
@@ -725,6 +732,31 @@ async function attachAgentPassportBody(agentId: string, passportPubkey: string):
   // DirectAgentPassportUpgrade refreshes after the acknowledgement instead.
 }
 
+/** Classify the validated patch, including runtime fields absent from the form's
+ * TS type. Do not authorize from browser-supplied "old" values or audit history. */
+async function authorizeAgentPolicyChange(auth: RequiredUser, agentId: string, input: Parameters<typeof validateAgentUpdate>[0]) {
+  const clean = formCheck(() => validateAgentUpdate(input));
+  const readPolicy = (columns: string) => auth.db.from("agents").select(columns)
+    .eq("user_id", auth.user.id).eq("id", agentId).maybeSingle<Record<string, unknown>>();
+  let { data: before, error } = await readPolicy(AGENT_POLICY_COLUMNS);
+  // Match fleet's pre-0088 clear-only compatibility path. Never omit switch
+  // state when enabling one; all other current policy must still be readable.
+  if ((error?.code === "PGRST204" || error?.code === "42703") &&
+      clean.pause_action === "pause" && clean.pause_switch_model === null) {
+    const columns = AGENT_POLICY_COLUMNS.split(",").filter(column =>
+      !["pause_action", "pause_switch_provider", "pause_switch_model"].includes(column)).join(",");
+    ({ data: before, error } = await readPolicy(columns));
+  }
+  if (error || !before) throw new ActionError("This agent's current limits could not be verified. Reload and try again.");
+  if (agentPolicyLoosens(before, clean)) {
+    await requireCredentialMfa(auth.db, auth.user, "Complete two-factor verification before increasing this agent's access or limits.");
+    return undefined;
+  }
+  // Bind the write to the state we classified, so a concurrent tightening cannot
+  // turn this aal1 write into a loosening. A stale editor must reload, not retry.
+  return Object.fromEntries(Object.entries(before));
+}
+
 async function updateAgentBudgetsBody(
   agentId: string,
   input: {
@@ -739,8 +771,10 @@ async function updateAgentBudgetsBody(
     pause_switch?: { provider: string; model: string } | null;
   }
 ) {
-  const { db, user } = await requireUser();
-  const r = await fleet.updateAgent(db, user.id, agentId, input, { auditBudgetChange: true });
+  const auth = await requireUser();
+  const { user } = auth;
+  const expectedPolicy = await authorizeAgentPolicyChange(auth, agentId, input);
+  const r = await fleet.updateAgent(serviceClient(), user.id, agentId, input, { auditBudgetChange: true, expectedPolicy });
   if (!r.ok) {
     console.error("[dashboard:updateAgentBudgets]", r.code, r.message ?? "");
     throw new ActionError(r.message ?? "Something went wrong. Please try again.");
@@ -792,7 +826,8 @@ async function updateAgentScopesBody(
     .eq("id", agentId)
     .maybeSingle();
 
-  const r = await fleet.updateAgent(db, user.id, agentId, { scopes });
+  const expectedPolicy = await authorizeAgentPolicyChange({ db, user }, agentId, { scopes });
+  const r = await fleet.updateAgent(serviceClient(), user.id, agentId, { scopes }, { expectedPolicy });
   if (!r.ok) {
     console.error("[dashboard:updateAgentScopes]", r.code, r.message ?? "");
     throw new ActionError(r.message ?? "Something went wrong. Please try again.");
@@ -849,7 +884,8 @@ async function updateAgentFallbacksBody(
     .eq("id", agentId)
     .maybeSingle();
 
-  const r = await fleet.updateAgent(db, user.id, agentId, { fallbacks });
+  const expectedPolicy = await authorizeAgentPolicyChange({ db, user }, agentId, { fallbacks });
+  const r = await fleet.updateAgent(serviceClient(), user.id, agentId, { fallbacks }, { expectedPolicy });
   if (!r.ok) {
     console.error("[dashboard:updateAgentFallbacks]", r.code, r.message ?? "");
     throw new ActionError(r.message ?? "Something went wrong. Please try again.");
@@ -926,9 +962,12 @@ async function addProviderKeyForUser(
       .eq("user_id", user.id) // tenant boundary — service_role bypasses RLS
       .eq("id", credentialId as string);
     if (endpointError) failGeneric("addProviderKey:endpoint", endpointError);
-    // A call in that gap cached "no address" for the TTL; this clears it.
-    await purgeProviderKeyForTenant(auth, clean.provider);
   }
+  // A call before this key existed cached "no credential" (and, for Azure, a call in
+  // the gap above cached "no address") for the endpoint TTL. Cleared for every provider:
+  // since the proxy refuses an unbound credential, a stale "no credential" refused the
+  // new key for a minute (Gemini re-review of b1, 2026-11-25, #2).
+  await purgeProviderKeyForTenant(auth, clean.provider);
   // The exhaustion branch caches this tenant's provider list for 5 minutes to
   // decide what an agent could fail over to. Adding a key is the only mutation
   // that changes the answer (rotate replaces a secret behind a row that already
@@ -974,11 +1013,7 @@ type ProbeFailure = {
 };
 
 function clientIp(h: Headers): string {
-  return (
-    h.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    h.get("x-real-ip") ||
-    "unknown"
-  );
+  return clientIpFrom(h);
 }
 
 /**
@@ -1252,6 +1287,7 @@ async function completeKeyImportBody(input: {
   label: string;
   name: string;
   passportPubkey: string;
+  passportProof?: string;
   models: string[];
 } & NewAgentSpendLimitChoice): Promise<{
   agentId: string;
@@ -1260,6 +1296,8 @@ async function completeKeyImportBody(input: {
   scope: { provider: ProviderId; models: string[] }[];
 }> {
   const auth = await requireUser();
+  const proofProblem = passportProofProblem(auth.user.id, input.passportPubkey.trim(), input.passportProof);
+  if (proofProblem) throw new ActionError(proofProblem);
   await requireAgentCapacity(auth, { withKey: false });
   // Checked before the handoff is spent: a bad amount must not cost the import.
   const choice = { dailyLimitCents: input.dailyLimitCents, removeSpendingLimit: input.removeSpendingLimit };
@@ -1291,7 +1329,7 @@ async function completeKeyImportBody(input: {
   // destroys that secret. KeyImportOnramp refreshes only after acknowledgement.
   const credentialId = await addProviderKeyForUser(auth, keyInput, false);
   const created = await withImportedCredential(auth, credentialId, provider, () =>
-    createAgentForUser(auth, { ...agentInput, ...choice })
+    createAgentForUser(auth, { ...agentInput, passportProof: input.passportProof, ...choice })
   );
   return { agentId: created.id, createdAt: created.createdAt, provider, scope };
 }
@@ -1358,29 +1396,32 @@ async function completeKeyImportDirectBody(input: {
  *
  * Per AGENT, because that is how the key is scoped, while a credential is per
  * TENANT — so one credential mutation has to fan out across the tenant's agents.
- * Bounded deliberately: past the cap the 60-second TTL is left to do the work
- * rather than turning one key save into an unbounded pipeline. Best-effort in
+ * EVERY agent, a page at a time. This used to stop at 200 unordered agents and
+ * leave the rest to the 60-second TTL, but the purge also rotates each agent's
+ * credential fence: agent 201 kept a cached address next to a freshly rotated
+ * secret, and the proxy's fence check could not see it, so the new secret went
+ * to the old address (whole-repo review 2026-11-25, Gemini b1). Best-effort in
  * both directions, exactly as the fallbacks purge above: a Redis failure must
  * never fail the operator's save and leave the database and the screen
  * disagreeing. The cost of a miss is one cache window.
  */
-const KEY_PURGE_AGENT_CAP = 200;
+const KEY_PURGE_PAGE = 200;
 
 async function purgeProviderKeyForTenant(
   { db, user }: RequiredUser,
   provider: string
 ): Promise<void> {
   try {
-    const { data } = await db
-      .from("agents")
-      .select("id")
-      .eq("user_id", user.id)
-      .limit(KEY_PURGE_AGENT_CAP);
-    await Promise.all(
-      (data ?? []).map((agent: { id: string }) =>
-        purgeAgentCaches(agent.id, [provider]).catch(() => {})
-      )
-    );
+    let after: string | null = null;
+    for (;;) {
+      let query = db.from("agents").select("id").eq("user_id", user.id).order("id", { ascending: true });
+      if (after !== null) query = query.gt("id", after);
+      const { data } = await query.limit(KEY_PURGE_PAGE);
+      const page = (data ?? []) as { id: string }[];
+      await Promise.all(page.map((agent) => purgeAgentCaches(agent.id, [provider]).catch(() => {})));
+      if (page.length < KEY_PURGE_PAGE) break;
+      after = page[page.length - 1]!.id;
+    }
   } catch {
     // Deliberately empty — see above.
   }
@@ -1941,14 +1982,15 @@ async function denyCliDeviceBody(rawCode: string): Promise<void> {
   revalidatePath("/");
 }
 
-/** Revoke an API key (soft delete). Ownership enforced by RLS — the update
- *  returns 0 rows if the key isn't the caller's. */
+/** Revoke an API key (soft delete). The service write filters by the verified
+ *  owner; stopping a key stays reachable without an MFA step-up. */
 async function revokeApiKeyBody(id: string): Promise<void> {
-  const { db, user } = await requireUser();
+  const { user } = await requireUser();
   if (!UUID_RE.test(String(id))) throw new ActionError("Invalid key id.");
-  const { data, error } = await db
+  const { data, error } = await serviceClient()
     .from("api_keys")
     .update({ revoked_at: new Date().toISOString() })
+    .eq("user_id", user.id)
     .eq("id", id)
     .is("revoked_at", null)
     .select("id, key_prefix")

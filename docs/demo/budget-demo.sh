@@ -6,6 +6,7 @@
 # provider is contacted, so a blocked call costs nothing and no upstream request
 # was ever made with your key.
 set -u
+: "${PASSCONTROL_SIDECAR_KEY:?Set the pcs_ sidecar key printed by passcontrol env <client>}"
 GW="${SIDECAR:-http://127.0.0.1:8788}/api/v1/anthropic/v1/messages"
 BODY='{"model":"claude-haiku-4-5","max_tokens":16,"messages":[{"role":"user","content":"Name one colour."}]}'
 
@@ -50,7 +51,7 @@ spent() {
 # swallowed every line and the demo played with its middle section blank — the run
 # it exists to show simply did not appear.
 call() {
-  out=$(curl -s -w '\n%{http_code}' "$GW" -H 'content-type: application/json' -d "$BODY")
+  out=$(curl -s -w '\n%{http_code}' "$GW" -H "x-api-key: $PASSCONTROL_SIDECAR_KEY" -H 'content-type: application/json' -d "$BODY")
   code=$(printf '%s' "$out" | tail -1)
   case "$code" in
     200) printf '  %s  agent call → \033[1;32m200 OK\033[0m\n' "$(date +%T)" >&2 ;;

@@ -1,5 +1,4 @@
 // POST /api/control/v1/agents/{id}/trace — non-cacheable, read-only gate snapshot.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { readJsonBody } from "@/lib/control/body";

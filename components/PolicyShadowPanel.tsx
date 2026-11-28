@@ -762,10 +762,7 @@ export function PolicyShadowPanel({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-            Policy you can try before it bites
-          </p>
-          <h2 id="policy-shadow-heading" className="mt-2 text-lg font-bold text-foreground">
+          <h2 id="policy-shadow-heading" className="m-0 text-lg font-semibold text-foreground">
             Shadow policy
           </h2>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">

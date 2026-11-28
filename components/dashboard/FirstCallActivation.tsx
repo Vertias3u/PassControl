@@ -347,6 +347,9 @@ export function FirstCallActivation({
   const diagnosis = state.stage === "diagnose" ? activationDiagnosis(state.row) : null;
   const completedSteps = (["provider", "agent", "call", "refuse"] as const)
     .filter((step) => stepState(state.stage, step) === "complete").length;
+  // Once setup has started the guide shrinks: no explanation, and the step panel
+  // folds behind one line. A failed call to diagnose keeps it open.
+  const started = completedSteps > 0;
 
   return (
     <section
@@ -357,14 +360,15 @@ export function FirstCallActivation({
     >
       <div className="pc-first-call__header">
         <div>
-          <p className="pc-first-call__eyebrow">First governed call</p>
           <h2 id="first-call-heading">
             Get one agent through the boundary.
           </h2>
-          <p>
-            Configuration is not proof. This guide completes when PassControl has stored one allowed call and one
-            deliberate refusal from the same worker.
-          </p>
+          {started ? null : (
+            <p>
+              Configuration is not proof. This guide completes when PassControl has stored one allowed call and one
+              deliberate refusal from the same worker.
+            </p>
+          )}
           <p aria-live="polite">{completedSteps} of 4 done</p>
         </div>
         <span className={live ? "is-live" : "is-connecting"} role="status">
@@ -392,6 +396,8 @@ export function FirstCallActivation({
         })}
       </ol>
 
+      <details className="pc-first-call__more" open={!started || state.stage === "diagnose"}>
+      <summary className="pc-first-call__more-summary">Show the next step</summary>
       <div className="pc-first-call__body" aria-live="polite">
         {state.stage === "provider" ? (
           <div data-activation-state="provider">
@@ -399,8 +405,8 @@ export function FirstCallActivation({
               <KeyRound aria-hidden="true" />
               <div>
                 <strong>Start with the provider credential.</strong>
-                <p>PassControl stores it in Vault and uses it only after an agent call clears the gate.</p>
-                <p data-activation-services-note>
+                <p className="max-w-prose">PassControl stores it in Vault and uses it only after an agent call clears the gate.</p>
+                <p className="max-w-prose" data-activation-services-note>
                   This guide walks through a model call. If your agents will only call services such as {serviceNames()}, add the
                   token under <a href="/dashboard/settings#services">Settings, Services</a>, create the agent with
                   &ldquo;Only services&rdquo;, and dismiss this guide.
@@ -420,7 +426,7 @@ export function FirstCallActivation({
           <div className="pc-first-call__action" data-activation-state="agent">
             <div>
               <strong>Create the first agent identity.</strong>
-              <p>Use a Direct Agent Key for static-key tools, or a Passport for code that can sign challenges with the PassControl SDK.</p>
+              <p className="max-w-prose">Use a Direct Agent Key for static-key tools, or a Passport for code that can sign challenges with the PassControl SDK.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <DirectAgentConnect triggerLabel="Direct Agent Key" initialProvider={defaultProvider} configuredProviders={configuredProviders} storedServices={storedServices} defaultDailyLimitCents={defaultDailyLimitCents} />
@@ -447,19 +453,19 @@ export function FirstCallActivation({
                   debug the one thing already proven. The probe is named, not
                   hidden: it is a real recorded call, just not an inference. */}
               {state.connected ? (
-                <p>
+                <p className="max-w-prose">
                   This agent&rsquo;s SDK has already reached PassControl — a capability probe
                   (model listing) cleared the gate, so the base URL and credential are correct.
                   What is outstanding is one actual model call.
                 </p>
               ) : (
-                <p>
+                <p className="max-w-prose">
                   {callDestinationHint(
                     agents.find((agent) => agent.id === state.agentId)?.identityKind
                   )}
                 </p>
               )}
-              <small>
+              <small className="max-w-prose">
                 {state.connected
                   ? "Capability probes are recorded in full on the departures board, but they do not count as agent activity."
                   : "If nothing appears, check the PassControl base URL and agent credential. Authentication failures happen before a tenant call row can be written."}
@@ -593,6 +599,7 @@ export function FirstCallActivation({
         ) : null}
 
       </div>
+      </details>
     </section>
   );
 }

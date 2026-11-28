@@ -215,7 +215,7 @@ const PRICES: Price[] = [
   ...tiered("openai", "gpt-6.1-sol", [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]),
   ...tiered("openai", "gpt-6-luna", [0.1, 0.01, 0.125, 0.5], [0.2, 0.02, 0.25, 0.75]),
   // GPT-5.6 Sol is promotional "until November 30, 2026" (model page and pricing page,
-  // re-read 2026-11-15: rates unchanged; the post-promotion price is not published).
+  // re-read 2026-11-15 and 2026-11-27: rates unchanged; the post-promotion price is not published).
   ...tiered("openai", "gpt-5.6-sol", [4, 0.4, 5, 20], [8, 0.8, 10, 30]),
   ...tiered("openai", "gpt-5.6-terra", [2, 0.2, 2.5, 12], [4, 0.4, 5, 18]),
   ...tiered("openai", "gpt-5.6-luna", [0.2, 0.02, 0.25, 1.2], [0.4, 0.04, 0.5, 1.8]),
@@ -894,6 +894,24 @@ export function claudeImageTokenCeiling(model: unknown): number | null {
 }
 
 const IMAGE_BLOCK_TYPES: ReadonlySet<string> = new Set(["image", "image_url", "input_image"]);
+/** Blocks whose `input` is the model's own arbitrary JSON: text, never media. */
+const TOOL_CALL_TYPES: ReadonlySet<string> = new Set(["tool_use", "server_tool_use", "mcp_tool_use"]);
+const BASE64_BODY = /^[A-Za-z0-9+/_-]*={0,2}$/;
+
+/**
+ * Whether a string really is a base64 payload: a `data:...;base64,` URL or bare base64.
+ * Text that merely sits under `file_data` or starts `data:` is text, and is held as
+ * text (whole-repo review 2026-11-25, Gemini b3 #2: 2 MB of prose held as one image).
+ */
+function isBase64Payload(item: string): boolean {
+  let body = item;
+  if (item.startsWith("data:")) {
+    const at = item.indexOf(";base64,");
+    if (at < 0 || at > 256) return false;
+    body = item.slice(at + 8);
+  }
+  return BASE64_BODY.test(body);
+}
 
 /**
  * The media inside a prompt value. `base64`: characters of base64 payload (an
@@ -911,12 +929,14 @@ function promptMedia(value: unknown): { base64: number; imageBase64: number; ima
       return;
     }
     const o = v as Record<string, unknown>;
+    const toolCall = typeof o.type === "string" && TOOL_CALL_TYPES.has(o.type);
     const isImage = !inImage && typeof o.type === "string" && IMAGE_BLOCK_TYPES.has(o.type);
     if (isImage) out.images += 1;
     const image = inImage || isImage;
     for (const [key, item] of Object.entries(o)) {
+      if (toolCall && key === "input") continue;
       if (typeof item === "string") {
-        if ((key === "data" && o.type === "base64") || key === "file_data" || item.startsWith("data:")) {
+        if (((key === "data" && o.type === "base64") || key === "file_data" || item.startsWith("data:")) && isBase64Payload(item)) {
           out.base64 += item.length;
           if (image) out.imageBase64 += item.length;
         }
@@ -956,7 +976,8 @@ export function estimateTokenUsage(body: unknown, fallback = 1000, model?: strin
     let imageBase64 = 0;
     let images = 0;
     for (const field of present) {
-      const media = promptMedia(b[field]);
+      // Tool definitions are schemas, never media.
+      const media = field === "tools" || field === "functions" ? { base64: 0, imageBase64: 0, images: 0 } : promptMedia(b[field]);
       textBytes += utf8.encode(JSON.stringify(b[field])).length - media.base64;
       base64 += media.base64;
       imageBase64 += media.imageBase64;

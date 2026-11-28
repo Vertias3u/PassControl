@@ -43,10 +43,10 @@ describe("authenticated Control Graph composition", () => {
   it("explains static routes and renders the real four-stage call path", () => {
     expect(component).toContain("Lines are possible routes—not calls.");
     expect(component).toContain("A moving dot appears only when a new stored call arrives.");
-    expect(component).toContain("1 · AGENT ASKS");
-    expect(component).toContain("2 · CONTROLS CHECK");
-    expect(component).toContain("3 · KEY USED HERE");
-    expect(component).toContain("4 · PROVIDER");
+    expect(component).toContain("1 · Agent asks");
+    expect(component).toContain("2 · Controls check");
+    expect(component).toContain("3 · Key used here");
+    expect(component).toContain("4 · Provider");
     expect(component).toContain('event.stop === "credential" || event.stop === "provider" || event.stop === "receipt"');
     expect(component).toContain("The provider key is injected here and never sent back to the agent.");
   });
@@ -63,6 +63,15 @@ describe("authenticated Control Graph composition", () => {
     expect(globalCss).toContain(".pc-control-graph:fullscreen");
     expect(globalCss).toContain('aspect-ratio');
     expect(globalCss).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+
+  it("zooms on pinch or modifier + scroll through a non-passive listener; a plain scroll moves the page", () => {
+    // React registers wheel listeners as passive, where preventDefault is ignored: the page
+    // scrolled AND the graph zoomed (browser: "Unable to preventDefault inside passive event
+    // listener"). The zoom must be a native listener with passive: false.
+    expect(component).not.toMatch(/onWheel=\{/);
+    expect(component).toContain('svg.addEventListener("wheel", listener, { passive: false })');
+    expect(component).toContain("if (!event.ctrlKey && !event.metaKey) return;");
   });
 
   it("keeps wheel zoom anchored beneath the cursor and disables canvas text selection", () => {

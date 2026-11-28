@@ -64,7 +64,7 @@ it.each([false, true])('login verifies its receipt after real creation (receipt 
  const fetcher=async (url:string,init:RequestInit={})=>{
   const p=new URL(url).pathname; seen.push(p);
   if(p==='/api/auth/device/start') return Response.json({device_code:'d'.repeat(43),user_code:'FKDR8T2W',verification_uri:origin+'/dashboard/cli',expires_in:600,interval:1});
-  if(p==='/api/auth/device/token') return Response.json({api_key:'pc_'+ 'k'.repeat(43)});
+  if(p==='/api/auth/device/token') return Response.json({user_id: "test-tenant", api_key:'pc_'+ 'k'.repeat(43)});
   if(p==='/api/control/v1/agents' && init.method==='GET') return Response.json({data:[]});
   // Review C-01: login lowers its key to read before saving it.
   if(p==='/api/control/v1/keys/self/downgrade') return Response.json({data:{scope:'read',prefix:'pc_kkkkkkkk'}});

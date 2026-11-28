@@ -133,6 +133,7 @@ import {
 } from "@/lib/providers/endpoint";
 import { rateLimit } from "@/lib/ratelimit";
 import { readBoundedBody } from "@/lib/http/bounded-body";
+import { readBounded, SERVICE_INSPECT_MAX_BYTES } from "@/lib/services/wire";
 import { scheduleTripwireSeen } from "@/lib/tripwire/gateway";
 import { captureError as captureUnredactedError, captureGuardEvent, captureSecurityEvent, logFailOpen } from "@/lib/observability";
 import { alertForGatewayStatus, notifyWorkspace } from "@/lib/alerts/workspace";
@@ -2389,7 +2390,8 @@ async function handle(req: Request, params: { provider: string; path: string[] }
         // nothing; refuse before the retry can create a new reservation.
         const beforeRetry = delegatedHoldExpiry();
         if (beforeRetry) return beforeRetry;
-        reserve = await openHold({ ...holdArgs, periodSeedMicrocents: seed });
+        // The counter the first reply observed rides back with the seed (Codex b3 #2).
+        reserve = await openHold({ ...holdArgs, periodSeedMicrocents: seed, periodSeedObservedMicrocents: reserve.periodSeedObservedMicrocents });
         if (reserve.epochToPersist) {
           const refused = await persistEpoch(reserve.epochToPersist);
           if (refused) return refused;
@@ -2774,7 +2776,12 @@ async function handle(req: Request, params: { provider: string; path: string[] }
             // resolution's, and they really were enforced.
             ...(applied && !applied.conflict && !applied.anomaly
               ? {
-                  ...(applied.appliedTokens !== billedTokens
+                  // Against the row's OWN observed figures (input + output below), not
+                  // billedTokens: those leave out the advisor's tokens, so comparing
+                  // with the billed total omitted enforced_tokens exactly when it was
+                  // needed (whole-repo review 2026-11-25, Gemini b3 #6).
+                  ...(applied.appliedTokens !==
+                  usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens + usage.outputTokens
                     ? { enforcedTokens: applied.appliedTokens }
                     : {}),
                   ...(applied.appliedMicrocents !== observedMicrocentsForRow
@@ -2807,12 +2814,10 @@ async function handle(req: Request, params: { provider: string; path: string[] }
         // symptom is an operator seeing "40 tokens" on an agent that is being
         // refused at its cap.
         //
-        // NOT mirrored on a replay. `increment_agent_spend` is an INCREMENT, so
-        // mirroring a settle that applied nothing would add the delta a second
-        // time — the same replay-creates-a-delta bug this work exists to remove,
-        // just pointed at the mirror instead of the counter.
+        // Mirror only an applied settlement. Its existing per-attempt UUID also
+        // deduplicates the mirror RPC if it commits but loses its reply (0110).
         if (applied?.applied && (status === "ok" || status === "usage_unknown")) {
-          tasks.push(mirrorSpend(agentId, applied.appliedTokens, applied.appliedMicrocents));
+          tasks.push(mirrorSpend(agentId, applied.appliedTokens, applied.appliedMicrocents, attemptId));
         }
         // Candidate 3: "this session passed $X". The APPLIED charge only, never a
         // replay's, so a session is not counted twice. Alerts, never refuses.
@@ -3059,15 +3064,20 @@ async function handle(req: Request, params: { provider: string; path: string[] }
     // Sealed FOR this agent, provider and credential (cloud review A2): a value
     // copied here from another agent's entry does not open, and is a miss.
     const keyContext = sealContext.providerKey(agentId, attemptProvider, boundCredentialId);
-    const cached = await getCachedKey(agentId, attemptProvider, boundCredentialId ?? undefined);
-    if (cached) {
-      const sealed = boundCredentialId ? unbindCachedKey(cached, boundCredentialId) : cached;
+    // No credential when the address was decided means no key for this call, from the
+    // cache or from Vault. Either could only produce a credential the address decision
+    // never saw: an unbound cache entry, or one created since, whose own server the
+    // decision did not know about. Its key went to the provider's public host (whole-repo
+    // review 2026-11-25, Codex b1). The next call resolves the new credential properly.
+    const cached = boundCredentialId ? await getCachedKey(agentId, attemptProvider, boundCredentialId) : null;
+    if (cached && boundCredentialId) {
+      const sealed = unbindCachedKey(cached, boundCredentialId);
       if (sealed) {
         providerKey = await open(sealed, keyContext);
         resolvedSecrets.push(...secretsToRedact(providerKey));
       }
     }
-    if (!providerKey) {
+    if (!providerKey && boundCredentialId) {
       // The fence for the FILL, read immediately before the authoritative
       // decrypt so it predates the value it will publish. Deliberately a fresh
       // read rather than the endpoint resolution's: that one is older, and the
@@ -3084,16 +3094,11 @@ async function handle(req: Request, params: { provider: string; path: string[] }
         // `.catch()` would not see it.
         fillFence = null;
       }
-      const { data: keyData, error: keyError } = boundCredentialId
-        ? await db.rpc("get_provider_key_for_credential", {
-            p_agent_id: agentId,
-            p_provider: attemptProvider,
-            p_credential_id: boundCredentialId,
-          })
-        : await db.rpc("get_provider_key", {
-            p_agent_id: agentId,
-            p_provider: attemptProvider,
-          });
+      const { data: keyData, error: keyError } = await db.rpc("get_provider_key_for_credential", {
+        p_agent_id: agentId,
+        p_provider: attemptProvider,
+        p_credential_id: boundCredentialId,
+      });
       if (keyError) {
         // Cloud review 2026-11-03, A3: the read FAILED, which says nothing about what
         // is stored. Not no_provider_key, whose row tells the operator to add a key
@@ -3127,9 +3132,9 @@ async function handle(req: Request, params: { provider: string; path: string[] }
             setCachedKey(
               agentId,
               attemptProvider,
-              boundCredentialId ? JSON.stringify({ c: boundCredentialId, k: s }) : s,
+              JSON.stringify({ c: boundCredentialId, k: s }),
               KEY_CACHE_TTL_S,
-              boundCredentialId ?? undefined,
+              boundCredentialId,
               fillFence
             )
           )
@@ -3170,7 +3175,11 @@ async function handle(req: Request, params: { provider: string; path: string[] }
     // secret could be misdelivered to, and a rotation mid-request is then
     // indistinguishable from one that landed a millisecond after dispatch —
     // which no gateway can prevent and this must not pretend to.
-    if (custom) {
+    // Also for a credential resolved WITHOUT an address wherever addresses can be set:
+    // given one and a new secret in the gap, the new secret (meant for that server)
+    // would go to the provider's own host (whole-repo review 2026-11-25, Gemini b1).
+    // With the gate off no address is admitted, so there is no second destination.
+    if (custom || (boundCredentialId && endpointPolicy().kind !== "off")) {
       // Unreadable means unproven. This is the destination path, which fails
       // CLOSED — the same rule `resolveEndpoint` states for itself, and the
       // opposite of the kill switch, which has Redis suspend as its backstop.
@@ -3326,8 +3335,8 @@ async function handle(req: Request, params: { provider: string; path: string[] }
       }
       return guarded.text;
     };
-    const redactBody = (body: ReadableStream<Uint8Array>) =>
-      echoSecrets.length ? body.pipeThrough(redactingStream(echoSecrets, reportReflection)) : body;
+    const redactBody = (body: ReadableStream<Uint8Array>, contentType?: string) =>
+      echoSecrets.length ? body.pipeThrough(redactingStream(echoSecrets, reportReflection, contentType)) : body;
     // A streamed answer is watched, not rewritten (secret guard v1): a key the model
     // writes is reported, by kind, when the stream ends.
     const watchSecrets = (body: ReadableStream<Uint8Array>) =>
@@ -3559,18 +3568,50 @@ async function handle(req: Request, params: { provider: string; path: string[] }
       // A 5xx is retryable without reading anything, so the body is read only
       // when the classifier could actually distinguish something — keeping the
       // streamed pass-through for every case that does not need inspecting.
-      const inspectable =
-        isClassifiableStatus(attemptProvider, upstream.status) &&
-        contentType.includes("application/json") &&
-        withinSizeGate;
+      // Two reasons to read a body, kept apart. Classifying needs a status the
+      // failover reads; REDACTING needs only JSON. A 401's JSON used to stream through
+      // the byte redactor, which never decodes `\uXXXX`, so an upstream that escaped
+      // the key it echoed handed the client the whole key once parsed (whole-repo
+      // review 2026-11-25, Codex b1). Every JSON error within the size gate is now
+      // buffered and redacted the way B1-03a's 429 always was.
+      //
+      // JSON by its MEDIA TYPE, case-insensitively, with any `+json` suffix (RFC 9457
+      // problem+json is what error bodies use), and a body with NO type counts too: it
+      // is forwarded labelled application/json below. A chunked body is read up to
+      // SERVICE_INSPECT_MAX_BYTES (1 MiB, the service route's bound). PAST it, the body
+      // is REPLACED, never streamed through the byte redactor, which cannot see an
+      // escaped key: before this bound existed it was buffered whole and decoded, so
+      // falling back would have reopened that leak (Gemini re-review of b1, #1, and the
+      // automated review of its fix, 2026-11-25).
+      const mediaType = contentType.split(";")[0]!.trim().toLowerCase();
+      const jsonLike = mediaType === "" || mediaType === "application/json" || /^application\/[^/\s]+\+json$/.test(mediaType);
+      const readable = jsonLike && withinSizeGate;
 
-      // Null only if the stream broke mid-read, in which case there is nothing
-      // left to forward either way — the body cannot be re-streamed once consumed.
-      const errorBody = inspectable ? await upstream.text().catch(() => null) : null;
-      const why = failoverReasonFor(attemptProvider, upstream.status, errorBody ?? "");
+      // Null if the stream broke mid-read, in which case there is nothing left to
+      // forward either way: the body cannot be re-streamed once consumed.
+      let errorBody: string | null = null;
+      let overflowed = false;
+      if (readable && upstream.body) {
+        try {
+          const read = await readBounded(upstream.body, SERVICE_INSPECT_MAX_BYTES);
+          if (read.complete) errorBody = new TextDecoder().decode(read.bytes);
+          else {
+            overflowed = true;
+            await read.stream.cancel().catch(() => {});
+          }
+        } catch {
+          errorBody = null;
+        }
+      }
+      const inspectable = errorBody !== null && isClassifiableStatus(attemptProvider, upstream.status);
+      const why = failoverReasonFor(attemptProvider, upstream.status, inspectable ? errorBody ?? "" : "");
 
       const passthrough = () =>
-        new Response(inspectable ? (errorBody === null ? null : redactText(errorBody)) : upstream.body && redactBody(upstream.body), {
+        new Response(
+          errorBody !== null ? redactText(errorBody)
+            : overflowed ? JSON.stringify({ error: { message: "The provider's error body was too large to inspect for credentials, so it was not forwarded.", type: "upstream_error_too_large" } })
+            : readable ? null
+            : upstream.body && redactBody(upstream.body, contentType), {
           status: upstream.status,
           headers: {
             "content-type": redactHeader(contentType || "application/json"),
@@ -3666,7 +3707,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
       );
       return {
         kind: "response",
-        response: new Response(watchSecrets(redactBody(upstream.body)).pipeThrough(stream), {
+        response: new Response(watchSecrets(redactBody(upstream.body, contentType)).pipeThrough(stream), {
           status: 200,
           headers: {
             // No content-length: redaction can change it.
@@ -3721,7 +3762,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
       );
       return {
         kind: "response",
-        response: new Response(watchSecrets(redactBody(upstream.body)).pipeThrough(stream), {
+        response: new Response(watchSecrets(redactBody(upstream.body, contentType)).pipeThrough(stream), {
           status: 200,
           headers: {
             "content-type": usageProtocol === "ollama" ? "application/x-ndjson" : "text/event-stream; charset=utf-8",
@@ -4446,7 +4487,7 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
       logBlocked("blocked_budget_state", model, 503);
       return errR(503, "blocked_budget_state");
     }
-    reserve = await openHold({ ...demoHoldArgs, periodSeedMicrocents: seed });
+    reserve = await openHold({ ...demoHoldArgs, periodSeedMicrocents: seed, periodSeedObservedMicrocents: reserve.periodSeedObservedMicrocents });
     if (!reserve.epochToPersist && firstEpoch) reserve = { ...reserve, epochToPersist: firstEpoch };
     if (reserve.needsPeriodSeed) {
       logBlocked("blocked_budget_state", model, 503);
@@ -4654,7 +4695,7 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
           ...(shadowWould ? { policyShadowWould: shadowWould } : {}),
           ...(senderProofWould ? { senderProofWould } : {}),
         }),
-        mirrorSpend(agentId, totalTokens, cost),
+        mirrorSpend(agentId, totalTokens, cost, attemptId),
       ]);
     })()
   );

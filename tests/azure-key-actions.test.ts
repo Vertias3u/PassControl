@@ -14,9 +14,14 @@ const NEW_ID = "11111111-1111-4111-8111-111111111111";
 const mocks = vi.hoisted(() => {
   const updates: { table: string; values: Record<string, unknown>; filters: [string, unknown][] }[] = [];
   const credentialProvider = { value: "azure" };
+  // How many agents the tenant has: one ("agent-1") unless a test needs a big fleet.
+  const fleet = { size: 1 };
+  const agentIds = () => (fleet.size === 1 ? ["agent-1"] : Array.from({ length: fleet.size }, (_, i) => `agent-${String(i).padStart(4, "0")}`));
   const rpc = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({ data: NEW_ID, error: null }));
   const from = vi.fn((table: string) => {
     const filters: [string, unknown][] = [];
+    let limitN = Infinity;
+    let after = "";
     let values: Record<string, unknown> | null = null;
     const chain: Record<string, unknown> = {
       update: (v: Record<string, unknown>) => {
@@ -24,7 +29,9 @@ const mocks = vi.hoisted(() => {
         return chain;
       },
       select: () => chain,
-      limit: () => chain,
+      limit: (n: number) => { limitN = n; return chain; },
+      order: () => chain,
+      gt: (_column: string, value: string) => { after = value; return chain; },
       eq: (column: string, value: unknown) => {
         filters.push([column, value]);
         return chain;
@@ -32,7 +39,11 @@ const mocks = vi.hoisted(() => {
       maybeSingle: async () => ({ data: { provider: credentialProvider.value }, error: null }),
       then: (resolve: (v: unknown) => void) => {
         if (values) updates.push({ table, values, filters: [...filters] });
-        resolve(table === "agents" ? { data: [{ id: "agent-1" }], error: null } : { error: null });
+        resolve(
+          table === "agents"
+            ? { data: agentIds().filter((id) => id > after).slice(0, limitN).map((id) => ({ id })), error: null }
+            : { error: null }
+        );
       },
     };
     return chain;
@@ -47,6 +58,7 @@ const mocks = vi.hoisted(() => {
     db,
     updates,
     credentialProvider,
+    fleet,
     serviceDb: { rpc, from },
     purgeAgentCaches: vi.fn(async () => true),
     fetch: vi.fn(),
@@ -85,6 +97,7 @@ beforeEach(() => {
   mocks.purgeAgentCaches.mockClear();
   mocks.updates.length = 0;
   mocks.credentialProvider.value = "azure";
+  mocks.fleet.size = 1;
   mocks.fetch.mockReset();
   vi.stubGlobal("fetch", mocks.fetch);
   delete process.env.PROVIDER_ENDPOINT_MODE;
@@ -109,6 +122,16 @@ describe("adding a provider key at the account's credential limit", () => {
   });
 });
 
+// Gemini re-review of b1, 2026-11-25 (#2): a call made before the tenant had any key for a
+// built-in host cached "no credential" for the endpoint TTL, and only the Azure branch
+// purged it, so a freshly added OpenAI key was refused no_provider_key for up to a minute.
+describe("adding a key for a built-in host", () => {
+  it("clears what a call before the key existed cached", async () => {
+    await addProviderKey({ provider: "openai", label: "prod", key: "sk-proj-material-0123456789abcdef" });
+    expect(mocks.purgeAgentCaches).toHaveBeenCalledWith("agent-1", ["openai"]);
+  });
+});
+
 describe("adding an Azure key", () => {
   it("stores the key and then its address on the row the RPC created", async () => {
     await addProviderKey({ provider: "azure", label: "prod", key: "az-key-material-0123456789", endpoint: RESOURCE });
@@ -121,6 +144,15 @@ describe("adding an Azure key", () => {
     expect(writes[0]!.filters).toEqual(expect.arrayContaining([["id", NEW_ID], ["user_id", "tenant-a"]]));
     // A call in the gap cached "no address"; that is cleared.
     expect(mocks.purgeAgentCaches).toHaveBeenCalledWith("agent-1", ["azure"]);
+  });
+
+  // Whole-repo review 2026-11-25 (Gemini b1, High): the purge read 200 unordered agents
+  // and stopped, so agent 201 kept a cached address next to a fresh secret for a minute.
+  it("clears the cached address for every agent in a large workspace, not the first 200", async () => {
+    mocks.fleet.size = 450;
+    await addProviderKey({ provider: "azure", label: "prod", key: "az-key-material-0123456789", endpoint: RESOURCE });
+    const purged = new Set(mocks.purgeAgentCaches.mock.calls.map((c) => (c as unknown[])[0]));
+    expect(purged.size).toBe(450);
   });
 
   it("works with custom endpoints OFF, as on hosted Cloud", async () => {

@@ -11,7 +11,6 @@
 // Read-only, and it never repairs anything it finds. Deciding whether a call was
 // billed needs evidence this process does not have: the receipt, and the
 // provider's own dashboard.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

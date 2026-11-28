@@ -147,7 +147,10 @@ if ARGV[8] ~= '' then
   if redis.call('HGET', KEYS[1], 'tg_hash') ~= ARGV[10] then return 'missing' end
 end
 local st = redis.call('HGET', KEYS[1], 'state')
-if st ~= 'pending' then return st end
+if st ~= 'pending' then
+  if ARGV[8] ~= '' then return 'missing' end
+  return st
+end
 local ttl = ARGV[3]
 if ARGV[2] == 'denied' then ttl = ARGV[4] end
 redis.call('HSET', KEYS[1], 'state', ARGV[2], 'by', ARGV[5], 'decided', ARGV[6])

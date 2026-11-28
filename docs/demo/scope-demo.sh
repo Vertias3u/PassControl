@@ -6,6 +6,7 @@
 # Here the agent's authority is narrower than the key's, and the gateway is what
 # enforces the difference.
 set -u
+: "${PASSCONTROL_SIDECAR_KEY:?Set the pcs_ sidecar key printed by passcontrol env <client>}"
 GW="${SIDECAR:-http://127.0.0.1:8788}/api/v1/anthropic/v1/messages"
 ALLOWED="${ALLOWED_MODEL:-claude-haiku-4-5}"
 DENIED="${DENIED_MODEL:-claude-opus-4-1}"
@@ -14,7 +15,7 @@ banner() { printf '\n\033[1;33m%s\033[0m\n' "$1"; }
 try() {
   model="$1"
   body=$(printf '{"model":"%s","max_tokens":16,"messages":[{"role":"user","content":"Name one colour."}]}' "$model")
-  out=$(curl -s -w '\n%{http_code}' "$GW" -H 'content-type: application/json' -d "$body")
+  out=$(curl -s -w '\n%{http_code}' "$GW" -H "x-api-key: $PASSCONTROL_SIDECAR_KEY" -H 'content-type: application/json' -d "$body")
   code=$(printf '%s' "$out" | tail -1)
   if [ "$code" = 200 ]; then
     printf '  %-22s → \033[1;32m200 OK\033[0m        in scope\n' "$model"

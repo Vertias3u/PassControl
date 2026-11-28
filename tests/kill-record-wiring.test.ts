@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -17,7 +17,6 @@ import { describe, expect, it } from "vitest";
 const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 // The demo route and the sessions panel are Cloud-only: public curation removes
 // them (scripts/curate-public.sh), and their pins go with them.
-const ships = (rel: string) => existsSync(new URL(`../${rel}`, import.meta.url));
 const DEMO_SESSION = "app/api/demo/session/route.ts";
 const SESSIONS_DATA = "app/dashboard/agents/[id]/sessions-data.ts";
 const count = (text: string, needle: string) => text.split(needle).length - 1;
@@ -43,12 +42,6 @@ describe("the durable kill record's call sites", () => {
 
   // F4 replaced the demo's shared tenant kill with a per-visitor session stop.
   // It expires on its own and must never leave a durable row per visitor.
-  it.skipIf(!ships(DEMO_SESSION))("the demo's self-expiring session stop stays Redis-only", () => {
-    const demo = read(DEMO_SESSION);
-    expect(demo).toMatch(/\bstopSession\(/);
-    expect(demo).toMatch(/ttlSeconds/);
-    expect(demo).not.toMatch(/Durably|saveKillRecord|setSessionStopped|kill-record/);
-  });
 
   it("the account-erasure guard stays Redis-only", () => {
     const erasure = read("app/dashboard/settings/account-actions.ts");
@@ -56,9 +49,4 @@ describe("the durable kill record's call sites", () => {
     expect(erasure).not.toContain("Durably");
   });
 
-  it.skipIf(!ships(SESSIONS_DATA))("the sessions panel loads the record before it reads its stops", () => {
-    const src = read(SESSIONS_DATA);
-    expect(src.indexOf("await ensureKillRecordLoaded(userId)")).toBeGreaterThan(-1);
-    expect(src.indexOf("await ensureKillRecordLoaded(userId)")).toBeLessThan(src.indexOf("readSessionStops(agentId"));
-  });
 });

@@ -152,13 +152,12 @@ describe("credential minting runs server-side, not as the dashboard user", () =>
     expect(functionBody("mintApiKeyForUser")).toMatch(/\.from\("api_keys"\)\s*\.insert\(/);
   });
 
-  it("leaves the ungated stops on the user-scoped client", () => {
-    // Every credential keeps at least one stop reachable without a step-up, and a
-    // revoke is a column-scoped UPDATE that `authenticated` still holds (0012).
-    // Moving it to the service role would be a quiet privilege upgrade for the
-    // one path deliberately left ungated.
+  it("keeps revocation ungated but uses a service write scoped to the verified owner", () => {
     const body = functionBody("revokeApiKey");
-    expect(body).toMatch(/\bdb\s*\n?\s*\.from\("api_keys"\)/);
-    expect(body).not.toMatch(/serviceClient\(\)/);
+    expect(body).toMatch(/await requireUser\(\)/);
+    expect(body).not.toMatch(/requireCredentialMfa\(/);
+    expect(body).toMatch(/serviceClient\(\)\s*\.from\("api_keys"\)/);
+    expect(body).toContain('.eq("user_id", user.id)');
+    expect(body).toContain('.is("revoked_at", null)');
   });
 });

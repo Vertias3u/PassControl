@@ -124,7 +124,13 @@ export interface KillState {
  */
 export async function readKillState(
   userId: string | null,
-  options: { service?: string } = {}
+  options: {
+    service?: string;
+    /** Live doors must refuse an unreadable stop. */
+    failClosed?: boolean;
+    /** Public projections distinguish unreadable from armed; callers must catch. */
+    throwOnError?: boolean;
+  } = {}
 ): Promise<KillState> {
   try {
     const r = redis();
@@ -146,11 +152,12 @@ export async function readKillState(
     let stops: KillRecord[];
     try {
       stops = await reloadFromRecord(r, userId);
-    } catch {
+    } catch (error) {
+      if (options.throwOnError) throw error;
       // The record could not be read: the kill switch's own posture, as a failed
       // Redis read below. What Redis DID hold still counts either way.
       logFailOpen("kill_record_read");
-      if (process.env.KILL_SWITCH_FAIL_CLOSED === "true") return { ...state, platformKill: true };
+      if (options.failClosed || process.env.KILL_SWITCH_FAIL_CLOSED === "true") return { ...state, platformKill: true };
       return state;
     }
     const sessions = stops.flatMap((stop) =>
@@ -168,7 +175,8 @@ export async function readKillState(
         : {}),
       ...(sessions.length ? { recordedSessionStops: sessions } : {}),
     };
-  } catch {
+  } catch (error) {
+    if (options.throwOnError) throw error;
     logFailOpen("kill_read");
     // Default: fail OPEN (treat as not-killed). The same Redis backs budget
     // reserves and per-agent suspend, so an outage already fails the proxy
@@ -178,7 +186,7 @@ export async function readKillState(
     // Same posture for a named service: under fail-closed the platform flag
     // already blocks everything; fail-open leaves the service open too.
     const service = options.service ? { serviceKill: false } : {};
-    if (process.env.KILL_SWITCH_FAIL_CLOSED === "true") {
+    if (options.failClosed || process.env.KILL_SWITCH_FAIL_CLOSED === "true") {
       return { platformKill: true, userKill: false, denylist: [], ...service };
     }
     return { platformKill: false, userKill: false, denylist: [], ...service };

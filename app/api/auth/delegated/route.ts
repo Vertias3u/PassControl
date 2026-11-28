@@ -13,7 +13,6 @@
 //
 // A separate route rather than a branch of /api/auth/challenge, so that route, which
 // every agent depends on, is untouched by this one.
-export const runtime = "edge";
 
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { clientIp } from "@/lib/http/client-ip";
@@ -22,7 +21,7 @@ import { NextResponse } from "next/server";
 import { base64urlToBytes, bytesToUtf8 } from "@/lib/encoding";
 import { passportIdToPublicKey, verifySignature } from "@/lib/crypto/ed25519";
 import { claimNonce, touchLastSeen } from "@/lib/state/redis";
-import { wrongProofPurpose } from "@/lib/auth/proof-purpose";
+import { proofNoncePurpose, wrongProofPurpose } from "@/lib/auth/proof-purpose";
 import { serviceClient } from "@/lib/supabase";
 import { mintDelegatedVisa, scopeIsMintable, type ScopeEntry } from "@/lib/auth/visa";
 import { findAuthenticatablePassport } from "@/lib/auth/passport";
@@ -103,7 +102,9 @@ async function handlePost(req: Request) {
   } catch {
     return fail(400, "invalid_json");
   }
-  if (typeof body.payload !== "string" || typeof body.signature !== "string") return fail(400, "missing_fields");
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      typeof body.payload !== "string" || typeof body.signature !== "string" ||
+      !body.payload || !body.signature) return fail(400, "missing_fields");
   const chain = body.chain;
   if (
     !Array.isArray(chain) ||
@@ -120,7 +121,9 @@ async function handlePost(req: Request) {
   } catch {
     return fail(400, "invalid_payload");
   }
-  if (typeof payload.passport_id !== "string" || typeof payload.nonce !== "string" || typeof payload.ts !== "number") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+      typeof payload.passport_id !== "string" || typeof payload.nonce !== "string" ||
+      !payload.passport_id || !payload.nonce || typeof payload.ts !== "number") {
     return fail(400, "invalid_payload");
   }
   // A proof made for another passport door is refused (cloud review CP5).
@@ -129,11 +132,10 @@ async function handlePost(req: Request) {
   }
   const workerKey = payload.passport_id;
 
-  // 2–3. Clock, then the nonce, before any database work.
+  // 2. Clock before any signature or database work.
   if (Math.abs(Date.now() - payload.ts) > SKEW_MS) return securityFail(401, "stale_timestamp");
-  if (!(await claimNonce(payload.nonce, NONCE_TTL_S))) return securityFail(401, "replay_detected");
 
-  // 4. The worker's proof of its key: the challenge signed by the key it names. The
+  // 3. The worker's proof of its key: the challenge signed by the key it names. The
   // token alone does nothing (design §2: a thief of the token only).
   const workerPublicKey = passportIdToPublicKey(workerKey);
   let signed = false;
@@ -143,6 +145,12 @@ async function handlePost(req: Request) {
     signed = false;
   }
   if (!signed) return securityFail(401, "invalid_delegation", { reason: "worker_signature" });
+
+  // 4. Only the verified worker may spend this nonce, in this proof namespace.
+  // SET NX chooses one winner before any chain lookup or exchange writes.
+  if (!(await claimNonce({ purpose: proofNoncePurpose(payload as Record<string, unknown>, "delegated"), principal: workerKey, nonce: payload.nonce }, NONCE_TTL_S))) {
+    return securityFail(401, "replay_detected");
+  }
 
   // 5. This instance's issuer is every link's audience. Without one, no chain can be
   // checked, so delegation is simply unavailable here.

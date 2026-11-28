@@ -93,7 +93,10 @@ function apply({ sql, file }: Statement) {
       for (const role of m[4]!.split(",").map(r => r.trim())) {
         const held = t.grants.get(role) ?? new Set<string>(); t.grants.set(role, held);
         for (const right of rights) {
-          const expanded = right === "all" || right === "privileges" ? privileges : [right.replace(/\s+/g, " ")];
+          const column = right.match(/^(\w+)\s*\(([^)]+)\)$/);
+          const expanded = right === "all" || right === "privileges" ? privileges : column
+            ? column[2]!.split(",").map(c => `${column[1]} (${c.trim()})`)
+            : [right.replace(/\s+/g, " ")];
           for (const p of expanded) m[1] === "grant" ? held.add(p) : held.delete(p);
         }
       }
@@ -146,19 +149,30 @@ describe("B4 final migration state", () => {
       }
     }
   });
-  it.fails("B4-01 budget changes must retain the server validation audit and cache path", () => {
+  it("B4-01 budget changes must retain the server validation audit and cache path", () => {
     for (const column of ["budget_tokens", "budget_cents", "budget_period", "budget_period_cents"]) {
       expect(columnUpdate(column), `authenticated UPDATE agents.${column}`).toBe(false);
     }
   });
-  it.fails("B4-02 client table grants must exclude non-RLS DDL privileges", () => {
+  it("B4-01 both browser roles have no table or column writes on the affected tables", () => {
+    for (const name of ["agents", "api_keys", "admin_audit", "agent_logs", "agent_spend_checkpoint"]) {
+      for (const role of ["anon", "authenticated"]) {
+        const writes = [...tables.get(name)!.grants.get(role) ?? []]
+          .filter(p => /^(insert|update|delete)(?:$| )/.test(p));
+        expect(writes, `${name} ${role} writes`).toEqual([]);
+      }
+    }
+  });
+  // Owner decision 2026-11-25 (B4-02): fixed by 0111 (Core) + 0112 (Cloud-only). TRUNCATE
+  // joined the list: it ignores RLS, and the local catalog showed anon/authenticated held it.
+  it("B4-02 client table grants must exclude non-RLS DDL privileges", () => {
     // Existing admin-audit-checkpoint-grants-migration.test.ts covers four
     // previously fixed tables. This checks the remaining table surface.
     const covered = new Set(["admin_audit", "agent_spend_checkpoint", "agent_owners", "break_glass_grants"]);
     for (const [name, t] of tables) {
       if (covered.has(name)) continue;
       for (const role of ["anon", "authenticated"]) {
-        for (const p of ["references", "trigger"]) expect(t.grants.get(role)?.has(p) ?? false, `${name} ${role} ${p}`).toBe(false);
+        for (const p of ["references", "trigger", "truncate"]) expect(t.grants.get(role)?.has(p) ?? false, `${name} ${role} ${p}`).toBe(false);
       }
     }
   });

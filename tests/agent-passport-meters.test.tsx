@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { AgentPassport, type PassportAccent } from "@/components/AgentPassport";
+import { AgentPassport, preparePassportSvgForExport, type PassportAccent } from "@/components/AgentPassport";
 import { buildAgentPassportView } from "@/app/dashboard/agents/[id]/passport-data";
 
 vi.mock("@/components/ScopeEditor", () => ({ ScopeEditor: () => null }));
@@ -35,7 +36,7 @@ for (const [accent, neutral] of palettes) describe(`${accent} exported passport 
       expect(rects).toHaveLength(2);
       expect(rects[1]?.[1]).toBe(color);
       expect(group).toContain(`text-anchor="end" fill="${color}"`);
-      expect(group).not.toMatch(/var\(--/);
+      expect(group).not.toMatch(/(?:fill|stroke)="var\(--/);
     }
   });
 
@@ -48,3 +49,4 @@ for (const [accent, neutral] of palettes) describe(`${accent} exported passport 
     }
   });
 });
+

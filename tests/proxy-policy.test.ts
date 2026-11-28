@@ -60,7 +60,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
   // A warm "no stored address" answer keeps this file on the plain key path.
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   // The proxy reads this before the endpoint row and again before dispatch.
   // Omitted, it is undefined, the call throws, and the route 500s.
@@ -228,7 +228,7 @@ beforeEach(() => {
   });
   openHoldMock.mockResolvedValue({ ok: true, reserved: 1 });
   settleHoldMock.mockResolvedValue(undefined);
-  getCachedKeyMock.mockResolvedValue("provider-key");
+  getCachedKeyMock.mockResolvedValue(JSON.stringify({ c: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", k: "provider-key" }));
   setCachedKeyMock.mockResolvedValue(undefined);
   getCachedAgentPolicyMock.mockResolvedValue(JSON.stringify({ p: {}, s: null }));
   setCachedAgentPolicyMock.mockResolvedValue(undefined);
@@ -1318,7 +1318,7 @@ describe("periodic spend limit (K1)", () => {
     );
     serviceClientMock.mockReturnValue({ from: vi.fn(), rpc });
     openHoldMock
-      .mockResolvedValueOnce({ ok: false, needsPeriodSeed: true })
+      .mockResolvedValueOnce({ ok: false, needsPeriodSeed: true, periodSeedObservedMicrocents: 123_456 })
       .mockResolvedValueOnce({ ok: true, reserved: 1 });
     verifyVisaMock.mockResolvedValueOnce(baseClaims);
     getCachedAgentPolicyMock.mockResolvedValueOnce(cached(DAILY));
@@ -1332,7 +1332,8 @@ describe("periodic spend limit (K1)", () => {
     expect(rpc.mock.calls.filter(([name]) => name === "agent_period_spend")).toHaveLength(1);
     const [first, second] = openHoldMock.mock.calls.map((c) => c[0]);
     expect(first).not.toHaveProperty("periodSeedMicrocents");
-    expect(second).toMatchObject({ attemptId: first.attemptId, periodSeedMicrocents: 700_000, nowMs: first.nowMs });
+    // The counter the first reply observed rides back with the seed (Codex b3 #2).
+    expect(second).toMatchObject({ attemptId: first.attemptId, periodSeedMicrocents: 700_000, periodSeedObservedMicrocents: 123_456, nowMs: first.nowMs });
   });
 
   it("persists a freshly minted epoch before seeding, and refuses 503 when the ledger cannot answer", async () => {

@@ -101,7 +101,7 @@ function stubGateway(
         polls += 1;
         return polls < 2
           ? send(202, { error: "authorization_pending" })
-          : send(200, { api_key: `pc_${"k".repeat(43)}`, prefix: "pc_kkkkkkkk" });
+          : send(200, { user_id: "00000000-0000-4000-8000-00000000000a", api_key: `pc_${"k".repeat(43)}`, prefix: "pc_kkkkkkkk" });
       }
       // `{ data: ... }`, because that is what lib/control/respond.ts actually
       // sends. These stubs used to answer `{ agents: [...] }` and a bare agent
@@ -593,7 +593,7 @@ describe("a transient blip does not kill a login in progress", () => {
           // Second poll: hang up mid-request. Node surfaces this as a fetch error.
           if (polls === 2) return req.socket.destroy();
           if (polls < 4) return send(202, { error: "authorization_pending" });
-          return send(200, { api_key: `pc_${"k".repeat(43)}`, prefix: "pc_kkkkkkkk" });
+          return send(200, { user_id: "00000000-0000-4000-8000-00000000000a", api_key: `pc_${"k".repeat(43)}`, prefix: "pc_kkkkkkkk" });
         }
         if (req.url === "/api/control/v1/agents" && req.method === "GET") return send(200, { agents: [] });
         if (req.url === "/api/control/v1/agents" && req.method === "POST") return send(200, { id: "a1", name: "h" });

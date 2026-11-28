@@ -2,14 +2,14 @@
 
 import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
-import { Eye, EyeOff, KeyRound } from "lucide-react";
+import { AlertCircle, Eye, EyeOff, KeyRound } from "lucide-react";
 import { resetPassword } from "@/app/actions/auth";
 import { Honeypot } from "./Honeypot";
 
 function SubmitButton() {
   const { pending } = useFormStatus();
   return (
-    <button type="submit" disabled={pending} style={{ width: "100%" }}>
+    <button type="submit" disabled={pending} className="pc-auth-submit">
       <KeyRound aria-hidden="true" /> {pending ? "Updating password…" : "Update password"}
     </button>
   );
@@ -19,10 +19,12 @@ function PasswordField({
   name,
   label,
   autoComplete,
+  describedBy,
 }: {
   name: string;
   label: string;
   autoComplete: string;
+  describedBy?: string;
 }) {
   const [visible, setVisible] = useState(false);
   return (
@@ -35,6 +37,7 @@ function PasswordField({
           autoComplete={autoComplete}
           minLength={12}
           required
+          aria-describedby={describedBy}
         />
         <button
           type="button"
@@ -52,18 +55,28 @@ function PasswordField({
 
 export function ResetPasswordForm() {
   const [state, formAction] = useActionState(resetPassword, undefined);
+  const describedBy = [state?.error ? "reset-error" : "", "reset-password-note"].filter(Boolean).join(" ");
   return (
     <form action={formAction} className="pc-auth-form">
       <Honeypot />
-      <PasswordField name="password" label="New password" autoComplete="new-password" />
+      {state?.error ? (
+        <p id="reset-error" role="alert" className="pc-form-error">
+          <AlertCircle aria-hidden="true" />
+          <span>{state.error}</span>
+        </p>
+      ) : null}
+      <PasswordField name="password" label="New password" autoComplete="new-password" describedBy={describedBy} />
       <PasswordField
         name="password_confirmation"
         label="Confirm new password"
         autoComplete="new-password"
+        describedBy={state?.error ? "reset-error" : undefined}
       />
-      <p className="pc-field-note">Use at least 12 characters. The server enforces the same policy as signup.</p>
-      {state?.error ? <p role="alert" className="pc-form-error">{state.error}</p> : null}
+      <p id="reset-password-note" className="pc-field-note">
+        Use at least 12 characters. The server enforces the same policy as sign-up.
+      </p>
       <SubmitButton />
+      <p className="pc-auth-form__switch"><a href="/login">Back to sign in</a></p>
     </form>
   );
 }

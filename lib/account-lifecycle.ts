@@ -1,6 +1,5 @@
 import type { Redis } from "@upstash/redis";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
-import { PROVIDERS } from "@/lib/providers";
 import { scanKeys } from "@/lib/reconcile";
 
 // 3: the operator profile (0033). Bumped rather than added silently, because a
@@ -266,35 +265,30 @@ export async function purgeAccountRuntimeState(
   r: Redis,
   userId: string,
   agentIds: string[],
-  controlApiKeyIds: string[]
+  controlApiKeyIds: string[],
+  missionIds: string[] = []
 ): Promise<void> {
-  const exact = new Set<string>([`owner:${userId}`, `provkeys:${userId}`]);
-  const patterns = [`keyimport:${userId}:*`, `cloud-beta:*:workspace:${userId}`];
-
-  for (const agentId of agentIds) {
-    exact.add(`reserved:${agentId}`);
-    exact.add(`spent:${agentId}`);
-    exact.add(`reserved_cost:${agentId}`);
-    exact.add(`spent_cost:${agentId}`);
-    // The periodic limit's snapshot (K1): per agent, like the counters above.
-    exact.add(`pbase:${agentId}`);
-    exact.add(`policy2:${userId}:${agentId}`);
-    exact.add(`fallbacks:${userId}:${agentId}`);
-    exact.add(`suspended:${agentId}`);
-    exact.add(`lastseen:${agentId}`);
-    exact.add(`ratelimit:proxy:${agentId}`);
-    exact.add(`ratelimit:policy-hour:${userId}:${agentId}`);
-    for (const provider of PROVIDERS) exact.add(`key:${agentId}:${provider}`);
-    patterns.push(`reserve:${agentId}:*`, `reserve_cost:${agentId}:*`);
-  }
-  for (const keyId of controlApiKeyIds) {
-    exact.add(`ratelimit:control:${keyId}`);
-    patterns.push(`idem:${keyId}:*`);
+  // Ownership is a complete colon-delimited UUID, regardless of namespace.
+  // A handwritten family list drifted from gateway writers (policy4/cred/endpoint).
+  // Scan both positions so adding a new owned namespace cannot silently escape.
+  const exact = new Set<string>();
+  const ids = [userId, ...agentIds, ...controlApiKeyIds, ...missionIds];
+  const owned = new Set(ids);
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  for (const id of ids) {
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("invalid_cleanup_id");
+    for (const pattern of [`*:${id}`, `*:${id}:*`]) {
+      for (const key of await scanKeys(r, pattern)) {
+        // Keep the deletion barrier: even a late cache fill must stay refused.
+        // The first identity UUID is the owner; later fields can contain client-
+        // declared session/subagent ids, including another tenant's UUID. Never
+        // erase another agent's stop just because its session embeds this id.
+        const owner = key.split(":").find(part => uuid.test(part) || owned.has(part));
+        if (owner && owned.has(owner) && key !== `killswitch:tenant:${userId}`) exact.add(key);
+      }
+    }
   }
 
-  for (const pattern of patterns) {
-    for (const key of await scanKeys(r, pattern)) exact.add(key);
-  }
 
   const pipe = r.pipeline();
   const keys = [...exact];

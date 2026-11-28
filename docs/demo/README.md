@@ -33,7 +33,9 @@ here creates state — a demo that silently reconfigures your fleet to make itse
 look good is not a demo.
 
 - **Everything except `receipt-demo.sh`** goes through the sidecar. Start it and
-  leave it running: `passcontrol sidecar`. Budget, scope and portability demos read
+  leave it running: `passcontrol sidecar`. Export `PASSCONTROL_SIDECAR_KEY` with the
+  derived `pcs_` sidecar key printed by `passcontrol env <client>`; each HTTP client
+  sends it as `x-api-key`. Budget, scope and portability demos read
   the `SIDECAR` environment variable; the kill demo fixes its listener at port 8788.
 - **`budget-demo.sh`** needs an agent whose *remaining* budget is small enough to
   exhaust within its bounded call loop. Use a disposable agent with known usage and

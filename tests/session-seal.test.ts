@@ -86,6 +86,25 @@ const jwks = (() => {
 })();
 
 describe("buildSessionClaims", () => {
+  describe.each([0, 42_000])("stored cost %i", (storedCost) => {
+    it("a usage_unknown call is attested as unknown, never as $0", async () => {
+      const unknown = {
+        receipt: receipt({ id: "unknown", t0: T0, cost: 0, status: "usage_unknown" }),
+        status: "usage_unknown",
+        cost_microcents: storedCost,
+        unpriced: null,
+      };
+      const { claims, bundle } = buildSessionClaims({ ...input(), rows: [ROWS[0]!, unknown, { ...unknown, receipt: null }] });
+      const seal = signSessionSeal(claims)!;
+      const signed = verifyCompactJws(seal, loadInstanceSigner()!.publicKey, { typ: SESSION_TYP })!.claims;
+      expect(signed).toMatchObject({ n: 2, nr: 3, cost: 3_000_000, unk: 1, unp: 0 });
+      expect(claims.tree).toEqual([{ agt: null, par: null, n: 2, cost: 3_000_000, refused: 0 }]);
+      expect(claims.mdl).toEqual([{ mdl: "claude-haiku-4-5", n: 2, cost: 3_000_000 }]);
+      expect((await sdk.verifySession({ seal, bundle }, { trustedIssuers: [ISSUER], fetch: jwks })).ok).toBe(true);
+      expect((await cli.verifySession({ seal, bundle }, { issuer: ISSUER, fetch: jwks })).ok).toBe(true);
+    });
+  });
+
   it("states what the seal covers, from the receipts themselves", () => {
     const { claims, bundle } = buildSessionClaims(input());
     expect(bundle).toHaveLength(5);

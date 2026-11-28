@@ -21,6 +21,7 @@
 //    a database read on the credential path for a check the mint already made.
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { passportProofMessage, proofAudience } from "@/lib/auth/passport-proof";
 import { ed25519 } from "@noble/curves/ed25519";
 import { Check, Copy, KeyRound } from "lucide-react";
 
@@ -75,6 +76,7 @@ function defaultRenewalExpiry(): string {
 
 export function PassportLifecycle({
   agentId,
+  userId,
   status,
   expiresAt,
   previousPassportId,
@@ -83,6 +85,7 @@ export function PassportLifecycle({
   visaTtlSeconds,
 }: {
   agentId: string;
+  userId: string;
   status: string;
   expiresAt: string | null;
   previousPassportId: string | null;
@@ -143,7 +146,7 @@ export function PassportLifecycle({
     setError(null);
     startTransition(async () => {
       try {
-        const result = await rotateAgentPassport(agentId, pub, grace);
+        const result = await rotateAgentPassport(agentId, pub, grace, bytesToBase64url(ed25519.sign(passportProofMessage(userId, pub, proofAudience() ?? ""), priv)));
         if (result.error) {
           setError(result.error);
           return;
@@ -180,10 +183,7 @@ export function PassportLifecycle({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-            Key lifecycle
-          </p>
-          <h2 id="passport-lifecycle-heading" className="mt-2 text-lg font-bold text-foreground">
+          <h2 id="passport-lifecycle-heading" className="m-0 text-lg font-semibold text-foreground">
             Expiry and rotation
           </h2>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">

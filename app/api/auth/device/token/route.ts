@@ -10,7 +10,6 @@
 //
 // Self-gating for the same reason as ../start: it lives outside /api/control/v1/
 // because that wrapper demands the key this route exists to deliver.
-export const runtime = "edge";
 
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { clientIp } from "@/lib/http/client-ip";
@@ -66,7 +65,10 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
 
-  const deviceCode = String(body?.device_code ?? "");
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+  }
+  const deviceCode = typeof body?.device_code === "string" ? body.device_code : "";
   // Shape check before the hash, so a megabyte of junk never reaches SHA-256.
   if (!isDeviceCodeFormat(deviceCode)) {
     return NextResponse.json({ error: "expired_token" }, { status: 400 });
@@ -121,7 +123,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   return NextResponse.json(
-    { api_key: grant.token, prefix: grant.prefix },
+    { api_key: grant.token, prefix: grant.prefix, user_id: grant.userId },
     { status: 200, headers: { "cache-control": "no-store" } }
   );
 }

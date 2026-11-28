@@ -1,3 +1,4 @@
+import { testPassport } from "./support/passport-proof";
 // Key import at the agent cap must not leave the provider key behind.
 //
 // Both import paths store the provider key, then create the agent. With 0076's
@@ -15,7 +16,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const RAW_PROVIDER_KEY = "sk-proj-provider-secret-material";
 const NOW = 1_785_520_000_000;
 // A real Ed25519 public key: 32 zero bytes is a small-order point and is refused.
-const PASSPORT_ID = "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw";
+const { passportPubkey: PASSPORT_ID, passportProof: PASSPORT_PROOF } = testPassport("tenant-a");
 const CREDENTIAL_ID = "11111111-2222-4333-8444-555555555555";
 
 const mocks = vi.hoisted(() => {
@@ -186,7 +187,7 @@ const passport = () =>
     provider: "openai",
     label: "imported",
     name: "summarizer",
-    passportPubkey: PASSPORT_ID,
+    passportPubkey: PASSPORT_ID, passportProof: PASSPORT_PROOF,
     models: ["gpt-5-mini"],
   });
 

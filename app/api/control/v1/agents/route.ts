@@ -1,6 +1,5 @@
 // GET /api/control/v1/agents — list the caller's agents (read scope).
 // Tenant isolation: service-role bypasses RLS, so the query is scoped by userId.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

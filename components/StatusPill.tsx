@@ -12,7 +12,7 @@ export type StatusType = LogEntry["status"] | "active" | "suspended" | "revoked"
 
 type Tone = "success" | "warning" | "danger" | "calm";
 const TONE_COLOR: Record<Tone, string> = {
-  success: "#10b981",
+  success: "var(--pc-valid)",
   warning: "#f59e0b",
   danger: "#ef4444",
   calm: "var(--pc-calm)",
@@ -104,7 +104,12 @@ export function StatusPill({ status, label }: { status: StatusType; label?: stri
       className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold"
       style={{
         color,
-        background: tone === "calm" ? "rgba(var(--pc-calm-rgb), 0.15)" : `${color}26`,
+        background:
+          tone === "calm"
+            ? "rgba(var(--pc-calm-rgb), 0.15)"
+            : tone === "success"
+              ? "rgba(var(--pc-valid-rgb), 0.15)"
+              : `${color}26`,
       }}
     >
       <Icon className="h-3 w-3" />

@@ -3,7 +3,6 @@
 // The key lookup already established the tenant identity. This endpoint accepts
 // no user id and asks Auth Admin for exactly that authenticated id, so it cannot
 // become an account-directory or cross-tenant lookup surface.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { errorResponse, jsonResponse } from "@/lib/control/respond";
@@ -17,6 +16,7 @@ const handler = control("read", async ({ userId, scope, db, requestId }) => {
   return jsonResponse(
     {
       data: {
+        user_id: userId,
         email: typeof data.user.email === "string" ? data.user.email : null,
         control_key_scope: scope,
       },

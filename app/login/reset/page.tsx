@@ -8,7 +8,7 @@ export default function ResetPasswordPage() {
     <AuthShell
       eyebrow="Account recovery"
       title="Choose a new password"
-      description="This recovery session is temporary. After the password changes, every active session is signed out."
+      description="This recovery session is temporary. Updating your password signs out every active session."
     >
       <ResetPasswordForm />
     </AuthShell>

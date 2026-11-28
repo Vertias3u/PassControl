@@ -5,6 +5,7 @@ export interface ProtocolRange {
 
 export const CONTROL_API_PROTOCOL: ProtocolRange;
 export const GATEWAY_API_PROTOCOL: ProtocolRange;
+export const DOOR_ACT_RECEIPT_VERSION: number;
 export const RECEIPT_PROTOCOL: ProtocolRange;
 export const AGENT_TOKEN_PROTOCOL: ProtocolRange;
 export const WORKSPACE_EXPORT_PROTOCOL: ProtocolRange;

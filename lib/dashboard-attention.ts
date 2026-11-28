@@ -342,6 +342,17 @@ export function attentionItemTone(item: { reasons: readonly AttentionReason[] })
 }
 
 /**
+ * The non-neutral reasons on an attention item, ordered worst tone first.
+ * Shared so every surface that asks "why does this agent need me?" uses the
+ * exact same severity filter and ordering.
+ */
+export function urgentReasonsFor(item: { reasons: readonly AttentionReason[] }): AttentionReason[] {
+  return item.reasons
+    .filter((reason) => reason.tone !== "neutral")
+    .sort((a, b) => TONE_RANK[b.tone] - TONE_RANK[a.tone]);
+}
+
+/**
  * What each kind is called when the card has to name it in two words.
  *
  * Typed as an exhaustive Record so a new AttentionKind cannot ship without a

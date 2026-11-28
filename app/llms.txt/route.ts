@@ -1,6 +1,5 @@
 import { RELEASE_SERIES } from "@/lib/version";
 
-export const runtime = "edge";
 
 // Served at /llms.txt — a concise, factual description for AI answer engines
 // (AEO). Honest by design: source-available (not OSI), solo-built, early, not

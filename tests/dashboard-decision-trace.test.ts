@@ -8,7 +8,16 @@ const { userClientMock, needsMfaStepUpMock, rateLimitMock, traceMock } = vi.hois
 }));
 
 vi.mock("@/lib/supabase/server", () => ({ userClient: () => userClientMock() }));
-vi.mock("@/lib/mfa", () => ({ needsMfaStepUp: (...args: unknown[]) => needsMfaStepUpMock(...args) }));
+vi.mock("@/lib/mfa", () => ({
+  needsMfaStepUp: (...args: unknown[]) => needsMfaStepUpMock(...args),
+  // The action gates on the STRICT helper (Gemini b4 #3); this one answers from the same
+  // fake sign-in, and refuses a step-up when the lenient mock says one is needed.
+  mfaAuthorizedUser: async (db: { auth: { getUser: () => Promise<{ data: { user: unknown } }> } }) => {
+    const { data } = await db.auth.getUser();
+    if (!data.user) return { ok: false, reason: "unauthenticated" };
+    return (await needsMfaStepUpMock(db)) ? { ok: false, reason: "step_up_required" } : { ok: true, user: data.user };
+  },
+}));
 vi.mock("@/lib/ratelimit", () => ({ rateLimit: (...args: unknown[]) => rateLimitMock(...args) }));
 vi.mock("@/app/api/control/v1/agents/[id]/trace/decision-trace", () => ({
   evaluateDecisionTrace: (...args: unknown[]) => traceMock(...args),

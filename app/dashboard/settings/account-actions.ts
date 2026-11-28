@@ -15,6 +15,7 @@ export type DeleteAccountResult =
 interface DeletionInventory {
   agentIds: string[];
   controlApiKeyIds: string[];
+  missionIds: string[];
 }
 
 function authCleanupError(): string {
@@ -28,8 +29,10 @@ function parseDeletionInventory(value: unknown): DeletionInventory | null {
   if (!Array.isArray(row.agent_ids) || !Array.isArray(row.control_api_key_ids)) return null;
   if (!row.agent_ids.every((id) => typeof id === "string")) return null;
   if (!row.control_api_key_ids.every((id) => typeof id === "string")) return null;
+  if (row.mission_ids !== undefined && (!Array.isArray(row.mission_ids) || !row.mission_ids.every((id) => typeof id === "string"))) return null;
   return {
     agentIds: row.agent_ids,
+    missionIds: Array.isArray(row.mission_ids) ? row.mission_ids : [],
     controlApiKeyIds: row.control_api_key_ids,
   };
 }
@@ -150,9 +153,12 @@ export async function deleteAccount(confirmation: string): Promise<DeleteAccount
       redis(),
       user.id,
       inventory.agentIds,
-      inventory.controlApiKeyIds
+      inventory.controlApiKeyIds,
+      inventory.missionIds
     );
-    await armTenantKill(user.id, false);
+    // Keep the tenant stop as a deletion tombstone. A request whose DB read
+    // began before erasure may still fill a cache after the purge; no deleted
+    // account can legitimately resume, and its outstanding visas must refuse.
     // An orphaned avatar is still incomplete cleanup, and this file already
     // refuses to say "Success!" when a cleanup step fails.
     return { ok: true, cleanupPending: avatarOrphaned };

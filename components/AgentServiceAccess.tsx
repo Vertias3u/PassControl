@@ -9,6 +9,9 @@
 // and path per rule (`*` one path segment, `**` the rest of the path on a GET
 // rule only), or one method name for a call-shaped service. Whatever a saved
 // list holds that no choice wrote appears under Advanced, so it survives a save.
+// Tick boxes, not switches: nothing here applies until Save, so a write choice
+// can never go live before its "Ask me first" is ticked (a switch would promise
+// an instant effect; NN/g toggle guidelines, plans/ui-research-2026-11.md rule 2).
 // Saving goes through setAgentServiceRules, which validates with the gateway's
 // own parser, so this form can never write rules the gateway would refuse.
 import { useEffect, useState, useTransition } from "react";
@@ -74,6 +77,7 @@ export function AgentServiceAccess({
   const [cap, setCap] = useState(initialCap === null ? "" : String(initialCap));
   const [msg, setMsg] = useState<Message>(null);
   const [pending, start] = useTransition();
+  const [configureWithoutToken, setConfigureWithoutToken] = useState(false);
   // Set after mount: reading window during render makes the server's HTML and
   // the first client render disagree.
   const [base, setBase] = useState("");
@@ -82,9 +86,38 @@ export function AgentServiceAccess({
   if (state === "unavailable") {
     return (
       <p className="pc-inline-notice is-danger" role="alert" data-service-access="unavailable">
-        This agent&apos;s {serviceLabel} access could not be read. If this deployment has not applied
-        migration 0074, apply it; until then every {serviceLabel} call is refused.
+        <span>
+          This agent&apos;s {serviceLabel} access could not be read. If this deployment has not applied
+          migration 0074, apply it; until then every {serviceLabel} call is refused.
+        </span>
       </p>
+    );
+  }
+
+  if (tokenStored === false && initialAllow.length === 0 && state === "ok" && !configureWithoutToken) {
+    return (
+      <div className="pc-settings-manager" data-service-access={state} data-service={service}>
+        <div className="pc-empty-feature-row" data-service-token="missing">
+          <p className="m-0 text-sm text-muted-foreground">
+            No {serviceLabel} token is stored for this workspace yet. Add one in{" "}
+            <a href="/dashboard/settings#services" className="underline text-foreground">Settings, under Services</a>; until then
+            this agent can reach nothing on {serviceLabel}.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <a href="/dashboard/settings#services" className="pc-action-link">
+              Add token
+            </a>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setConfigureWithoutToken(true)}
+              data-action="setup-service-rules"
+            >
+              Set up rules
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -112,15 +145,19 @@ export function AgentServiceAccess({
     <div className="pc-settings-manager" data-service-access={state} data-service={service}>
       {state === "malformed" ? (
         <p className="pc-inline-notice is-danger" role="alert">
-          The stored {serviceLabel} rules for this agent are not valid, so every {serviceLabel} call is
-          refused. Saving below replaces them.
+          <span>
+            The stored {serviceLabel} rules for this agent are not valid, so every {serviceLabel} call is
+            refused. Saving below replaces them.
+          </span>
         </p>
       ) : null}
       {tokenStored === false ? (
         <p className="pc-inline-notice" role="status" data-service-token="missing">
-          No {serviceLabel} token is stored for this workspace yet. Add one in{" "}
-          <a href="/dashboard/settings#services">Settings, under Services</a>; until then this agent
-          can reach nothing on {serviceLabel}.
+          <span>
+            No {serviceLabel} token is stored for this workspace yet. Add one in{" "}
+            <a href="/dashboard/settings#services">Settings, under Services</a>; until then this agent
+            can reach nothing on {serviceLabel}.
+          </span>
         </p>
       ) : null}
 
@@ -143,65 +180,74 @@ export function AgentServiceAccess({
         </label>
       ) : null}
 
-      <fieldset className="grid gap-2" data-service-presets>
-        <legend className="mb-1 text-sm font-semibold">This agent can</legend>
-        {presets.map((preset) => (
-          <label key={preset.id} className="flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="pc-check mt-0.5 size-4 shrink-0 accent-primary"
-              checked={checked.includes(preset.id)}
-              onChange={(e) => toggle(preset.id, e.target.checked)}
-              disabled={pending}
-              data-preset={preset.id}
-            />
-            <span>
-              {preset.label}
-              {preset.hint ? <small className="block text-muted-foreground">{preset.hint}</small> : null}
-            </span>
-          </label>
-        ))}
+      <fieldset className="pc-perm-list" data-service-presets>
+        <legend className="pc-perm-list__legend">This agent can</legend>
+        <div className="pc-perm-list__rows">
+          {presets.map((preset) => {
+            const isOn = checked.includes(preset.id);
+            return (
+              <label key={preset.id} className="pc-perm-row pc-perm-row--check">
+                <input
+                  type="checkbox"
+                  className="pc-check"
+                  checked={isOn}
+                  onChange={(e) => toggle(preset.id, e.target.checked)}
+                  disabled={pending}
+                  data-preset={preset.id}
+                />
+                <span className="pc-perm-row__label">
+                  <span className="pc-perm-row__title">{preset.label}</span>
+                  {preset.hint ? <small className="pc-perm-row__hint">{preset.hint}</small> : null}
+                </span>
+              </label>
+            );
+          })}
+        </div>
       </fieldset>
 
       {needsRepo && checked.length > 0 && repo === null ? (
         <p className="pc-inline-notice" role="status" data-service-summary="needs-repo">
-          {repoText.trim() === "" ? `Name the ${scope!.noun} these choices are for.` : scope!.notOne}
+          <span>{repoText.trim() === "" ? `Name the ${scope!.noun} these choices are for.` : scope!.notOne}</span>
         </p>
       ) : composed.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-service-summary="none">
-          No {serviceLabel} access: every {serviceLabel} call from this agent is refused. Tick what it may do.
+          No {serviceLabel} access: every {serviceLabel} call from this agent is refused. Turn on what it may do.
         </p>
       ) : null}
 
       {hasWrites ? (
-        <label className="flex items-start gap-2 text-sm" data-service-ask>
-          <input
-            type="checkbox"
-            className="pc-check mt-0.5 size-4 shrink-0 accent-primary"
-            checked={askWrites}
-            onChange={(e) => setAskWrites(e.target.checked)}
-            disabled={pending}
-            data-field="ask-writes"
-          />
-          <span>
-            Ask me first before each write
-            <small className="block text-muted-foreground">
-              Every {serviceLabel} call that changes something waits for your Approve or Deny,
-              on the Approvals page and at your alert destination. Reads go straight through.
-            </small>
-          </span>
-        </label>
+        <div className="pc-perm-list__rows pc-perm-row--single" data-service-ask>
+          <label className="pc-perm-row pc-perm-row--check">
+            <input
+              type="checkbox"
+              className="pc-check"
+              checked={askWrites}
+              onChange={(e) => setAskWrites(e.target.checked)}
+              disabled={pending}
+              data-field="ask-writes"
+            />
+            <span className="pc-perm-row__label">
+              <span className="pc-perm-row__title">Ask me first before each write</span>
+              <small className="pc-perm-row__hint">
+                Every {serviceLabel} call that changes something waits for your Approve or Deny,
+                on the Approvals page and at your alert destination. Reads go straight through.
+              </small>
+            </span>
+          </label>
+        </div>
       ) : null}
 
       {asks ? (
         <p className="pc-inline-notice" role="status" data-service-ask-destination={alertDestination ?? "none"}>
-          {alertDestination === "telegram"
-            ? "Questions go to your Telegram with Approve and Deny buttons, and to the Approvals page."
-            : alertDestination === "slack" || alertDestination === "discord"
-              ? `Questions go to your ${alertDestination === "slack" ? "Slack" : "Discord"} with a link to the Approvals page. Telegram alerts answer with a tap instead.`
-              : alertDestination === null
-                ? "No alert destination is set, so questions only appear on the Approvals page. Add Telegram under Settings, Alerts to answer with a tap."
-                : "Questions appear on the Approvals page, and at your alert destination if one is set."}
+          <span>
+            {alertDestination === "telegram"
+              ? "Questions go to your Telegram with Approve and Deny buttons, and to the Approvals page."
+              : alertDestination === "slack" || alertDestination === "discord"
+                ? `Questions go to your ${alertDestination === "slack" ? "Slack" : "Discord"} with a link to the Approvals page. Telegram alerts answer with a tap instead.`
+                : alertDestination === null
+                  ? "No alert destination is set, so questions only appear on the Approvals page. Add Telegram under Settings, Alerts to answer with a tap."
+                  : "Questions appear on the Approvals page, and at your alert destination if one is set."}
+          </span>
         </p>
       ) : null}
 
@@ -271,16 +317,16 @@ export function AgentServiceAccess({
                   </div>
                 )}
                 <div className="pc-credential__actions">
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="pc-perm-row pc-perm-row--compact pc-perm-row--check">
                     <input
                       type="checkbox"
-                      className="pc-check size-4 accent-primary"
+                      className="pc-check"
                       checked={rule.ask === true}
                       onChange={(e) => edit(index, { ask: e.target.checked })}
                       disabled={pending}
                       data-field="rule-ask"
                     />
-                    Ask me first
+                    <span className="pc-perm-row__title">Ask me first</span>
                   </label>
                   <button
                     type="button"

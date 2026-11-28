@@ -10,6 +10,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const establishBudgetStateMock = vi.fn();
 
+const reflectionMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/observability", async (original) => ({
+  ...(await original<typeof import("@/lib/observability")>()),
+  captureSecurityEvent: (...args: unknown[]) => reflectionMock(...args),
+}));
+
 import { LOCAL_NO_KEY, PROVIDERS, usesOpenAiUsageShape } from "@/lib/providers";
 
 const {
@@ -419,6 +425,26 @@ describe("local: Ollama's own API", () => {
   }
   afterEach(() => {
     delete process.env.PROVIDER_ENDPOINT_MODE;
+  });
+
+  it("scrubs a key joined over five native NDJSON lines and reports reflection without the key", async () => {
+    const key = "ab/CD9xYzQ";
+    reflectionMock.mockReset();
+    serviceClientMock.mockReturnValue({ rpc: vi.fn(async () => ({ data: key, error: null })) });
+    const lines = key.match(/.{1,2}/g)!.map((content) => JSON.stringify({ message: { content }, done: false }) + "\n");
+    lines.push(JSON.stringify(NDJSON_FINAL) + "\n");
+    fetchMock.mockResolvedValue(new Response(new ReadableStream({
+      start(c) { for (const line of lines) c.enqueue(new TextEncoder().encode(line)); c.close(); },
+    }), { headers: { "content-type": "application/x-ndjson" } }));
+    const res = await native(["api", "chat"], { model: "qwen2.5:0.5b", messages: [{ role: "user", content: "hi" }] });
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    const joined = raw.trim().split("\n").map((l) => JSON.parse(l).message?.content ?? "").join("");
+    expect(joined).not.toContain(key);
+    expect(joined).toContain("[REDACTED_PROVIDER_KEY]");
+    expect(raw).toContain('"done":true');
+    expect(reflectionMock).toHaveBeenCalledWith("proxy.provider_key_reflected", expect.anything());
+    expect(JSON.stringify([reflectionMock.mock.calls, writeLogMock.mock.calls])).not.toContain(key);
   });
 
   it("sends /api/chat to the server root, untouched, and settles the final NDJSON line", async () => {

@@ -23,7 +23,7 @@ beforeEach(() => {
 });
 
 describe("GET /api/control/v1/account", () => {
-  it("returns only the authenticated key owner's email and key scope", async () => {
+  it("returns only the authenticated key owner's id, email and key scope", async () => {
     getUserById.mockResolvedValue({
       data: {
         user: {
@@ -40,7 +40,7 @@ describe("GET /api/control/v1/account", () => {
     expect(response.status).toBe(200);
     expect(getUserById).toHaveBeenCalledWith("key-owner");
     expect(await response.json()).toEqual({
-      data: { email: "owner@example.test", control_key_scope: "read" },
+      data: { user_id: "key-owner", email: "owner@example.test", control_key_scope: "read" },
     });
   });
 
@@ -48,7 +48,7 @@ describe("GET /api/control/v1/account", () => {
     auth.mockResolvedValue({ ok: true, userId: "key-owner", scope: "write", keyId: "key-1" });
     getUserById.mockResolvedValue({ data: { user: { id: "key-owner" } }, error: null });
     const response = await GET(request());
-    expect(await response.json()).toEqual({ data: { email: null, control_key_scope: "write" } });
+    expect(await response.json()).toEqual({ data: { user_id: "key-owner", email: null, control_key_scope: "write" } });
   });
 
   it("fails closed when Auth Admin cannot prove the account", async () => {

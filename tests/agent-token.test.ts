@@ -214,14 +214,15 @@ describe("the audience is part of what the agent signs", () => {
 });
 
 describe("the same guarantees as the challenge route", () => {
-  it("burns the nonce before verifying the signature", async () => {
+  it("refuses a verified replay after the existing passport gates", async () => {
     h.claimNonceMock.mockResolvedValue(false);
     const res = await POST(signedRequest());
 
     expect(res.status).toBe(401);
     expect((await res.json()).error).toBe("replay_detected");
-    // The lookup never happened: the replay was rejected before any work.
-    expect(h.maybeSingleMock).not.toHaveBeenCalled();
+    // Keep status/expiry refusal precedence; both current/retired lookups run
+    // before verification and only a verified proof reaches the nonce claim.
+    expect(h.maybeSingleMock).toHaveBeenCalledTimes(2);
   });
 
   // Cloud review 2026-11-03, CP5: a proof says which door it is for. (A challenge
@@ -317,7 +318,7 @@ describe("the kill switch stops minting", () => {
     const res = await POST(signedRequest());
     expect(res.status).toBe(403);
     const body = await res.json();
-    expect(body).toEqual({ error: "blocked_suspended" });
+    expect(body).toMatchObject({ error: "blocked_suspended" });
     expect(body.token).toBeUndefined();
   });
 
@@ -325,7 +326,7 @@ describe("the kill switch stops minting", () => {
     h.isSuspendedMock.mockResolvedValue(true);
     const res = await POST(signedRequest());
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+    expect(await res.json()).toMatchObject({ error: "blocked_suspended" });
   });
 
   it("reads the kill state of the agent's own tenant", async () => {
@@ -369,4 +370,14 @@ it("returns the minted token when last-seen rejects", async () => {
   const res = await POST(signedRequest());
   expect(res.status).toBe(200);
   expect((await res.json()).token).toEqual(expect.any(String));
+});
+
+it("A9: v1 agent-token response and signed claims preserve all public names/types additively", async () => {
+  h.readCurrentOwnerMock.mockResolvedValue({ kind: "domain", sub: "example.test", tier: "domain", vat: null });
+  const body = await (await POST(signedRequest())).json();
+  const meta = { apiVersion: "v1", notPermission: "A valid passport is not permission; the receiving service decides." };
+  expect(body).toMatchObject({ ...meta, token: expect.any(String), token_type: "Bearer", expires_in: expect.any(Number), jti: expect.any(String), kid: expect.any(String) });
+  const verified = verifyCompactJws(body.token, loadInstanceSigner()!.publicKey)!;
+  expect(verified.header).toMatchObject({ alg: "EdDSA", typ: AGENT_TOKEN_TYP, kid: expect.any(String) });
+  expect(verified.claims).toMatchObject({ ...meta, iss: ISSUER, sub: PASSPORT_ID, aud: "billing-service", jti: expect.any(String), iat: expect.any(Number), exp: expect.any(Number), agid: expect.any(String), ver: expect.any(Number), own: { kind: "domain", sub: expect.any(String), tier: "domain", vat: null } });
 });

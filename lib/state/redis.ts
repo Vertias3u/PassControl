@@ -2,6 +2,10 @@
 // suspend set, last-seen. The budget reserve is a single atomic Lua script
 // (Tension 2 / S3) so reserve+check+rollback never races across round-trips.
 import { Redis } from "@upstash/redis";
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex } from "@noble/hashes/utils";
+import type { ProofNoncePurpose } from "../auth/proof-purpose";
+import { utf8ToBytes } from "../encoding";
 import { logFailOpen } from "../observability";
 import { sessionStopKey } from "./kill-keys";
 
@@ -17,7 +21,15 @@ import { sessionStopKey } from "./kill-keys";
 export const REDIS_RETRY = { retries: 1, backoff: () => 50 } as const;
 
 let _redis: Redis | null = null;
-export function redis(): Redis {
+let _redisOnce: Redis | null = null;
+/**
+ * `{ once: true }`: a separate client that never retries, for a write that is NOT
+ * idempotent. The quota admission EVAL increments counters with no attempt id, so a
+ * retry after a lost reply counted one call twice (whole-repo review 2026-11-25, Codex
+ * b3 #7). Owner's decision: no retry, and a lost reply answers `unavailable`.
+ */
+export function redis(opts?: { once?: boolean }): Redis {
+  if (opts?.once) return (_redisOnce ??= Redis.fromEnv({ retry: { retries: 0, backoff: () => 0 } }));
   if (_redis) return _redis;
   _redis = Redis.fromEnv({ retry: REDIS_RETRY });
   return _redis;
@@ -26,6 +38,7 @@ export function redis(): Redis {
 // ── Key namespaces ────────────────────────────────────────────────────────────
 const k = {
   nonce: (n: string) => `nonce:${n}`,
+  proofNonce: (purpose: ProofNoncePurpose, principalHash: string, nonceHash: string) => `nonce:${purpose}:${principalHash}:${nonceHash}`,
   alert: (uid: string, type: string, agid: string) => `alert:${uid}:${type}:${agid}`,
   reserved: (agid: string) => `reserved:${agid}`,
   spent: (agid: string) => `spent:${agid}`,
@@ -137,10 +150,28 @@ function asCachedString(value: unknown): string | null {
   return JSON.stringify(value) ?? null;
 }
 
-// ── Replay nonces (Flow B) ────────────────────────────────────────────────────
-/** Returns true if the nonce was fresh (claimed), false if already seen (replay). */
-export async function claimNonce(nonce: string, ttlSeconds = 180): Promise<boolean> {
-  const res = await redis().set(k.nonce(nonce), 1, { nx: true, ex: ttlSeconds });
+// ── Replay nonces ────────────────────────────────────────────────────────────
+type PassportNonce = { purpose: ProofNoncePurpose; principal: string; nonce: string };
+/**
+ * Call only AFTER verifying the proof's signature. Passport doors must supply the
+ * canonical signing key (the leaf key for delegation) and proofNoncePurpose:
+ * one shared legacy purpose when omitted, otherwise the door's own purpose.
+ * Hash the principal and nonce separately with SHA-256: bounded keys (147 bytes
+ * at most), no delimiter ambiguity, no raw client-controlled nonce in Redis keys.
+ * The string form preserves existing sender-proof/mandate namespaces and TTLs;
+ * those callers already verify first and domain-separate their replay handles.
+ * Old passport nonce tombstones cannot identify a principal. A safe cutover
+ * drains issuance for >180s after the last old-build acceptance; timestamps
+ * alone do NOT refuse a still-fresh proof replayed across the namespace change.
+ * Returns true for the one atomic winner, false for every replay/racing copy.
+ */
+export async function claimNonce(nonce: PassportNonce | string, ttlSeconds = 180): Promise<boolean> {
+  const key = typeof nonce === "string" ? k.nonce(nonce) : k.proofNonce(
+    nonce.purpose,
+    bytesToHex(sha256(utf8ToBytes(nonce.principal))),
+    bytesToHex(sha256(utf8ToBytes(nonce.nonce)))
+  );
+  const res = await redis().set(key, 1, { nx: true, ex: ttlSeconds });
   return res === "OK";
 }
 
@@ -649,8 +680,9 @@ const DECLARED_SESSION = /^[A-Za-z0-9._:-]{1,128}$/;
  * A session id the gateway would not accept is ignored, never put in a key.
  */
 export async function isSuspended(agentId: string): Promise<boolean>;
+export async function isSuspended(agentId: string, sessionId: null | undefined, options: { failClosed: boolean; throwOnError?: boolean }): Promise<boolean>;
 export async function isSuspended(agentId: string, sessionId: string | null | undefined): Promise<boolean | "session">;
-export async function isSuspended(agentId: string, sessionId?: string | null): Promise<boolean | "session"> {
+export async function isSuspended(agentId: string, sessionId?: string | null, options: { failClosed?: boolean; throwOnError?: boolean } = {}): Promise<boolean | "session"> {
   try {
     if (!sessionId || !DECLARED_SESSION.test(sessionId)) {
       return (await redis().exists(k.suspended(agentId))) === 1;
@@ -658,12 +690,14 @@ export async function isSuspended(agentId: string, sessionId?: string | null): P
     const [agent, session] = await redis().mget(k.suspended(agentId), k.sessionStop(agentId, sessionId));
     if (agent !== null && agent !== undefined) return true;
     return session !== null && session !== undefined ? "session" : false;
-  } catch {
+  } catch (error) {
+    // Public projections must distinguish an unreadable stop from an armed one.
+    if (options.throwOnError) throw error;
     logFailOpen("suspend_read");
     // Match the Redis-backed kill switch: fail open by default to avoid blocking
     // every agent on a transient Redis read blip; operators can opt into strict
     // fail-closed behavior for revocation reads.
-    return process.env.KILL_SWITCH_FAIL_CLOSED === "true";
+    return options.failClosed === true || process.env.KILL_SWITCH_FAIL_CLOSED === "true";
   }
 }
 

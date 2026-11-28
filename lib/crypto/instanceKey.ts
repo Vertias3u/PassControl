@@ -13,6 +13,7 @@
 // instead. The receipt is built inline in the writeLog argument list inside
 // reconcile(), and a throw at that point takes out the whole tasks array.
 import { ed25519 } from "@noble/curves/ed25519";
+import { parseIssuer } from "@/lib/issuer";
 import { base64urlToBytes, bytesToBase64url } from "../encoding";
 import { jwkThumbprint } from "./ed25519";
 
@@ -197,25 +198,5 @@ export function loadInstanceVerifiers(): InstanceVerifier[] {
  * string match against its trusted-issuer list.
  */
 export function instanceIssuer(): string | null {
-  const raw = process.env.PASSCONTROL_ISSUER?.trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    if (url.pathname !== "/" || url.search || url.hash) return null;
-    if (url.username || url.password) return null;
-    if (url.protocol === "https:") return url.origin;
-    // Loopback-only http carve-out, so the local Docker stack (which serves
-    // http://localhost:3000) can issue and verify receipts. Without it the whole
-    // feature would be untryable on the one setup the quickstart recommends.
-    // Deliberately loopback ONLY: a routable http issuer would let anyone on the
-    // path serve their own JWKS and forge every artifact we ever signed.
-    if (url.protocol === "http:" && isLoopback(url.hostname)) return url.origin;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function isLoopback(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+  return parseIssuer(process.env.PASSCONTROL_ISSUER);
 }

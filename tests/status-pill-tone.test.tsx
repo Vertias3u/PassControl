@@ -35,7 +35,8 @@ describe("status pill tones", () => {
   });
 
   it.each(["active", "ok"])("keeps %s successful", (status) => {
-    expect(render(status)).toContain("color:#10b981");
+    // One green for "valid" since 2026-11-23, the --pc-valid token, not a literal.
+    expect(render(status)).toContain("color:var(--pc-valid)");
   });
 
   it("defines matching calm colour and RGB tokens outside hosted-only markers", () => {

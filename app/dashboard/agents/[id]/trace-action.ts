@@ -1,6 +1,6 @@
 "use server";
 
-import { needsMfaStepUp } from "@/lib/mfa";
+import { mfaAuthorizedUser } from "@/lib/mfa";
 import { isScopeProvider } from "@/lib/providers";
 import { rateLimit } from "@/lib/ratelimit";
 import { userClient } from "@/lib/supabase/server";
@@ -25,11 +25,14 @@ export async function runDecisionTrace(
   formData: FormData
 ): Promise<DecisionTraceActionState> {
   const db = await userClient();
-  const {
-    data: { user },
-  } = await db.auth.getUser();
-  if (!user) return { error: "Sign in again to run a decision trace." };
-  if (await needsMfaStepUp(db)) return { error: "Complete MFA verification to run a trace." };
+  // STRICT, as for every directly invocable action (whole-repo review 2026-11-25, Gemini b4 #3).
+  const gate = await mfaAuthorizedUser(db);
+  if (!gate.ok) {
+    if (gate.reason === "unauthenticated") return { error: "Sign in again to run a decision trace." };
+    if (gate.reason === "step_up_required") return { error: "Complete MFA verification to run a trace." };
+    return { error: "Could not confirm your sign-in. Try again." };
+  }
+  const user = gate.user;
 
   if (!UUID_RE.test(agentId)) return { error: "This agent is unavailable." };
   const providerRaw = String(formData.get("provider") ?? "");

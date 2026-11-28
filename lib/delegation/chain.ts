@@ -29,6 +29,14 @@ const MAX_SCOPE_ENTRIES = 16;
 const MAX_MODELS_PER_ENTRY = 32;
 const MAX_PROVIDER_CHARS = 32;
 const JTI_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/**
+ * Ledger ids PassControl mints itself share the delegation ledger namespace
+ * (`dl:<agent>:<id>`): `ses_` for a session's money cap (lib/runaway.ts) and `msn_` for an
+ * enforcing mission's ledger (Cloud). A signed link may not claim one, or its
+ * ledger and the session's would be one record, and the session script's first call
+ * resets it (whole-repo review 2026-11-25, Gemini b3 #3).
+ */
+const RESERVED_JTI = /^(?:ses|msn)_/;
 const PROVIDER_RE = /^[a-z0-9_-]+$/;
 const LINK_MEMBERS = ["iss", "sub", "aud", "jti", "iat", "exp", "dep", "max", "scope", "cap"];
 
@@ -110,7 +118,7 @@ function readLink(compact: string, position: number): (DelegationLink & { ph?: s
     if (keys.length !== expected.length || !expected.every((k) => k in p)) return null;
     if (typeof p.iss !== "string" || typeof p.aud !== "string") return null;
     if (typeof p.sub !== "string" || p.sub.length !== 43 || !passportIdToPublicKey(p.sub)) return null;
-    if (typeof p.jti !== "string" || !JTI_RE.test(p.jti)) return null;
+    if (typeof p.jti !== "string" || !JTI_RE.test(p.jti) || RESERVED_JTI.test(p.jti)) return null;
     if (!isInt(p.iat) || !isInt(p.exp) || !isInt(p.dep) || !isInt(p.max)) return null;
     if (p.dep < 1 || p.max < 1 || p.max > 8) return null;
     if (!isInt(p.cap) || p.cap < 0) return null;
@@ -183,6 +191,8 @@ export function verifyDelegationChain(input: {
     const position = i + 1;
     const link = readLink(compact, position);
     if (!link) return { ok: false, reason: "malformed" };
+    // One ledger per link: a repeated jti would check and charge one ledger twice.
+    if (links.some((l) => l.jti === link.jti)) return { ok: false, reason: "malformed" };
     // Rules 2–3. The key is taken by POSITION, never from the token: a link 2 signed by
     // the root key is refused although it is more powerful, because the chain says the
     // worker delegated.

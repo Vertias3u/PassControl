@@ -25,7 +25,7 @@
 // Keys of 6–15 characters stay exact-match only: their fragments and encodings are
 // short enough to collide with ordinary output.
 //
-// Each of those spellings is looked for in two places:
+// Each of those spellings is looked for in these views:
 //   1. the BYTES of every body: a buffered answer, and a stream of any kind;
 //   2. (2026-11-10) the TEXT A CLIENT JOINS from a stream. A model streams text a few
 //      characters per SSE event, each in its own JSON, so a key that arrives that way
@@ -39,12 +39,17 @@
 //      across content blocks, plus streamed reasoning (`reasoning_content`, `reasoning`)
 //      and refusals (`refusal`). The field names are STREAM_TEXT_KEYS
 //      (lib/stream-text-keys.ts), the list lib/secret-guard.ts reads, not a second one.
+//      Also joins Ollama NDJSON message.content/message.thinking/response/thinking and Gemini
+//      candidates[].content.parts[].text, with a separate lane per candidate index.
+//   3. (2026-11-25) a JSON-decoded byte view of EVERY streamed body, regardless of
+//      framing or size: mixed Unicode escapes and escaped slashes cannot hide a key.
+//      Only matched raw spans change; all other bytes keep their original spelling.
 //
 // Still NOT covered, and each pinned by a test so this stays true:
-//   - streamed text this does not recognize: newline-delimited JSON (Ollama's native
-//     stream), SSE whose text is not inside a `delta`, a `delta` field that
-//     STREAM_TEXT_KEYS does not name, or an event that is not strict JSON (a bare
-//     NaN, which some clients accept). Those get the byte-level masking, exactly as before.
+//   - streamed text this does not recognize: SSE outside the delta/Gemini shapes,
+//     a delta field STREAM_TEXT_KEYS does not name, or non-strict JSON (a bare NaN,
+//     which some clients accept). Whole keys still get escape-aware byte masking;
+//     pieces in these unrecognized fields are not joined.
 //   - the first 1 to 3 characters of a key that trickles in under 4 characters per
 //     event (see HOLD_FROM). For a real key that is its public `sk-`.
 //   - pieces separated by more than STALE_AFTER other events, or by more than 256 KB.
@@ -82,9 +87,10 @@
 // `redactingStream` is two stages. The joined-text stage runs first and the byte stage
 // above runs on whatever it emits, so nothing the byte stage caught before can be
 // missed now, and a stream the first stage does not recognize gets exactly what it
-// always got.
+// always got, plus escape-aware masking.
 //
-// The first stage assembles SSE data lines through the dispatching blank line;
+// The first stage assembles SSE data lines through the dispatching blank line
+// (or one NDJSON line when the response type is application/x-ndjson);
 // non-data fields retain their bytes and order. Each streamed string is appended to
 // a LANE: the string the client builds from that field. A lane is named by the field's path, with array entries named by
 // their own `index` (OpenAI sends choice 1 at position 0). So one choice's content is a
@@ -113,7 +119,7 @@
 //     A released lane keeps what it has seen, so a needle that completes later is
 //     still masked from where it was not yet sent. An assembled event exceeding
 //     MAX_LINE_BYTES uses the existing over-long-line fallback: release queued
-//     bytes, apply byte masking only until the next blank line, then resume.
+//     bytes, apply escape-aware byte masking until the next dispatch/newline, then resume.
 //
 // THINKING BLOCKS. Anthropic signs a thinking block, and a client must send it back
 // unchanged on its next call. A key inside `delta.thinking` is redacted like any other
@@ -137,7 +143,7 @@ export const PROVIDER_KEY_REDACTION = "[REDACTED_PROVIDER_KEY]";
  * through (cloud review 2026-11-03, A8). Below 6, replacing the value everywhere
  * would scramble ordinary output, and a key that short is guessable anyway.
  */
-const MIN_SECRET_LENGTH = 6;
+export const MIN_SECRET_LENGTH = 6;
 
 /** Below this, only the exact key (and its JSON escape) is removed. */
 const MIN_TRANSFORM_LENGTH = 16;
@@ -247,29 +253,17 @@ function applyMask(text: string, mask: readonly boolean[], marker: string): stri
   return out;
 }
 
-function redactRawSecretsInText(text: string, secrets: readonly string[]): { text: string; redacted: boolean } {
-  if (secrets.length === 0 || text.length === 0) return { text, redacted: false };
-  const mask: boolean[] = new Array(text.length).fill(false);
-  if (!maskOf(text, secrets, mask)) return { text, redacted: false };
-  return { text: applyMask(text, mask, PROVIDER_KEY_REDACTION), redacted: true };
-}
-
-/** Decode only JSON escapes that cannot change string boundaries or control characters.
- * Keep the original spelling unless the decoded view actually contains a secret.
+/** Use the stream's escape decoding and whole-token masking for buffered errors.
+ * Only matched spans change; unrelated escapes retain their original spelling.
  */
 export function redactSecretsInText(text: string, secrets: readonly string[]): { text: string; redacted: boolean } {
-  const raw = redactRawSecretsInText(text, secrets);
-  if (!secrets.length) return raw;
-  // Consume all escape pairs, including escaped backslashes, so a literal \\uXXXX
-  // is never mistaken for an encoded character.
-  const decoded = raw.text.replace(/\\(?:u([0-9a-f]{4})|[\s\S])/gi, (escape, hex: string | undefined) => {
-    if (escape === "\\/") return "/";
-    if (!hex) return escape;
-    const code = parseInt(hex, 16);
-    return code >= 0x20 && code <= 0x7e && code !== 0x22 && code !== 0x5c ? String.fromCharCode(code) : escape;
-  });
-  const inspected = redactRawSecretsInText(decoded, secrets);
-  return inspected.redacted ? inspected : raw;
+  if (!text.length || !secrets.length) return { text, redacted: false };
+  const { needles, marker } = encodeNeedles(secrets);
+  let redacted = false;
+  const stage = byteStage(needles, marker, () => { redacted = true; }, true);
+  const raw = bytesToBinary(new TextEncoder().encode(text));
+  const output = stage.push(raw) + stage.flush();
+  return { text: redacted ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(binaryToBytes(output)) : text, redacted };
 }
 
 /** Only credential-aware callers use this; the generic telemetry scrubber stays generic. */
@@ -301,35 +295,123 @@ interface Stage {
   flush(): string;
 }
 
+/** A decoded byte view plus the original end offset of each byte. Never emit this
+ * view: only matched spans change; unrelated JSON escapes retain their exact bytes.
+ * An unfinished escape waits for at most five bytes (eleven for a surrogate pair).
+ */
+function escapedView(raw: string, final: boolean): { text: string; ends: number[] } {
+  let text = "";
+  const ends: number[] = [];
+  const encoder = new TextEncoder();
+  let i = 0;
+  while (i < raw.length) {
+    const start = i;
+    let decoded: string | undefined;
+    if (raw[i] === "\\") {
+      if (!final && i + 1 === raw.length) break;
+      const next = raw[i + 1];
+      if (next === "u") {
+        const hex = raw.slice(i + 2, i + 6);
+        if (!final && hex.length < 4 && /^[0-9a-f]*$/i.test(hex)) break;
+        if (/^[0-9a-f]{4}$/i.test(hex)) {
+          const code = parseInt(hex, 16);
+          let width = 6;
+          if (code >= 0xd800 && code <= 0xdbff) {
+            const rest = raw.slice(i + 6, i + 12);
+            if (!final && rest.length < 6 && /^($|\\(u[0-9a-f]{0,4})?)$/i.test(rest)) break;
+            if (/^\\u[0-9a-f]{4}$/i.test(rest)) {
+              const low = parseInt(rest.slice(2), 16);
+              if (low >= 0xdc00 && low <= 0xdfff) {
+                decoded = String.fromCharCode(code, low);
+                width = 12;
+              }
+            }
+          }
+          decoded ??= String.fromCharCode(code);
+          i += width;
+        }
+      } else {
+        const escapes: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+        if (next !== undefined && Object.hasOwn(escapes, next)) {
+          decoded = escapes[next];
+          i += 2;
+        }
+      }
+    }
+    if (decoded !== undefined) {
+      const bytes = bytesToBinary(encoder.encode(decoded));
+      text += bytes;
+      for (let j = 0; j < bytes.length; j++) ends.push(i);
+    } else {
+      i = start + 1;
+      text += raw[start];
+      ends.push(i);
+    }
+  }
+  return { text, ends };
+}
+
 /**
  * The byte stage: every needle masked in the raw bytes, across chunk boundaries (see
  * "Why the stream holds back only a needle PREFIX"). `onMasked` fires on each output
  * that carries a marker.
  */
-function byteStage(needles: readonly string[], marker: string, onMasked: () => void): Stage {
+function byteStage(needles: readonly string[], marker: string, onMasked: () => void, inspectEscapes = false): Stage {
   let pending = "";
   let pendingMask: boolean[] = [];
-  const masked = (text: string, mask: boolean[]) => {
+  let continuingMask = false;
+  const masked = (text: string, mask: boolean[], continues = false) => {
     if (text.length === 0) return "";
     if (mask.some(Boolean)) onMasked();
-    return applyMask(text, mask, marker);
+    let start = 0;
+    if (inspectEscapes && continuingMask) while (start < text.length && mask[start]) start++;
+    continuingMask = inspectEscapes && continues;
+    return applyMask(text.slice(start), mask.slice(start), marker);
+  };
+  const push = (chunk: string, final = false): string => {
+    const buf = pending + chunk;
+    const mask = pendingMask.concat(new Array(chunk.length).fill(false));
+    maskOf(buf, needles, mask);
+    let cut = final ? buf.length : buf.length - Math.max(0, ...needles.map((n) => heldPrefixLength(buf, n)));
+    if (inspectEscapes && buf.includes("\\")) {
+      const view = escapedView(buf, final);
+      const decodedMask = new Array<boolean>(view.text.length).fill(false);
+      maskOf(view.text, needles, decodedMask);
+      for (let i = 0; i < decodedMask.length; i++) {
+        if (!decodedMask[i]) continue;
+        const from = i === 0 ? 0 : view.ends[i - 1]!;
+        for (let j = from; j < view.ends[i]!; j++) mask[j] = true;
+      }
+      const hold = final ? 0 : Math.max(0, ...needles.map((n) => heldPrefixLength(view.text, n)));
+      const settled = view.text.length - hold;
+      cut = Math.min(cut, settled ? view.ends[settled - 1]! : 0);
+      // A raw needle may begin INSIDE an escape ("u0061x" in "\\u0061x").
+      // Mask, and hold, whole tokens so a replacement never leaves a bare slash
+      // or half an escape in otherwise valid JSON.
+      let from = 0;
+      for (const to of view.ends) {
+        if (to - from > 1) {
+          let any = false;
+          for (let j = from; j < to; j++) any ||= mask[j]!;
+          if (any) for (let j = from; j < to; j++) mask[j] = true;
+          if (cut > from && cut < to) cut = from;
+        }
+        from = to;
+      }
+    }
+    // Keep a masked run together unless doing so would retain over 256 KiB.
+    // Once its marker has gone out, continuingMask suppresses the rest of it.
+    const settledCut = cut;
+    while (cut > 0 && cut < buf.length && mask[cut] && mask[cut - 1]) cut--;
+    if (inspectEscapes && buf.length - cut > MAX_QUEUED_BYTES) cut = settledCut;
+    pending = buf.slice(cut);
+    pendingMask = mask.slice(cut);
+    return masked(buf.slice(0, cut), mask.slice(0, cut), cut < buf.length && !!mask[cut] && !!mask[cut - 1]);
   };
   return {
-    push(chunk) {
-      const buf = pending + chunk;
-      const mask = pendingMask.concat(new Array(buf.length - pending.length).fill(false));
-      maskOf(buf, needles, mask);
-      const hold = Math.max(0, ...needles.map((n) => heldPrefixLength(buf, n)));
-      let cut = buf.length - hold;
-      // Never cut through a masked run: hold all of it, so it becomes one marker.
-      while (cut > 0 && cut < buf.length && mask[cut] && mask[cut - 1]) cut--;
-      pending = buf.slice(cut);
-      pendingMask = mask.slice(cut);
-      return masked(buf.slice(0, cut), mask.slice(0, cut));
-    },
+    push,
     flush() {
-      // Whatever is held could not complete a longer needle: the stream ended.
-      const out = masked(pending, pendingMask);
+      const out = push("", true);
       pending = "";
       pendingMask = [];
       return out;
@@ -414,11 +496,11 @@ interface Line {
 }
 
 /**
- * The joined-text stage: follows the text a client joins from an SSE stream and masks
- * needles in THAT (see the header). Lines leave in the order they came, always; a line
+ * The joined-text stage: follows the text a client joins from SSE or Ollama NDJSON
+ * and masks needles in THAT (see the header). Lines leave in arrival order; a line
  * is changed only when a needle completed in text it carries.
  */
-function joinedTextStage(needles: readonly string[], onMasked: () => void): Stage {
+function joinedTextStage(needles: readonly string[], onMasked: () => void, ndjson = false): Stage {
   // Needles by their first HOLD_FROM characters: a needle can only start where one of these does.
   const byStart = new Map<string, string[]>();
   for (const needle of needles) {
@@ -515,9 +597,40 @@ function joinedTextStage(needles: readonly string[], onMasked: () => void): Stag
     lane.settled = lane.base + lane.text.length;
   };
 
-  /** Every streamed string in an event: a STREAM_TEXT_KEYS field inside a `delta`. */
+  /** Streamed delta fields, Gemini candidate text, or Ollama native text fields. */
   const leavesOf = (event: unknown): Leaf[] => {
     const leaves: Leaf[] = [];
+    const add = (holder: Record<string, unknown>, key: string, name: string) => {
+      if (typeof holder[key] !== "string") return;
+      const [lane, start, end] = feed(name, holder[key]);
+      leaves.push({ holder, key, lane, start, end });
+    };
+    if (ndjson) {
+      const obj = event as Record<string, unknown>;
+      add(obj, "response", "ollama.response");
+      // /api/generate with thinking on streams it top-level, beside `response`.
+      add(obj, "thinking", "ollama.thinking");
+      if (obj.message && typeof obj.message === "object" && !Array.isArray(obj.message)) {
+        const message = obj.message as Record<string, unknown>;
+        add(message, "content", "ollama.message.content");
+        add(message, "thinking", "ollama.message.thinking");
+      }
+      return leaves;
+    }
+    const candidates = (event as { candidates?: unknown }).candidates;
+    if (Array.isArray(candidates)) candidates.forEach((candidate, position) => {
+      if (!candidate || typeof candidate !== "object") return;
+      const index = typeof candidate.index === "number" || typeof candidate.index === "string" ? candidate.index : position;
+      const parts: unknown = candidate.content?.parts;
+      // Parts join within one candidate's thought or answer text. Array
+      // position is not a lane; candidate index and thought === true are.
+      if (Array.isArray(parts)) for (const part of parts) {
+        if (part && typeof part === "object") {
+          const lane = (part as { thought?: unknown }).thought === true ? "thought" : "text";
+          add(part, "text", `gemini.${index}.${lane}`);
+        }
+      }
+    });
     const type = (event as { type?: unknown }).type;
     const walk = (node: unknown, path: string, inDelta: boolean, depth: number): void => {
       if (depth > MAX_DEPTH || node === null || typeof node !== "object") return;
@@ -607,6 +720,7 @@ function joinedTextStage(needles: readonly string[], onMasked: () => void): Stag
     let written = false;
     // Preserve comments, event/id/retry fields and the dispatching blank line.
     // Only matched events are reserialized; ordinary events retain every byte.
+    if (ndjson) return json + (line.raw.match(/[\r\n]+$/)?.[0] ?? "");
     return line.raw.replace(/(^|(?<=[\r\n]))data:[^\r\n]*(?:\r\n|\r|\n|$)/g, (raw) => {
       if (written) return "";
       written = true;
@@ -653,7 +767,7 @@ function joinedTextStage(needles: readonly string[], onMasked: () => void): Stag
     const bypass = bypassEvent;
     bypassEvent = false;
     if (bypass || !raw) return "";
-    const line = data.includes('"delta"') || data.includes("\\u") ? follow(raw, data) : null;
+    const line = data.includes('"delta"') || data.includes('"candidates"') || data.includes("\\u") ? follow(raw, data) : null;
     if (!line) return pass(raw);
     queue.push(line);
     queuedBytes += raw.length;
@@ -689,6 +803,46 @@ function joinedTextStage(needles: readonly string[], onMasked: () => void): Stag
     eventData.push(data);
     return "";
   };
+
+  if (ndjson) {
+    let line = "";
+    let bypass = false;
+    const consume = (bytes: string, ended: boolean): string => {
+      if (bypass) {
+        if (ended) { bypass = false; seen++; }
+        return pass(bytes);
+      }
+      line += bytes;
+      if (line.length > MAX_LINE_BYTES) {
+        const out = drain(true) + line;
+        line = "";
+        bypass = !ended;
+        if (ended) seen++;
+        return out;
+      }
+      if (!ended) return "";
+      seen++;
+      const raw = line;
+      line = "";
+      const followed = follow(raw, raw);
+      if (!followed) return pass(raw);
+      queue.push(followed);
+      queuedBytes += raw.length;
+      return drain();
+    };
+    return {
+      push(chunk) {
+        let out = "";
+        let pos = 0;
+        for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", pos)) {
+          out += consume(chunk.slice(pos, end + 1), true);
+          pos = end + 1;
+        }
+        return out + consume(chunk.slice(pos), false);
+      },
+      flush() { return consume("", true) + drain(true); },
+    };
+  }
 
   return {
     push(chunk) {
@@ -809,12 +963,15 @@ export function redactingByteStream(
 
 /**
  * Byte stream → byte stream with every spelling of the key replaced (see the header):
- * first in the text a client joins from an SSE stream, then in the bytes of whatever
- * that leaves. `onRedact` fires once, on the first replacement.
+ * first in the text a client joins from SSE or application/x-ndjson, then in the
+ * raw bytes and JSON-decoded byte view of whatever that leaves. `onRedact` fires
+ * once, on the first replacement. contentType selects Ollama NDJSON framing;
+ * every other body still gets SSE inspection and escape-aware byte masking.
  */
 export function redactingStream(
   secrets: readonly string[],
-  onRedact?: () => void
+  onRedact?: () => void,
+  contentType?: string
 ): TransformStream<Uint8Array, Uint8Array> {
   const { needles, marker } = encodeNeedles(secrets);
   let reported = false;
@@ -823,7 +980,9 @@ export function redactingStream(
     reported = true;
     onRedact?.();
   };
-  return stagedStream(
-    needles.length ? [joinedTextStage(secrets.filter(Boolean), report), byteStage(needles, marker, report)] : null
-  );
+  const ndjson = contentType?.split(";")[0]?.trim().toLowerCase() === "application/x-ndjson";
+  return stagedStream(needles.length ? [
+    joinedTextStage(secrets.filter(Boolean), report, ndjson),
+    byteStage(needles, marker, report, true),
+  ] : null);
 }

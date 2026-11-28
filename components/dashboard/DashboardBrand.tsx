@@ -8,7 +8,9 @@
 // Everything outside that region — the element order, the class hooks the shell's CSS
 // selects on, the sizes — is identical in both, so the hosted UI is byte-equivalent to
 // what the four call sites rendered before.
-import { SiteLogo, SiteWordmark } from "@/components/SiteBrand";
+import { SiteWordmark } from "@/components/SiteBrand";
+import { SiteLogo } from "@/components/SiteBrand";
+
 
 export function DashboardBrand({
   markSize,

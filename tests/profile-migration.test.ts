@@ -125,7 +125,9 @@ describe("public_operator_profile", () => {
   });
 
   it("drops the old OUT-row signature before adding the verification column", () => {
-    const lower = sql.toLowerCase();
+    // This migration added the OUT column. Same-shape replacements preserve ACLs
+    // and do not need a DROP; their current field allowlist is checked above.
+    const lower = readFileSync(join(MIGRATIONS_DIR, "0040_reserved_handles_and_profile_verification.sql"), "utf8").toLowerCase();
     const drop = lower.indexOf("drop function if exists public.public_operator_profile(text)");
     const create = lower.indexOf("create or replace function public.public_operator_profile");
     expect(drop).toBeGreaterThan(-1);

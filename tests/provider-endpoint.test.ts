@@ -159,6 +159,17 @@ describe("normalising what gets stored", () => {
     expect(normalizeEndpoint("https://gateway.company.com/v1/%2e%2e/admin")).toBeNull();
     expect(normalizeEndpoint("https://gateway.company.com/v1")).toBe("https://gateway.company.com/v1");
   });
+
+  // Whole-repo review 2026-11-25 (Gemini b1, Low): the raw path was found by searching for
+  // the NORMALIZED host, so a host typed in another case, with the normalized host repeated
+  // later in the path, made the checked path empty and the traversal went through.
+  it("finds the raw path structurally, not by searching for the normalized host", () => {
+    process.env.PROVIDER_ENDPOINT_MODE = "gateway.company.com";
+    expect(normalizeEndpoint("https://Gateway.company.com/v1/../../admin/gateway.company.com")).toBeNull();
+    expect(normalizeEndpoint("https://Gateway.company.com/v1\\..\\admin/gateway.company.com")).toBeNull();
+    process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
+    expect(normalizeEndpoint("http://127.1:8000/v1/%2e%2e/admin/127.0.0.1:8000")).toBeNull();
+  });
 });
 
 /**

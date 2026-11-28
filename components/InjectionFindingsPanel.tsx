@@ -1,6 +1,8 @@
 import { SectionHeader } from "@/components/dashboard/SectionHeader";
 import { InjectionTaintControl, type InjectionTaintView } from "@/components/InjectionTaintControl";
+import { ProviderMark } from "@/components/ProviderMark";
 import { familyLabel } from "@/lib/injection-labels";
+import { providerDisplayName } from "@/lib/model-display";
 
 // The injection guard's records (plans/injection-guard.md Phase 1; migration 0089): tool
 // output inside this agent's model calls that carried a tell injected instructions carry.
@@ -167,7 +169,12 @@ export function InjectionFindingsPanel({
                     </td>
                     <td className="py-2 pr-4">
                       <code className="text-xs">{row.model ?? "—"}</code>
-                      {row.provider ? <span className="block text-xs text-muted-foreground">{row.provider}</span> : null}
+                      {row.provider ? (
+                        <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <ProviderMark provider={row.provider} size={13} decorative />
+                          <span>{providerDisplayName(row.provider)}</span>
+                        </span>
+                      ) : null}
                     </td>
                   </tr>
                 ))}

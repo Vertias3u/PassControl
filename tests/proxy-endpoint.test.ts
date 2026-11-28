@@ -643,6 +643,29 @@ describe("custom provider endpoints", () => {
     });
   });
 
+  // Whole-repo review 2026-11-25 (Codex b1, High): with no credential when the address was
+  // decided, the key used to be read UNBOUND later, so a credential created in between (with
+  // its own server) had its key sent to the provider's public host. No credential at the
+  // decision means no key for this call.
+  it("never sends a key created after the address was decided", async () => {
+    getCachedEndpointMock.mockResolvedValue("|");
+    const rpc = vi.fn(async () => ({ data: "new-custom-server-key", error: null }));
+    serviceClientMock.mockReturnValue({ rpc, from: () => noAddressRow() });
+    const res = await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalledWith("get_provider_key", expect.anything());
+    expect(JSON.stringify(await res.json())).not.toContain("new-custom-server-key");
+  });
+
+  it("never sends a key left in the unbound cache when no credential was decided", async () => {
+    getCachedEndpointMock.mockResolvedValue("|");
+    getCachedKeyMock.mockResolvedValue("sealed-left-by-an-older-build");
+    const res = await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
+    expect(getCachedKeyMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.status).toBe(409);
+  });
+
   it("sends the call to a self-hosted endpoint, base path and all", async () => {
     process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
     getCachedEndpointMock.mockResolvedValue("cccccccc-cccc-4ccc-8ccc-cccccccccccc|http://10.1.2.3:8000/openai/v1");
@@ -976,7 +999,7 @@ describe("when the endpoint read does not answer", () => {
   it("honours a stored endpoint on a clean read", async () => {
     process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
     serviceClientMock.mockReturnValue(
-      dbReturning({ data: { endpoint_base_url: "http://10.1.2.3:8000/v1" }, error: null })
+      dbReturning({ data: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", endpoint_base_url: "http://10.1.2.3:8000/v1" }, error: null })
     );
     await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
 
@@ -1101,6 +1124,27 @@ describe("when the endpoint read does not answer", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    // Whole-repo review 2026-11-25 (Gemini b1, High): the check ran only for a credential
+    // that HAD an address. One resolved with none, then given an address and a new secret
+    // in the gap, sent the new secret (meant for that server) to the provider's own host.
+    it("refuses when a credential with no address changed in the gap, where addresses can be set", async () => {
+      process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
+      readCredentialFenceMock.mockResolvedValue("gen-a");
+      const db = dbPairing({ id: CREDENTIAL_A, endpoint_base_url: null }, { get_provider_key_for_credential: "sk-for-vllm" });
+      const inner = db.rpc as (name: string, args?: unknown) => Promise<unknown>;
+      db.rpc = vi.fn(async (name: string, args?: unknown) => {
+        const out = await inner(name, args);
+        readCredentialFenceMock.mockResolvedValue("gen-b");
+        return out;
+      }) as typeof db.rpc;
+      serviceClientMock.mockReturnValue(db);
+      const res = await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: "credential_changed" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("does not claim a rotation when it could not read the generation at all", async () => {
       process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
       readCredentialFenceMock.mockResolvedValue("gen-a");
@@ -1176,21 +1220,23 @@ describe("when the endpoint read does not answer", () => {
     await vi.waitFor(() => expect(aes.seal).toHaveBeenCalledWith("sk-real-a", ctx));
   });
 
-  it("binds the unbound path to this agent and provider too", async () => {
-    const { sealContext } = await vi.importActual<typeof import("@/lib/crypto/aesgcm")>("@/lib/crypto/aesgcm");
-    // Unbound only when the tenant has no credential row at all (since A1 every mode
-    // reads it).
+  it("opens nothing on the path with no credential", async () => {
+    // Whole-repo review 2026-11-25: with no credential there is no key, not even one
+    // an older build left in the unbound cache namespace.
     getCachedEndpointMock.mockResolvedValue("|");
     getCachedKeyMock.mockResolvedValue("sealed-plain");
     await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
-    expect(aes.open).toHaveBeenCalledWith("sealed-plain", sealContext.providerKey("agent-id", "openai", null));
+    expect(getCachedKeyMock).not.toHaveBeenCalled();
+    expect(aes.open).not.toHaveBeenCalledWith("sealed-plain", expect.anything());
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   // Cloud review 2026-11-03, A3: the decrypt RPC's error was dropped, so a database
   // failure answered 409 no_provider_key and logged it: "store a key", for a key
   // that was stored all along. It is a PassControl-side read failure.
+  // Only the bound read exists since the whole-repo review (2026-11-25): with no credential
+  // there is nothing to read, so nothing can fail to read.
   it.each([
-    ["unbound", null, "get_provider_key"],
     ["bound", { id: CREDENTIAL_A, endpoint_base_url: ENDPOINT_A }, "get_provider_key_for_credential"],
   ] as const)("answers a failed %s decrypt read with 503, never no_provider_key", async (_, row, rpcName) => {
     if (row) process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
@@ -1209,15 +1255,15 @@ describe("when the endpoint read does not answer", () => {
     );
   });
 
-  it("leaves the gate-off path on the unbound RPC, exactly as it was", async () => {
-    // No custom endpoints means no pairing to keep: the endpoint read does not
-    // happen at all, there is no id to bind to, and Cloud's hot path is untouched.
+  // Whole-repo review 2026-11-25: there is no unbound read any more. No credential row
+  // means no key for this call, even if one appears before the decrypt step.
+  it("sends nothing for a workspace with no credential, and reads no key unbound", async () => {
     const db = dbPairing(null, { get_provider_key: "sk-plain" });
     serviceClientMock.mockReturnValue(db);
     await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
 
-    expect(db.rpc).toHaveBeenCalledWith("get_provider_key", expect.anything());
-    expect(target()).toBe("https://api.openai.com/v1/chat/completions");
+    expect(db.rpc).not.toHaveBeenCalledWith("get_provider_key", expect.anything());
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   // ── The read has to be one PostgREST can actually plan ────────────────────
@@ -1302,7 +1348,7 @@ describe("when the endpoint read does not answer", () => {
   it("does not double the version segment a custom base already carries", async () => {
     process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
     serviceClientMock.mockReturnValue(
-      dbReturning({ data: { endpoint_base_url: "http://10.1.2.3:8000/v1" }, error: null })
+      dbReturning({ data: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", endpoint_base_url: "http://10.1.2.3:8000/v1" }, error: null })
     );
     await callProxy("openai", ["chat", "completions"], "gpt-4o-mini");
 
@@ -1313,7 +1359,7 @@ describe("when the endpoint read does not answer", () => {
   it("appends the versionless path to a base that carries no version either", async () => {
     process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
     serviceClientMock.mockReturnValue(
-      dbReturning({ data: { endpoint_base_url: "http://10.1.2.3:4000" }, error: null })
+      dbReturning({ data: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", endpoint_base_url: "http://10.1.2.3:4000" }, error: null })
     );
     await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
 
@@ -1327,7 +1373,7 @@ describe("when the endpoint read does not answer", () => {
   it("applies the same contract to model listing and to anthropic", async () => {
     process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
     serviceClientMock.mockReturnValue(
-      dbReturning({ data: { endpoint_base_url: "http://10.1.2.3:8000/v1" }, error: null })
+      dbReturning({ data: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", endpoint_base_url: "http://10.1.2.3:8000/v1" }, error: null })
     );
     await getProxy("openai", ["v1", "models"]);
     expect(target()).toBe("http://10.1.2.3:8000/v1/models");
@@ -1335,20 +1381,24 @@ describe("when the endpoint read does not answer", () => {
 
   it("still treats an empty result as a real answer meaning no endpoint", async () => {
     process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
-    serviceClientMock.mockReturnValue(dbReturning({ data: null, error: null }));
+    serviceClientMock.mockReturnValue(dbReturning({ data: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", endpoint_base_url: null }, error: null }));
     const res = await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
 
-    // No row is not a failure: this credential genuinely has no endpoint, the
-    // provider's own host is right, and caching the absence is what keeps the
-    // common case off the database.
+    // A credential with no endpoint is not a failure: the provider's own host is right,
+    // and caching the answer (named by its credential, before the `|`) is what keeps the
+    // common case off the database. The fifth argument is the credential fence, read
+    // before the row; null because this mock records no invalidation.
     expect(res.status).toBe(200);
     expect(target()).toBe("https://api.openai.com/v1/chat/completions");
-    // The cached value now names the credential it came from, before the `|`.
-    // No row means no credential and no endpoint, which is still a real answer
-    // and still worth caching — that is what keeps the common case off the DB.
-    // The fifth argument is the credential fence, read before the row. Null here
-    // because this mock records no invalidation — its PRESENCE is the assertion.
+    expect(setCachedEndpointMock).toHaveBeenCalledWith("agent-id", "openai", "cccccccc-cccc-4ccc-8ccc-cccccccccccc|", 60, null);
+  });
+
+  it("caches no row as a real answer too, and sends nothing for it", async () => {
+    process.env.PROVIDER_ENDPOINT_MODE = "selfhost";
+    serviceClientMock.mockReturnValue(dbReturning({ data: null, error: null }));
+    await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
     expect(setCachedEndpointMock).toHaveBeenCalledWith("agent-id", "openai", "|", 60, null);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("refuses the call when the read fails, instead of re-aiming the credential", async () => {

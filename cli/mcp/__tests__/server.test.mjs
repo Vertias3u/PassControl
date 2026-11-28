@@ -83,12 +83,12 @@ afterEach(async () => {
 });
 
 describe("PassControl MCP server", () => {
-  it("lists the budget, chat and list_models tools", async () => {
+  it("lists model, budget and subscription door-signing tools", async () => {
     const client = await connectCli();
 
     const result = await client.listTools();
 
-    expect(result.tools.map((tool) => tool.name).sort()).toEqual(["budget", "chat", "list_models"]);
+    expect(result.tools.map((tool) => tool.name).sort()).toEqual(["budget", "chat", "list_models", "sign_door_request"]);
   }, 10000);
 
   it("budget reads the agent's own limits from GET /api/v1/self with its visa", async () => {

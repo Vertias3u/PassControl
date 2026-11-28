@@ -20,7 +20,14 @@ import {
 } from "@/lib/budget-input";
 import { StatusPill, type StatusType } from "./StatusPill";
 import { budgetMeterView } from "@/lib/budget-meter";
-import { BUDGET_ATTENTION_RATIO, budgetRiskRatio } from "@/lib/dashboard-attention";
+import {
+  attentionItemTone,
+  BUDGET_ATTENTION_RATIO,
+  budgetRiskRatio,
+  urgentReasonsFor,
+  type FleetAttentionItem,
+} from "@/lib/dashboard-attention";
+import { AttentionReasons } from "@/components/dashboard/FleetAttentionQueue";
 import { useDashboardTime } from "@/components/dashboard/DashboardTime";
 import type { DeclaredKeyStorageView } from "@/lib/passport-key-storage";
 import { expectationVerdict } from "@/lib/key-custody-expectation";
@@ -122,8 +129,71 @@ function KeyCustody({
 }
 
 
+function spendSummary(agent: Agent): string {
+  const spent = formatCentsAsUsdDisplay(Math.round(agent.spent_microcents / 1_000_000));
+  return agent.budget_cents == null
+    ? `${spent} spent · no cap`
+    : `${spent} of ${formatCentsAsUsdDisplay(agent.budget_cents)} cap`;
+}
+
+function AgentRowDetails({
+  agent,
+  periodUsage,
+  custody,
+  keyCustodyExpectation,
+}: {
+  agent: Agent;
+  periodUsage: PeriodUsageView | undefined;
+  custody: DeclaredKeyStorageView | null;
+  keyCustodyExpectation: string | null;
+}) {
+  return (
+    <details className="pc-fleet-details">
+      <summary>Details</summary>
+      <dl className="pc-fleet-detail-list">
+        <div>
+          <dt>Identity</dt>
+          <dd title={agent.passport_pubkey ?? "Direct Agent Key identity"}>
+            <span className="pc-passport-suffix">
+              {agent.passport_pubkey ? `${agent.passport_pubkey.slice(0, 16)}…` : "Direct Agent Key"}
+            </span>
+          </dd>
+        </div>
+        <div>
+          <dt>Token cap (cumulative)</dt>
+          <dd>
+            <BudgetMeter value={agent.spent_tokens} limit={agent.budget_tokens} label="tokens" />
+          </dd>
+        </div>
+        <div>
+          <dt>Cost cap (cumulative)</dt>
+          <dd>
+            <BudgetMeter
+              value={agent.spent_microcents / 1_000_000}
+              limit={agent.budget_cents}
+              label="cost"
+              format={(value) => formatCentsAsUsdDisplay(Math.round(value))}
+            />
+            <PeriodLimitLine agent={agent} usage={periodUsage} />
+          </dd>
+        </div>
+        <div>
+          <dt>Key custody (declared)</dt>
+          <dd
+            className="pc-key-custody"
+            data-key-storage={custody?.dataState ?? "not-applicable"}
+          >
+            <KeyCustody view={custody} expectation={keyCustodyExpectation} />
+          </dd>
+        </div>
+      </dl>
+    </details>
+  );
+}
+
 export function AgentFleetTable({
   agents,
+  attentionQueue,
   visaTtlSeconds,
   keyCustody = {},
   keyCustodyExpectation = null,
@@ -132,6 +202,8 @@ export function AgentFleetTable({
   periodUsage = {},
 }: {
   agents: Agent[];
+  /** Already-computed fleet attention queue from buildFleetAttention; optional for standalone callers. */
+  attentionQueue?: readonly FleetAttentionItem[];
   /**
    * The gateway's own count for each periodic limit, keyed by agent id. A
    * missing entry for an agent that HAS a limit means the read failed, and the
@@ -213,6 +285,25 @@ export function AgentFleetTable({
       });
   }, [agents, query, sort, status]);
 
+  const attentionByAgent = useMemo(() => {
+    const map = new Map<string, FleetAttentionItem>();
+    for (const item of attentionQueue ?? []) {
+      if (attentionItemTone(item) !== "neutral") {
+        map.set(item.agentId, item);
+      }
+    }
+    return map;
+  }, [attentionQueue]);
+
+  const needsYou = useMemo(
+    () => shown.filter((agent) => attentionByAgent.has(agent.id)),
+    [shown, attentionByAgent],
+  );
+  const everythingElse = useMemo(
+    () => shown.filter((agent) => !attentionByAgent.has(agent.id)),
+    [shown, attentionByAgent],
+  );
+
   const editedAgent = editing ? agents.find((agent) => agent.id === editing.id) ?? null : null;
 
   if (!agentsAvailable) {
@@ -233,6 +324,137 @@ export function AgentFleetTable({
       </div>
     );
   }
+
+  const renderTableRow = (a: Agent) => {
+    const suspended = effectiveStatus(a.id, a.status) === "suspended";
+    const attention = attentionByAgent.get(a.id);
+    const reasons = attention ? urgentReasonsFor(attention) : [];
+    return (
+      <tr key={a.id} data-state={a.status} data-attention={attention ? attentionItemTone(attention) : undefined}>
+        <td>
+          <div className="pc-fleet-row__main">
+            {reasons.length > 0 ? (
+              <AttentionReasons reasons={reasons} className="pc-attention-reasons pc-fleet-row__reasons" />
+            ) : null}
+            <div className="pc-fleet-row__title">
+              <Link href={`/dashboard/agents/${a.id}`} className="pc-agent-name">
+                {a.name}
+              </Link>
+              <StatusPill status={a.status as StatusType} />
+            </div>
+            {/* The cell is a RELATIVE duration ("3h ago", "never"), which has
+                no time zone — "never · Europe/Sofia" was the giveaway. The
+                zone belongs to the absolute time, which is in the title, and
+                `format` already appends it (`timeZoneName: "short"`) — so
+                nothing is added here. */}
+            <div className="pc-fleet-row__meta">
+              <span>{spendSummary(a)}</span>
+              <span aria-hidden="true"> · </span>
+              <span
+                className="pc-last-seen"
+                title={a.last_seen_at ? format(a.last_seen_at) : undefined}
+                data-state={logsAvailable || a.last_seen_at ? undefined : "unavailable"}
+              >
+                last seen {relativeTime(a.last_seen_at, logsAvailable, now)}
+              </span>
+            </div>
+            <AgentControlResult
+              result={controlResults[a.id] ?? null}
+              agentName={a.name}
+              onRetry={() => { const r = controlResults[a.id]; if (r) void runControl(a.id, r.intent); }}
+              onRefresh={() => { const r = controlResults[a.id]; if (r) void runControl(a.id, r.intent, true); }}
+            />
+            <AgentRowDetails
+              agent={a}
+              periodUsage={periodUsage[a.id]}
+              custody={custodyOf(a)}
+              keyCustodyExpectation={keyCustodyExpectation}
+            />
+          </div>
+        </td>
+        <td className="pc-fleet-row__actions-cell">
+          <div className="pc-fleet-actions">
+            <Link
+              href={`/dashboard/agents/${a.id}`}
+              className="pc-open-agent"
+              aria-label={`View agent workspace for ${a.name}`}
+            >
+              Open
+              <ArrowUpRight aria-hidden="true" />
+            </Link>
+            <RowMenu label={`Actions for ${a.name}`}>
+              <button onClick={() => toggle(a.id, "budgets")}>Edit budgets</button>
+              <button disabled={a.status === "revoked"} onClick={() => toggle(a.id, "scopes")}>
+                Edit scopes
+              </button>
+              <button
+                disabled={controlBusy(a.id) || a.status === "revoked"}
+                onClick={() => void runControl(a.id, intentFor(effectiveStatus(a.id, a.status)))}
+                data-control={suspended ? "reactivate" : "suspend"}
+              >
+                {suspended ? "Reactivate agent" : "Suspend agent"}
+              </button>
+            </RowMenu>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  const renderCard = (agent: Agent) => {
+    const suspended = effectiveStatus(agent.id, agent.status) === "suspended";
+    const attention = attentionByAgent.get(agent.id);
+    const reasons = attention ? urgentReasonsFor(attention) : [];
+    return (
+      <li key={agent.id} data-state={agent.status} data-attention={attention ? attentionItemTone(attention) : undefined}>
+        {reasons.length > 0 ? (
+          <AttentionReasons reasons={reasons} className="pc-attention-reasons pc-fleet-row__reasons" />
+        ) : null}
+        <div className="pc-fleet-card__header">
+          <Link href={`/dashboard/agents/${agent.id}`} className="pc-fleet-card__name">{agent.name}</Link>
+          <StatusPill status={agent.status as StatusType} />
+        </div>
+        <p className="pc-fleet-row__meta">
+          <span>{spendSummary(agent)}</span>
+          <span aria-hidden="true"> · </span>
+          <span
+            className="pc-last-seen"
+            title={agent.last_seen_at ? format(agent.last_seen_at) : undefined}
+            data-state={logsAvailable || agent.last_seen_at ? undefined : "unavailable"}
+          >
+            last seen {relativeTime(agent.last_seen_at, logsAvailable, now)}
+          </span>
+        </p>
+        <AgentRowDetails
+          agent={agent}
+          periodUsage={periodUsage[agent.id]}
+          custody={custodyOf(agent)}
+          keyCustodyExpectation={keyCustodyExpectation}
+        />
+        <div className="pc-fleet-card__actions">
+          <Link href={`/dashboard/agents/${agent.id}`} className="pc-open-agent">
+            Open agent <ArrowUpRight aria-hidden="true" />
+          </Link>
+          <button className="ghost" onClick={() => toggle(agent.id, "budgets")}>Budgets</button>
+          <button className="ghost" disabled={agent.status === "revoked"} onClick={() => toggle(agent.id, "scopes")}>Scopes</button>
+          <button
+            className="ghost"
+            disabled={controlBusy(agent.id) || agent.status === "revoked"}
+            onClick={() => void runControl(agent.id, intentFor(effectiveStatus(agent.id, agent.status)))}
+            data-control={suspended ? "reactivate" : "suspend"}
+          >
+            {suspended ? "Reactivate" : "Suspend"}
+          </button>
+        </div>
+        <AgentControlResult
+          result={controlResults[agent.id] ?? null}
+          agentName={agent.name}
+          onRetry={() => { const r = controlResults[agent.id]; if (r) void runControl(agent.id, r.intent); }}
+          onRefresh={() => { const r = controlResults[agent.id]; if (r) void runControl(agent.id, r.intent, true); }}
+        />
+      </li>
+    );
+  };
 
   return (
     <div className="pc-fleet-workspace">
@@ -279,158 +501,52 @@ export function AgentFleetTable({
         </div>
       ) : null}
 
-      {shown.length ? <div className="pc-fleet-table-wrap"><table className="pc-fleet-table">
-      <thead>
+      {shown.length > 0 && needsYou.length === 0 ? (
+        <p className="pc-fleet-clear" data-attention-state="clear">No agent needs your attention right now</p>
+      ) : null}
+
+      {shown.length ? <div className="pc-fleet-table-wrap pc-table-scroll"><table className="pc-fleet-table">
+      <thead className="sr-only">
         <tr>
-          <th>Agent</th>
-          <th>Status</th>
-          <th>Token cap (cumulative)</th>
-          <th>Cost cap (cumulative)</th>
-          <th>Key custody (declared)</th>
-          <th>Last seen</th>
-          <th></th>
+          <th scope="col">Agent</th>
+          <th scope="col">Actions</th>
         </tr>
       </thead>
-      <tbody>
-        {shown.map((a) => {
-          const suspended = effectiveStatus(a.id, a.status) === "suspended";
-          return (
-              <tr key={a.id} data-state={a.status}>
-                <td>
-                  <Link href={`/dashboard/agents/${a.id}`} className="pc-agent-name">
-                    {a.name}
-                  </Link>
-                  <div className="pc-passport-suffix" title={a.passport_pubkey ?? "Direct Agent Key identity"}>
-                    {a.passport_pubkey ? `${a.passport_pubkey.slice(0, 16)}…` : "Direct Agent Key"}
-                  </div>
-                  <AgentControlResult
-                    result={controlResults[a.id] ?? null}
-                    agentName={a.name}
-                    onRetry={() => { const r = controlResults[a.id]; if (r) void runControl(a.id, r.intent); }}
-                    onRefresh={() => { const r = controlResults[a.id]; if (r) void runControl(a.id, r.intent, true); }}
-                  />
-                </td>
-                <td>
-                  <StatusPill status={a.status as StatusType} />
-                </td>
-                <td><BudgetMeter value={a.spent_tokens} limit={a.budget_tokens} label="tokens" /></td>
-                <td>
-                  <BudgetMeter
-                    value={a.spent_microcents / 1_000_000}
-                    limit={a.budget_cents}
-                    label="cost"
-                    format={(value) => formatCentsAsUsdDisplay(Math.round(value))}
-                  />
-                  <PeriodLimitLine agent={a} usage={periodUsage[a.id]} />
-                </td>
-                <td
-                  className="pc-key-custody"
-                  data-key-storage={custodyOf(a)?.dataState ?? "not-applicable"}
-                >
-                  <KeyCustody view={custodyOf(a)} expectation={keyCustodyExpectation} />
-                </td>
-                {/* The cell is a RELATIVE duration ("3h ago", "never"), which has
-                    no time zone — "never · Europe/Sofia" was the giveaway. The
-                    zone belongs to the absolute time, which is in the title, and
-                    `format` already appends it (`timeZoneName: "short"`) — so
-                    nothing is added here. Appending `zoneLabel` as well shipped
-                    "06:42:12 EEST · Europe/Sofia" to production for one deploy. */}
-                <td
-                  className="pc-last-seen"
-                  title={a.last_seen_at ? format(a.last_seen_at) : undefined}
-                  data-state={logsAvailable || a.last_seen_at ? undefined : "unavailable"}
-                >
-                  {relativeTime(a.last_seen_at, logsAvailable, now)}
-                </td>
-                <td>
-                  <div className="pc-fleet-actions">
-                    <Link
-                      href={`/dashboard/agents/${a.id}`}
-                      className="pc-open-agent"
-                      aria-label={`View agent workspace for ${a.name}`}
-                    >
-                      Open
-                      <ArrowUpRight aria-hidden="true" />
-                    </Link>
-                    <RowMenu label={`Actions for ${a.name}`}>
-                      <button onClick={() => toggle(a.id, "budgets")}>Edit budgets</button>
-                      <button disabled={a.status === "revoked"} onClick={() => toggle(a.id, "scopes")}>
-                        Edit scopes
-                      </button>
-                      <button
-                        disabled={controlBusy(a.id) || a.status === "revoked"}
-                        onClick={() => void runControl(a.id, intentFor(effectiveStatus(a.id, a.status)))}
-                        data-control={suspended ? "reactivate" : "suspend"}
-                      >
-                        {suspended ? "Reactivate agent" : "Suspend agent"}
-                      </button>
-                    </RowMenu>
-                  </div>
-                </td>
-              </tr>
-          );
-        })}
-      </tbody>
+      {needsYou.length > 0 ? (
+        <tbody data-fleet-group="attention">
+          <tr className="pc-fleet-group-row">
+            <th scope="colgroup" colSpan={2}>Needs you</th>
+          </tr>
+          {needsYou.map(renderTableRow)}
+        </tbody>
+      ) : null}
+      {everythingElse.length > 0 ? (
+        <tbody data-fleet-group="other">
+          {needsYou.length > 0 ? (
+            <tr className="pc-fleet-group-row">
+              <th scope="colgroup" colSpan={2}>Everything else</th>
+            </tr>
+          ) : null}
+          {everythingElse.map(renderTableRow)}
+        </tbody>
+      ) : null}
       </table></div> : null}
 
       {shown.length ? (
-        <ul className="pc-fleet-cards">
-          {shown.map((agent) => {
-            const suspended = effectiveStatus(agent.id, agent.status) === "suspended";
-            return (
-              <li key={agent.id}>
-                <div className="pc-fleet-card__header">
-                  <div>
-                    <Link href={`/dashboard/agents/${agent.id}`}>{agent.name}</Link>
-                    <span>
-                      {agent.passport_pubkey ? `${agent.passport_pubkey.slice(0, 14)}…` : "Direct Agent Key"}
-                    </span>
-                  </div>
-                  <StatusPill status={agent.status as StatusType} />
-                </div>
-                <div className="pc-fleet-card__budgets">
-                  <BudgetMeter value={agent.spent_tokens} limit={agent.budget_tokens} label="tokens" />
-                  <BudgetMeter
-                    value={agent.spent_microcents / 1_000_000}
-                    limit={agent.budget_cents}
-                    label="cost"
-                    format={(value) => formatCentsAsUsdDisplay(Math.round(value))}
-                  />
-                  <PeriodLimitLine agent={agent} usage={periodUsage[agent.id]} />
-                </div>
-                <p
-                  className="pc-key-custody"
-                  data-key-storage={custodyOf(agent)?.dataState ?? "not-applicable"}
-                >
-                  Key custody (declared):{" "}
-                  <KeyCustody view={custodyOf(agent)} expectation={keyCustodyExpectation} />
-                </p>
-                <p title={agent.last_seen_at ? format(agent.last_seen_at) : undefined}>Last activity: {relativeTime(agent.last_seen_at, logsAvailable, now)}</p>
-                <div className="pc-fleet-card__actions">
-                  <Link href={`/dashboard/agents/${agent.id}`} className="pc-open-agent">
-                    Open agent <ArrowUpRight aria-hidden="true" />
-                  </Link>
-                  <button className="ghost" onClick={() => toggle(agent.id, "budgets")}>Budgets</button>
-                  <button className="ghost" disabled={agent.status === "revoked"} onClick={() => toggle(agent.id, "scopes")}>Scopes</button>
-                  <button
-                    className="ghost"
-                    disabled={controlBusy(agent.id) || agent.status === "revoked"}
-                    onClick={() => void runControl(agent.id, intentFor(effectiveStatus(agent.id, agent.status)))}
-                    data-control={suspended ? "reactivate" : "suspend"}
-                  >
-                    {suspended ? "Reactivate" : "Suspend"}
-                  </button>
-                </div>
-                <AgentControlResult
-                  result={controlResults[agent.id] ?? null}
-                  agentName={agent.name}
-                  onRetry={() => { const r = controlResults[agent.id]; if (r) void runControl(agent.id, r.intent); }}
-                  onRefresh={() => { const r = controlResults[agent.id]; if (r) void runControl(agent.id, r.intent, true); }}
-                />
-              </li>
-            );
-          })}
-        </ul>
+        <div className="pc-fleet-cards-wrap">
+          {needsYou.length > 0 ? (
+            <div className="pc-fleet-card-group" data-fleet-group="attention">
+              <p className="pc-fleet-group-heading">Needs you</p>
+              <ul className="pc-fleet-cards">{needsYou.map(renderCard)}</ul>
+            </div>
+          ) : null}
+          {everythingElse.length > 0 ? (
+            <div className="pc-fleet-card-group" data-fleet-group="other">
+              {needsYou.length > 0 ? <p className="pc-fleet-group-heading">Everything else</p> : null}
+              <ul className="pc-fleet-cards">{everythingElse.map(renderCard)}</ul>
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       {editedAgent && editing ? (
@@ -593,7 +709,12 @@ function PeriodLimitLine({ agent, usage }: { agent: Agent; usage: PeriodUsageVie
   );
 }
 
-export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+export type BudgetEditorAgent = Pick<Agent,
+  "id" | "name" | "budget_tokens" | "budget_cents" | "budget_period" | "budget_period_cents" |
+  "pause_percent" | "pause_action" | "pause_switch_provider" | "pause_switch_model" | "allowed_scopes"
+>;
+
+export function BudgetEditor({ agent, onClose }: { agent: BudgetEditorAgent; onClose: () => void }) {
   const [tokenBudget, setTokenBudget] = useState(agent.budget_tokens == null ? "" : String(agent.budget_tokens));
   const [costBudgetUsd, setCostBudgetUsd] = useState(formatCentsAsUsdInput(agent.budget_cents));
   const initialPeriod = agent.budget_period === "day" || agent.budget_period === "month" ? agent.budget_period : "";
@@ -672,7 +793,7 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
     <form onSubmit={save} className="grid gap-3 rounded-md border border-border bg-secondary/40 p-3">
       <div className="grid gap-3 md:grid-cols-2">
         <label className="grid gap-1 text-sm">
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">Token cap (cumulative)</span>
+          <span className="text-xs font-medium text-muted-foreground">Token cap (cumulative)</span>
           <input
             value={tokenBudget}
             onChange={(e) => setTokenBudget(e.target.value)}
@@ -682,7 +803,7 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
           <span className="text-xs text-muted-foreground">Blank clears the cap.</span>
         </label>
         <label className="grid gap-1 text-sm">
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">Cost cap (USD, cumulative)</span>
+          <span className="text-xs font-medium text-muted-foreground">Cost cap (USD, cumulative)</span>
           <input
             value={costBudgetUsd}
             onChange={(e) => setCostBudgetUsd(e.target.value)}
@@ -692,14 +813,14 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
           <span className="text-xs text-muted-foreground">Stored as integer cents. Blank clears the cap.</span>
         </label>
       </div>
-      <p className="m-0 text-xs leading-5 text-muted-foreground" data-budget-period="cumulative">
+      <p className="m-0 max-w-prose text-xs leading-5 text-muted-foreground" data-budget-period="cumulative">
         Caps are cumulative: they count every call charged to this agent since it was created and do not reset
         each month. The cost cap is enforced against PassControl&apos;s list-price calculation, not the provider&apos;s
         invoice.
       </p>
       <div className="grid gap-3 md:grid-cols-2" data-budget-period="periodic">
         <label className="grid gap-1 text-sm">
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">Spend limit period</span>
+          <span className="text-xs font-medium text-muted-foreground">Spend limit period</span>
           <select value={period} onChange={(e) => setPeriod(e.target.value as "" | "day" | "month")}>
             <option value="">No daily or monthly limit</option>
             <option value="day">Per UTC day</option>
@@ -707,7 +828,7 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
           </select>
         </label>
         <label className="grid gap-1 text-sm">
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">Limit (USD per period)</span>
+          <span className="text-xs font-medium text-muted-foreground">Limit (USD per period)</span>
           <input
             value={periodUsd}
             onChange={(e) => setPeriodUsd(e.target.value)}
@@ -717,14 +838,14 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
           />
         </label>
       </div>
-      <p className="m-0 text-xs leading-5 text-muted-foreground">
+      <p className="m-0 max-w-prose text-xs leading-5 text-muted-foreground">
         A daily or monthly limit resets at midnight UTC or on the first of the month. A call counts toward the
         period in which it finishes, and spend earlier in the current period counts when you set one. A refused
         call gets <code>402 blocked_budget_period</code> with a <code>retry-after</code> to the next reset.
       </p>
       <div className="grid gap-3 md:grid-cols-2" data-budget-pause>
         <label className="grid gap-1 text-sm">
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">Pause at (% of each limit)</span>
+          <span className="text-xs font-medium text-muted-foreground">Pause at (% of each limit)</span>
           <input
             value={pause}
             onChange={(e) => setPause(e.target.value)}
@@ -734,7 +855,7 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
           />
         </label>
         <label className="grid gap-1 text-sm">
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">At the pause line</span>
+          <span className="text-xs font-medium text-muted-foreground">At the pause line</span>
           <select
             value={atLine}
             onChange={(e) => setAtLine(e.target.value as "pause" | "switch")}
@@ -748,7 +869,7 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
       </div>
       {atLine === "switch" && pause.trim() !== "" ? (
         <label className="grid gap-1 text-sm" data-pause-switch>
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">Cheaper model (provider/model)</span>
+          <span className="text-xs font-medium text-muted-foreground">Cheaper model (provider/model)</span>
           <input
             value={switchTo}
             onChange={(e) => setSwitchTo(e.target.value)}
@@ -762,7 +883,7 @@ export function BudgetEditor({ agent, onClose }: { agent: Agent; onClose: () => 
           </span>
         </label>
       ) : null}
-      <p id={`pause-help-${agent.id}`} className="m-0 text-xs leading-5 text-muted-foreground">
+      <p id={`pause-help-${agent.id}`} className="m-0 max-w-prose text-xs leading-5 text-muted-foreground">
         Optional. At this share of any limit above, PassControl pauses the agent before the limit itself is
         reached, and you can let it go on for an hour from the agent&apos;s page. A paused call gets{" "}
         <code>402 blocked_budget_pause</code>. Or it goes on with the cheaper model for the rest of the period:

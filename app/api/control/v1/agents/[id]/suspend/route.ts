@@ -1,5 +1,4 @@
 // POST /api/control/v1/agents/{id}/suspend — per-agent kill (write scope).
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

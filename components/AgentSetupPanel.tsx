@@ -5,6 +5,7 @@ import { Check, Copy, Wrench } from "lucide-react";
 
 import { setupExampleModel } from "@/lib/agent-connect";
 import { buildDirectConnectSetup, DIRECT_KEY_PLACEHOLDER } from "@/lib/direct-connect-config";
+import { buildPassportConnectSetup, buildPassportServiceSetup } from "@/lib/passport-connect-config";
 import { buildServiceConnectSetup } from "@/lib/service-connect";
 import { SERVICE_CATALOG } from "@/lib/services/catalog";
 import { DISPLAYED_SERVICES, SERVICE_DISPLAY } from "@/lib/services/display";
@@ -31,11 +32,9 @@ function activeKeys(keys: readonly AgentSetupKey[], now: number | null): AgentSe
 /**
  * The agent's Setup, reopenable at any time after the one-time reveal.
  *
- * Rebuilt from what PassControl stores — the agent, its grant and its
- * installation-key metadata — through the same builder the reveal uses, so the
- * two cannot disagree on URLs or request shapes. It never holds a key: only a
- * hash exists. The worker's saved key goes into the placeholder; a lost key is
- * replaced from the installation-key panel below, never recovered.
+ * Rebuilt from public identity, scopes and installation-key metadata using
+ * the issuance builders. Passport revisits render only environment variable
+ * names and public recipe code; they never accept the private key as a prop.
  */
 export function AgentSetupPanel({
   agentId,
@@ -43,7 +42,9 @@ export function AgentSetupPanel({
   status,
   scopes,
   keys,
+  passportId: issuedPassportId,
 }: {
+  passportId?: string | null;
   agentId: string;
   agentName: string;
   status: string;
@@ -59,6 +60,8 @@ export function AgentSetupPanel({
   const [provider, setProvider] = useState<ProviderId | null>(providers[0] ?? null);
   const [copied, setCopied] = useState<CopyKind | null>(null);
 
+  const [credential, setCredential] = useState<"direct" | "passport">(keys.length > 0 ? "direct" : "passport");
+  const passportId = credential === "passport" ? issuedPassportId : null;
   const now = useHydratedNow();
   const usable = activeKeys(keys, now);
   const model = provider ? setupExampleModel(scopes, provider) : null;
@@ -67,15 +70,21 @@ export function AgentSetupPanel({
       ? "revoked"
       : !provider
         ? "no-provider"
-        : now === null && usable.length === 0 && keys.some((key) => !key.revokedAt && key.expiresAt)
+        : !passportId && now === null && usable.length === 0 && keys.some((key) => !key.revokedAt && key.expiresAt)
           ? "checking-key"
-          : usable.length === 0
+          : !passportId && usable.length === 0
             ? "no-active-key"
             : model === null
               ? "needs-model"
               : "ready";
+  const passportSetup = passportId && provider && model
+    ? buildPassportConnectSetup({ origin, provider, model, passportId, passportSecret: "" })
+    : null;
+  const passportServices = passportId && !provider
+    ? buildPassportServiceSetup({ origin, passportId, passportSecret: "" })
+    : null;
   const setup =
-    state === "ready" && provider && model
+    !passportId && state === "ready" && provider && model
       ? buildDirectConnectSetup({ origin, provider, key: null, model })
       : null;
 
@@ -89,7 +98,7 @@ export function AgentSetupPanel({
     }
   };
   const label = "text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground";
-  const block = "overflow-x-auto rounded-xl border border-border bg-black/30 p-4 text-xs leading-6 text-foreground";
+  const block = "min-w-0 max-w-full overflow-x-auto rounded-xl border border-border bg-black/30 p-4 text-xs leading-6 text-foreground";
   const CopyButton = ({ kind, value, text }: { kind: CopyKind; value: string; text: string }) => (
     <button type="button" className="ghost inline-flex items-center gap-2 justify-self-start" onClick={() => copy(kind, value)}>
       {copied === kind ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
@@ -100,19 +109,27 @@ export function AgentSetupPanel({
   return (
     <section
       id="agent-setup"
-      className="grid scroll-mt-40 gap-5 rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6"
+      className="grid min-w-0 scroll-mt-40 gap-5 rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6"
       aria-labelledby="agent-setup-heading"
       data-setup-state={state}
       data-agent-id={agentId}
     >
+      {issuedPassportId && keys.length > 0 ? (
+        <label className="grid max-w-xs gap-1.5 text-sm">
+          Connection method
+          <select aria-label="Setup credential" value={credential} onChange={(event) => setCredential(event.target.value as "direct" | "passport")}>
+            <option value="direct">Direct Agent Key</option>
+            <option value="passport">Passport SDK</option>
+          </select>
+        </label>
+      ) : null}
       <div>
-        <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-primary">Connect the worker</p>
-        <h2 id="agent-setup-heading" className="mt-2 flex items-center gap-2 text-lg font-bold">
+        <h2 id="agent-setup-heading" className="m-0 flex items-center gap-2 text-lg font-semibold">
           <Wrench aria-hidden="true" className="h-5 w-5" /> Setup
         </h2>
         <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
-          How {agentName || "this agent"}&apos;s worker reaches PassControl. Use the Direct Agent Key you
-          saved when it was created; PassControl keeps only a hash and cannot show it again.
+          {passportId ? <>Use the private passport you saved in the agent&apos;s private runtime or secret manager during issuance. PassControl cannot show it again and does not know its exact storage location. Lost it? <a href="#passport-lifecycle-heading">Rotate the passport key under Expiry and rotation</a>; reactivate a suspended agent before rotating.</> : <>How {agentName || "this agent"}&apos;s worker reaches PassControl. Use the Direct Agent Key you
+          saved when it was created; PassControl keeps only a hash and cannot show it again.</>}
         </p>
       </div>
 
@@ -132,7 +149,7 @@ export function AgentSetupPanel({
             ))}
             ; to let it call a model, add a provider and model to its access.
           </p>
-          {usable.length > 0 && status !== "revoked" ? (
+          {!passportId && usable.length > 0 && status !== "revoked" ? (
             <>
               <span className={`${label} mt-2`}>Configuration for the worker</span>
               <pre className={block}>{buildServiceConnectSetup({ origin, key: null }).envBlock}</pre>
@@ -178,6 +195,23 @@ export function AgentSetupPanel({
             {providers.map((value) => <option key={value} value={value}>{value}</option>)}
           </select>
         </label>
+      ) : null}
+
+      {passportId && state !== "revoked" && (passportSetup || passportServices) ? (
+        <div className="grid min-w-0 gap-2" data-passport-setup>
+          <span className={label}>Passport SDK · Install</span>
+          <pre className={block}>{(passportSetup ?? passportServices)!.installCommand}</pre>
+          <span className={label}>Private runtime environment</span>
+          <p className="text-sm text-muted-foreground">Set PASSCONTROL_GATEWAY to {origin}, PASSPORT_ID to <code className="break-all">{passportId}</code>, and PASSPORT_SECRET from the secret you stored. The secret signs locally; never send it as an API key.{passportSetup ? <> Set PASSCONTROL_MODEL to <code>{model}</code>.</> : null}</p>
+          <span className={label}>Save as {(passportSetup ?? passportServices)!.clientFilename}</span>
+          <pre className={block}>{(passportSetup ?? passportServices)!.clientCode}</pre>
+          {passportSetup ? <>
+            <span className={label}>Save as {passportSetup.smokeFilename}</span>
+            <pre className={block}>{passportSetup.smokeCode}</pre>
+            <pre className={block}>{passportSetup.smokeCommand}</pre>
+            <p className="text-xs text-muted-foreground">SDK calls present bearer visas and do not satisfy required per-request sender-proof mode.</p>
+          </> : null}
+        </div>
       ) : null}
 
       {setup ? (

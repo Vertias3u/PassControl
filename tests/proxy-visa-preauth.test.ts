@@ -14,6 +14,11 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { bytesToBase64url } from "@/lib/encoding";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+const deletion = vi.hoisted(() => ({ killed: false }));
+vi.mock("@/lib/mfa", () => ({ mfaAuthorizedUser: async () => ({ ok: true, user: { id: "user-id" } }) }));
+vi.mock("@/lib/supabase/server", () => ({ userClient: async () => ({}) }));
+vi.mock("@/lib/account-lifecycle", () => ({ purgeAccountRuntimeState: async () => undefined }));
+import { deleteAccount } from "@/app/dashboard/settings/account-actions";
 const establishBudgetStateMock = vi.fn();
 const flagExposedMock = vi.fn();
 
@@ -77,9 +82,12 @@ vi.mock("@/lib/auth/direct-key", async (importOriginal) => ({
 }));
 vi.mock("@/lib/state/killswitch", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/state/killswitch")>()),
+  armTenantKill: async (_id: string, on: boolean) => { deletion.killed = on; },
+  observeKillState: async () => ({ tenant: false }),
   readKillState: (...args: unknown[]) => readKillStateMock(...args),
 }));
 vi.mock("@/lib/state/redis", () => ({
+  redis: () => ({}),
   purgeAgentPolicy: vi.fn(),
   // The proxy reads this before the endpoint row and again before dispatch.
   // Omitted, it is undefined, the call throws, and the route 500s.
@@ -339,3 +347,20 @@ describe("C1 — a Passport secret presented as a bearer token", () => {
     expect(flagExposedMock).not.toHaveBeenCalled();
   });
 });
+
+ it("refuses a still-valid visa after successful deletion, even with cached policy and key", async () => {
+  deletion.killed = false;
+  const chain = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: null }) };
+  serviceClientMock.mockReturnValue({
+    from: () => chain,
+    rpc: async () => ({ data: { agent_ids: ["agent-id"], control_api_key_ids: [] }, error: null }),
+    storage: { from: () => ({ list: async () => ({ data: [] }) }) },
+    auth: { admin: { deleteUser: async () => ({ error: null }) } },
+  });
+  readKillStateMock.mockImplementation(async () => ({ platformKill: false, userKill: deletion.killed, denylist: [] }));
+  expect(await deleteAccount("DELETE MY ACCOUNT")).toEqual({ ok: true, cleanupPending: false });
+  const res = await call(bearer("valid.visa.token"));
+  expect(res.status).toBe(403);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(getCachedKeyMock).not.toHaveBeenCalled();
+ });

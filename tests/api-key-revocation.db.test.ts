@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -35,7 +36,7 @@ import { retryOnDeadlock, retryThrowingOnDeadlock } from "./db-deadlock-retry";
  *   docker exec -i supabase_db_PassControl psql -U postgres -d postgres \
  *     -v ON_ERROR_STOP=1 -f - < db/migrations/0068_revocation_is_terminal.sql
  */
-const CONTAINER = process.env.KEYS_DB_CONTAINER ?? "supabase_db_PassControl";
+const CONTAINER = process.env.TEST_DB_CONTAINER ?? process.env.KEYS_DB_CONTAINER ?? "supabase_db_PassControl";
 const DB = process.env.KEYS_DB ?? "postgres";
 
 function psqlOnce(sql: string): string {
@@ -70,7 +71,7 @@ function live(): boolean {
   }
 }
 
-const up = live();
+const up = databaseGate({ reachable: live(), target: `${CONTAINER}/${DB}` });
 const when = up ? it : it.skip;
 const skipped = (what: string) =>
   `SKIPPED — database ${DB} in ${CONTAINER} is not reachable, so ${what} was never asked of a real Postgres`;
@@ -101,6 +102,14 @@ const claims = (uid: string) => `
   set local request.jwt.claims = '{"sub":"${uid}","role":"authenticated","aal":"aal1"}';
 `;
 
+/** The server's role. Since 0114 every table write runs here, with an explicit owner filter in code. */
+const asServer = `
+  set local role service_role;
+`;
+
+// Since 0114 (B4-01) the browser session holds no write grant on api_keys at all, so the
+// first line of defence is "permission denied". The 0068 trigger still guards the table
+// for the server's own role, which is now the only writer.
 describe("revocation is terminal at the table, not only in the action", () => {
   when(
     up
@@ -114,6 +123,27 @@ describe("revocation is terminal at the table, not only in the action", () => {
           uid,
           `${seedKey(uid, keyId, "now()")}
            ${claims(uid)}
+           update public.api_keys set revoked_at = null where id = '${keyId}';`
+        )
+      );
+
+      expect(attempt.ok).toBe(false);
+      expect(attempt.out).toContain("permission denied");
+    }
+  );
+
+  when(
+    up
+      ? "refuses to bring a revoked control key back even from the server's own role"
+      : skipped("un-revoking a key as the server"),
+    () => {
+      const uid = randomUUID();
+      const keyId = randomUUID();
+      const attempt = tryPsql(
+        asTenant(
+          uid,
+          `${seedKey(uid, keyId, "now()")}
+           ${asServer}
            update public.api_keys set revoked_at = null where id = '${keyId}';
            reset role;
            select 'still_revoked=' || (revoked_at is not null)::text
@@ -121,9 +151,7 @@ describe("revocation is terminal at the table, not only in the action", () => {
         )
       );
 
-      // The database refuses, loudly. Before 0068 this reported UPDATE 1 and
-      // printed still_revoked=false — the key authenticated again, with its
-      // original write scope, from a session that never cleared MFA.
+      // Before 0068 this reported UPDATE 1 and printed still_revoked=false.
       expect(attempt.ok).toBe(false);
       expect(attempt.out).toContain("revocation is terminal");
       expect(attempt.out).not.toContain("still_revoked=false");
@@ -132,28 +160,32 @@ describe("revocation is terminal at the table, not only in the action", () => {
 
   when(
     up
-      ? "refuses to move a revocation to a different time, which is the same erasure slower"
+      ? "refuses to move a revocation to a different time, from either role"
       : skipped("rewriting a revocation timestamp"),
     () => {
-      const uid = randomUUID();
-      const keyId = randomUUID();
-      const attempt = tryPsql(
-        asTenant(
-          uid,
-          `${seedKey(uid, keyId, "now() - interval '1 day'")}
-           ${claims(uid)}
-           update public.api_keys set revoked_at = now() where id = '${keyId}';`
-        )
-      );
-
-      expect(attempt.ok).toBe(false);
-      expect(attempt.out).toContain("revocation is terminal");
+      for (const [who, as, expected] of [
+        ["tenant", claims, "permission denied"],
+        ["server", () => asServer, "revocation is terminal"],
+      ] as const) {
+        const uid = randomUUID();
+        const keyId = randomUUID();
+        const attempt = tryPsql(
+          asTenant(
+            uid,
+            `${seedKey(uid, keyId, "now() - interval '1 day'")}
+             ${as(uid)}
+             update public.api_keys set revoked_at = now() where id = '${keyId}';`
+          )
+        );
+        expect(attempt.ok, who).toBe(false);
+        expect(attempt.out, who).toContain(expected);
+      }
     }
   );
 
   when(
     up
-      ? "still lets that same session revoke a live key — the emergency stop is untouched"
+      ? "the server's role can still revoke a live key — the emergency stop is untouched"
       : skipped("the ordinary revoke path"),
     () => {
       const uid = randomUUID();
@@ -162,40 +194,39 @@ describe("revocation is terminal at the table, not only in the action", () => {
         asTenant(
           uid,
           `${seedKey(uid, keyId, "null")}
-           ${claims(uid)}
-           update public.api_keys set revoked_at = now() where id = '${keyId}';
+           ${asServer}
+           update public.api_keys set revoked_at = now() where id = '${keyId}' and user_id = '${uid}';
            select 'revoked=' || (revoked_at is not null)::text from public.api_keys where id = '${keyId}';`
         )
       );
 
-      // The fix must not make revocation need MFA, or a server round trip, or
-      // anything else an operator does not have in the moment they need it.
+      // Revocation must not need MFA. The dashboard's revokeApiKey action stays
+      // ungated (tests/browser-writes-server-only.test.ts) and writes through this role.
       expect(result).toContain("revoked=true");
     }
   );
 
   when(
     up
-      ? "still refuses another tenant's key, so RLS is not doing less than it was"
+      ? "still refuses another tenant's key from a browser session"
       : skipped("cross-tenant revocation"),
     () => {
       const owner = randomUUID();
       const stranger = randomUUID();
       const keyId = randomUUID();
-      const result = psql(
+      const attempt = tryPsql(
         asTenant(
           owner,
           `insert into auth.users (id, email) values ('${stranger}', '${stranger}@keys.test');
            insert into public.users (id, email) values ('${stranger}', '${stranger}@keys.test');
            ${seedKey(owner, keyId, "null")}
            ${claims(stranger)}
-           update public.api_keys set revoked_at = now() where id = '${keyId}';
-           reset role;
-           select 'still_live=' || (revoked_at is null)::text from public.api_keys where id = '${keyId}';`
+           update public.api_keys set revoked_at = now() where id = '${keyId}';`
         )
       );
 
-      expect(result).toContain("still_live=true");
+      expect(attempt.ok).toBe(false);
+      expect(attempt.out).toContain("permission denied");
     }
   );
 });

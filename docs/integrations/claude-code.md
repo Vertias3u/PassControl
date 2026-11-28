@@ -14,8 +14,8 @@ passcontrol configure claude-code --write --global   # every session (~/.claude/
 passcontrol sidecar                          # start it before Claude Code
 ```
 
-Two settings are written: `ANTHROPIC_BASE_URL` (the sidecar's Anthropic route) and
-`ANTHROPIC_AUTH_TOKEN` (a placeholder, which the sidecar replaces). If the file also holds a raw
+Two env settings and a `PreToolUse` hook are written: `ANTHROPIC_BASE_URL` (the sidecar's Anthropic route) and
+`ANTHROPIC_AUTH_TOKEN` (the derived local `pcs_` sidecar key printed by `passcontrol env claude-code`, which the sidecar checks). If the file also holds a raw
 `ANTHROPIC_API_KEY`, the command warns you. Remove that key, because nothing needs it there any
 more.
 
@@ -77,7 +77,15 @@ What you get:
   refuses under it rather than let a tool run unanswered. If the sidecar cannot read the rules
   (the gateway is down), tools go ahead with a warning, as stops do. Like stops, the rules work
   inside Claude Code: a guard rail for your own sessions, not a boundary against a client that
-  skips its hooks.
+  skips its hooks. Command matching recognizes Bash quote removal, redirections and Git global
+  options. Every decoded word whose basename is `git` starts a candidate, covering
+  wrapper prefixes (including `env`, `command`, `exec`, `nohup`, `time`, `nice`, `sudo`,
+  `timeout` and `stdbuf`), assignments in any order, and absolute or relative Git paths.
+  This deliberately also matches harmless arguments such as `echo git push` and
+  `man git push`; a quoted literal `"git push"` stays one word. Shell expansions are
+  never executed. Git or shell aliases, functions, script contents and strings passed
+  to `eval` or `sh -c` are not resolved and can still evade command rules. These rules
+  cannot contain an adversarial local agent.
 - **Your usage window.** The status line, `watch` and `/passcontrol` show how much of the 5-hour
   and 7-day allowance is used (`5h 24% · 7d 41%`), as Claude Code reports it after the first
   answer. This is also shown only. Anthropic enforces its own window.
@@ -150,9 +158,9 @@ saves.
 
 Claude Code tells the gateway which session, and which sub-agent, each call belongs to. PassControl
 records this as **declared** lineage: the client says it, and nothing proves it.
-- `passcontrol sessions` lists the sessions. The agent's dashboard page shows each one's spend,
+- On PassControl Cloud only, `passcontrol sessions` lists the sessions. The agent's dashboard page shows each one's spend,
   and can stop a single session without suspending the agent.
-- `passcontrol seal <session> --agent <id>` signs one session's record, with its receipts.
+- `passcontrol seal <session> --agent <id>` (PassControl Cloud only) signs one session's record, with its receipts.
 - In the agent's policy, `subagent_session_cap_cents` caps how much any one sub-agent may spend
   in a session (402 `blocked_budget_subagent`). `session_alert_cents` sends one workspace alert
   when a session passes that amount. The alert pauses nothing.

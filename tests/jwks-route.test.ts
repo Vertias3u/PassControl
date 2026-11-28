@@ -59,7 +59,7 @@ describe("the published JWKS", () => {
     const { res, body } = await get();
 
     expect(res.status).toBe(200);
-    expect(body).toEqual({ keys: [] });
+    expect(body).toMatchObject({ keys: [] });
   });
 
   it("is served as a JWK Set", async () => {

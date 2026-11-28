@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Copy, KeyRound, ShieldCheck } from "lucide-react";
+import { passportProofMessage, proofAudience } from "@/lib/auth/passport-proof";
 import { ed25519 } from "@noble/curves/ed25519";
 
 import { attachAgentPassport } from "@/app/dashboard/actions-client";
@@ -10,7 +11,7 @@ import { bytesToBase64url } from "@/lib/encoding";
 import { buttonVariants } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 
-export function DirectAgentPassportUpgrade({ agentId, agentName }: { agentId: string; agentName: string }) {
+export function DirectAgentPassportUpgrade({ agentId, agentName, userId }: { agentId: string; agentName: string; userId: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [secret, setSecret] = useState<string | null>(null);
@@ -36,7 +37,7 @@ export function DirectAgentPassportUpgrade({ agentId, agentName }: { agentId: st
     const privateKey = ed25519.utils.randomPrivateKey();
     try {
       const publicId = bytesToBase64url(ed25519.getPublicKey(privateKey));
-      await attachAgentPassport(agentId, publicId);
+      await attachAgentPassport(agentId, publicId, bytesToBase64url(ed25519.sign(passportProofMessage(userId, publicId, proofAudience() ?? ""), privateKey)));
       setPassportId(publicId);
       setSecret(bytesToBase64url(privateKey));
     } catch (caught) {

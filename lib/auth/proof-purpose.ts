@@ -14,9 +14,11 @@
 //   - `aud` is the agent-token door's own field, which it requires. A payload
 //     carrying it is an agent-token proof whatever else it says, so the visa doors
 //     refuse it. That closes the relay above for every client, old or new.
-// Left open for older clients only: a purpose-less proof moving between the
-// challenge and the delegated door. The delegated door also demands a chain whose
-// leaf signed the proof, which a relay cannot invent.
+// Older clients can still present a purpose-less proof at challenge or delegated.
+// Both doors spend it in ONE shared legacy nonce namespace, using the canonical
+// signing key (the leaf at delegated), so it can only mint once across them.
+// Explicit purposes keep separate nonce namespaces. Agent-token retains its own
+// namespace even for older clients: its required aud is refused at both visa doors.
 export type ProofPurpose = "challenge" | "delegated" | "agent-token";
 
 /** True when this signed payload was not made for `door`. */
@@ -24,4 +26,11 @@ export function wrongProofPurpose(payload: Record<string, unknown>, door: ProofP
   if ("purpose" in payload && payload.purpose !== door) return true;
   if (door !== "agent-token" && "aud" in payload) return true;
   return false;
+}
+
+export type ProofNoncePurpose = ProofPurpose | "legacy";
+
+/** Call after wrongProofPurpose: legacy visa proofs share one replay claim. */
+export function proofNoncePurpose(payload: Record<string, unknown>, door: ProofPurpose): ProofNoncePurpose {
+  return door !== "agent-token" && !("purpose" in payload) ? "legacy" : door;
 }

@@ -18,9 +18,9 @@ export default async function LoginPage({
   const initialError = query.error === "auth" ? "This sign-in link is invalid or expired." : undefined;
   return (
     <AuthShell
-      eyebrow="Operator access"
-      title="Welcome back"
-      description="Sign in to inspect and operate your governed agent fleet."
+      eyebrow="Operator account"
+      title="Sign in"
+      description="Open your PassControl workspace."
     >
       <LoginForm notice={notice} initialError={initialError} signupMode={signupMode()} />
     </AuthShell>

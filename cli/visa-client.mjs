@@ -51,6 +51,9 @@ export function createVisaClient({
     const signature = b64url(ed25519.sign(fromB64url(payload), fromB64url(passportSecret)));
     const response = await fetchImpl(`${origin}/api/auth/challenge`, {
       method: "POST",
+      // Never followed: a 307/308 keeps the body, and the body is a signed proof
+      // (whole-repo review 2026-11-25). A 3xx is not ok, so it is refused below.
+      redirect: "manual",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ payload, signature }),
     });

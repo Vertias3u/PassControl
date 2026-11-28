@@ -1,9 +1,12 @@
 // Control Tower — server component. Loads owned agents + recent audit via the
 // user-scoped (RLS) client and composes the dashboard.
 import { Suspense } from "react";
+import { ChevronDown } from "lucide-react";
 import { WeeklyRecapCard } from "@/components/dashboard/WeeklyRecapCard";
 import { userClient } from "@/lib/supabase/server";
 import { observeKillState, readKillState } from "@/lib/state/killswitch";
+import { listPendingApprovals } from "@/lib/state/approvals";
+import { homeHeadline, homeStatusLine } from "@/lib/dashboard-headline";
 import { GlobalKillSwitchBar } from "@/components/GlobalKillSwitchBar";
 import { FleetOverviewCards } from "@/components/FleetOverviewCards";
 import { AgentFleetTable } from "@/components/AgentFleetTable";
@@ -23,6 +26,7 @@ import { FleetAttentionQueue } from "@/components/dashboard/FleetAttentionQueue"
 import {
   buildFleetAttention,
   summariseFleetAttention,
+  attentionItemTone,
   withLastSeenFromLogs,
 } from "@/lib/dashboard-attention";
 import { partitionByClass } from "@/lib/call-class";
@@ -139,6 +143,7 @@ export default async function ControlTowerPage() {
     keyCustodyExpectation,
     refusalTestRead,
     killObserved,
+    pendingApprovals,
   ] =
     await Promise.all([
     db.from("agents").select("*").order("created_at", { ascending: false }),
@@ -192,6 +197,9 @@ export default async function ControlTowerPage() {
     // For the kill-switch bar: the raw flags, null when unreadable. `kill`
     // above applies the enforcement posture and cannot say "could not read".
     observeKillState(user.id),
+    // For the title only: how many "Ask me first" calls wait for an answer.
+    // Null when the queue cannot be read, so the title says it could not check.
+    listPendingApprovals(user.id).then((pending) => pending.length, () => null),
   ]);
 
   const agentList = agents ?? [];
@@ -316,13 +324,36 @@ export default async function ControlTowerPage() {
     logs: displayLogs,
   });
 
+  // Home shows real alerts only. Housekeeping (no expiry, gone quiet) stays in
+  // the agents table; listing it here contradicted the "All clear" headline.
+  const urgentAttention = attentionQueue.filter((item) => attentionItemTone(item) !== "neutral");
+  const attentionSummary = summariseFleetAttention(urgentAttention);
+  const activeAgents = agentList.filter((a) => a.status === "active").length;
+  const homeTitle = homeHeadline({
+    stop: killObserved,
+    pendingApprovals,
+    attention: urgentAttention,
+    agentsAvailable: !agentsError,
+    logsAvailable,
+  });
+  const homeLead = homeStatusLine({
+    stop: killObserved,
+    pendingApprovals,
+    urgentAgents: urgentAttention.length,
+    activeAgents,
+    totalAgents: agentList.length,
+    agentsAvailable: !agentsError,
+    logsAvailable,
+  });
+
   return (
     <DashboardShell
       userId={user.id}
       showBetaOperator={operatorEmails().has(user.email?.trim().toLowerCase() ?? "")}
       active="overview"
-      title="Fleet overview"
-      description="Identity, capability, spend, and every governed call in one operational view."
+      title={homeTitle}
+      description={<span className="pc-home-lead" data-home-lead>{homeLead}</span>}
+      contentClassName="pc-home-content"
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <DirectAgentConnect
@@ -340,12 +371,14 @@ export default async function ControlTowerPage() {
       }
     >
         <HashLanding />
-        <section id="overview" className="scroll-mt-28" aria-label="Fleet safety controls">
+        <section id="overview" className="scroll-mt-28" aria-label="Safety controls">
         <GlobalKillSwitchBar
           initial={killObserved}
           failClosed={process.env.KILL_SWITCH_FAIL_CLOSED === "true"}
         />
         </section>
+
+        {urgentAttention.length > 0 ? <FleetAttentionQueue items={urgentAttention} /> : null}
 
         <FirstCallActivation
           userId={user.id}
@@ -379,55 +412,26 @@ export default async function ControlTowerPage() {
         />
 
         <FleetOverviewCards
-          activeAgents={agentList.filter((a) => a.status === "active").length}
+          activeAgents={activeAgents}
           totalAgents={agentList.length}
           spentMicrocents={agentList.reduce((s, a) => s + (a.spent_microcents ?? 0), 0)}
           blockedCalls={blockedCalls}
           recentCalls={inferenceLogs.length + serviceLogs.length}
           housekeepingCalls={housekeepingLogs.length}
-          attention={summariseFleetAttention(attentionQueue)}
+          attention={attentionSummary}
           logsAvailable={logsAvailable}
           agentsAvailable={!agentsError}
         />
 
-        <Suspense fallback={null}><WeeklyRecapCard userId={user.id} at={renderedAt} /></Suspense>
-
-        {/* Directly under the kill switch on purpose: arming it and watching the
-            next departures come back refused is the whole product in one frame.
-            Reuses the `logs` already fetched above — no second query. */}
-        <section id="activity" className="pc-section scroll-mt-28">
-          <SectionHeader
-            eyebrow="Gateway now"
-            title="Live calls"
-            description="Newest governed calls first. This view is a live 40-row operational window, not complete history."
-          />
-          <div className="pc-section__body p-0!">
-        <DeparturesBoard userId={user.id} initialRows={displayLogs} callContext={callContext} logsAvailable={logsAvailable} />
-          </div>
-        </section>
-
-        <section id="spend" className="pc-section scroll-mt-28">
-          <SectionHeader
-            eyebrow="Recent usage"
-            title="Spend and tokens"
-            description="A live window of up to 200 loaded call records. The figure charged against each agent's cap comes from its own counter. Calls to a custom endpoint, which PassControl cannot price, add nothing to it."
-          />
-          <div className="pc-section__body">
-          <SpendReconciliation value={spendReconciliation} />
-          <SpendChart userId={user.id} initialLogs={displayLogs} logsAvailable={logsAvailable} />
-          </div>
-        </section>
-
         <section id="fleet" className="pc-section scroll-mt-28">
           <SectionHeader
-            eyebrow="Agent registry"
-            title="Fleet"
-            description="Find an agent, understand its budget posture, or open its identity, capability, and public-listing controls."
+            title="Your agents"
+            description="Find an agent, check its spend limits, or open its passport and access controls."
           />
           <div className="pc-section__body p-0!">
-            <FleetAttentionQueue items={attentionQueue} />
             <AgentFleetTable
               agents={fleetAgents}
+              attentionQueue={attentionQueue}
               visaTtlSeconds={visaTtlSeconds()}
               keyCustody={keyCustody}
               keyCustodyExpectation={keyCustodyExpectation.expectation}
@@ -438,16 +442,50 @@ export default async function ControlTowerPage() {
           </div>
         </section>
 
-        <section className="pc-section">
-          <SectionHeader
-            eyebrow="Forensic record"
-            title="Activity history"
-            description="Latest 100 call rows and operator actions. Filters apply only to rows currently loaded on this page."
-          />
+        <Suspense fallback={null}><WeeklyRecapCard userId={user.id} at={renderedAt} /></Suspense>
+
+        <details id="activity" className="pc-section pc-disclosure scroll-mt-28">
+          <summary className="pc-disclosure__summary">
+            <span className="pc-disclosure__text">
+              <strong>Live calls</strong>
+              <small>Newest governed calls first. A live 40-row window, not complete history.</small>
+            </span>
+            <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+          </summary>
+          <div className="pc-section__body p-0!">
+            <DeparturesBoard userId={user.id} initialRows={displayLogs} callContext={callContext} logsAvailable={logsAvailable} />
+          </div>
+        </details>
+
+        <details id="spend" className="pc-section pc-disclosure scroll-mt-28">
+          <summary className="pc-disclosure__summary">
+            <span className="pc-disclosure__text">
+              <strong>Spend</strong>
+              <small>Recent spend and token use across up to 200 loaded calls.</small>
+            </span>
+            <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+          </summary>
+          <div className="pc-section__body">
+            <p className="pc-disclosure__note max-w-prose">
+              The figure charged against each agent&apos;s cap comes from its own counter. Calls to a custom endpoint, which PassControl cannot price, add nothing to it.
+            </p>
+            <SpendReconciliation value={spendReconciliation} />
+            <SpendChart userId={user.id} initialLogs={displayLogs} logsAvailable={logsAvailable} />
+          </div>
+        </details>
+
+        <details className="pc-section pc-disclosure scroll-mt-28">
+          <summary className="pc-disclosure__summary">
+            <span className="pc-disclosure__text">
+              <strong>Activity history</strong>
+              <small>Latest 100 call rows and operator actions. Filters apply only to loaded rows.</small>
+            </span>
+            <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+          </summary>
           <div className="pc-section__body">
             <ActivityWorkspace logs={displayLogs} adminRows={adminAudit ?? []} callContext={callContext} logsAvailable={logsAvailable} />
           </div>
-        </section>
+        </details>
 
         <OperationsPanel quota={quota} signals={operationsSignals} supportBundle={supportBundle} />
     </DashboardShell>

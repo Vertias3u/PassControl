@@ -196,7 +196,7 @@ export function AgentSuspendControl({
     <div className="grid max-w-md justify-items-start gap-2" data-agent-control={effectiveStatus}>
       <button
         type="button"
-        className={intent === "suspended" ? "danger inline-flex items-center gap-2" : "inline-flex items-center gap-2"}
+        className={intent === "suspended" ? "ghost inline-flex items-center gap-2" : "inline-flex items-center gap-2"}
         disabled={busy}
         aria-busy={busy}
         onClick={() => void run(intent)}

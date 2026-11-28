@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 async function source(path: string): Promise<string> {
@@ -24,5 +25,5 @@ describe("homepage marketing contract", () => {
       expect(home).not.toContain(phrase);
     }
   });
-
 });
+

@@ -88,6 +88,7 @@ export function DashboardCommandPalette({ agents = [], showSystemHealth = false 
         <kbd>⌘/Ctrl K</kbd>
       </button>
       <Dialog
+        id="pc-dashboard-command-palette"
         open={open}
         onOpenChange={(next) => {
           setOpen(next);

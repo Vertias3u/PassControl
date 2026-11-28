@@ -44,26 +44,29 @@ begin
   if has_column_privilege('authenticated', 'public.agents', 'status', 'UPDATE') then
     raise exception 'authenticated must not have UPDATE on agents.status';
   end if;
-  if not has_column_privilege('authenticated', 'public.agents', 'name', 'UPDATE') then
-    raise exception 'authenticated must retain UPDATE on editable agent metadata';
+  -- 0114: a dashboard session no longer writes agents or api_keys at all.
+  -- Every edit runs server-side, behind ownership checks, audit and the MFA
+  -- gate on loosening. The column grants 0011, 0018 and 0073 gave the browser
+  -- are removed explicitly, so a stray column ACL cannot leave one writable.
+  if has_column_privilege('authenticated', 'public.agents', 'name', 'UPDATE') then
+    raise exception 'authenticated must not UPDATE agents.name directly (0114)';
   end if;
 
-  -- Positive guards, because the failure mode here is a DROPPED grant, not an
-  -- added one. 0011 granted four columns; 0018 appended `fallbacks` to that list.
-  -- Anyone who "tidies" this by re-issuing a table-level revoke plus a fresh
-  -- grant list silently removes whichever column they forget, and the negative
-  -- assertions above would all still pass. 0033 therefore adds its columns
-  -- without touching the agents grants at all.
-  if not has_column_privilege('authenticated', 'public.agents', 'fallbacks', 'UPDATE') then
-    raise exception 'authenticated lost UPDATE on agents.fallbacks (a re-granted column list dropped it)';
+  -- Every column 0114 names, so a later grant that re-opens one is caught.
+  -- These used to be positive guards (0011, 0018, 0073 granted them); 0114
+  -- reversed the decision, and the server routes now own these writes.
+  select string_agg(c, ', ') into bad
+    from unnest(array['name','allowed_scopes','budget_tokens','budget_cents','fallbacks',
+                      'budget_period','budget_period_cents','pause_percent','pause_action',
+                      'pause_switch_provider','pause_switch_model']) as c
+   where has_column_privilege('authenticated', 'public.agents', c, 'UPDATE')
+      or has_column_privilege('anon', 'public.agents', c, 'UPDATE');
+  if bad is not null then
+    raise exception 'browser roles can still UPDATE agents columns (0114): %', bad;
   end if;
-  if not has_column_privilege('authenticated', 'public.agents', 'allowed_scopes', 'UPDATE') then
-    raise exception 'authenticated lost UPDATE on agents.allowed_scopes';
-  end if;
-  -- 0073: the periodic limit is the tenant's own, like the cumulative caps.
-  if not has_column_privilege('authenticated', 'public.agents', 'budget_period', 'UPDATE')
-     or not has_column_privilege('authenticated', 'public.agents', 'budget_period_cents', 'UPDATE') then
-    raise exception 'authenticated lost UPDATE on the periodic spend limit (0073)';
+  if has_table_privilege('authenticated', 'public.agents', 'UPDATE')
+     or has_table_privilege('authenticated', 'public.api_keys', 'UPDATE') then
+    raise exception 'authenticated must not UPDATE agents or api_keys (0114)';
   end if;
 
   -- Publishing an agent is a disclosure act: it puts a label and a passport
@@ -187,8 +190,10 @@ begin
   if has_column_privilege('authenticated', 'public.api_keys', 'key_hash', 'UPDATE') then
     raise exception 'authenticated must not have UPDATE on api_keys.key_hash';
   end if;
-  if not has_column_privilege('authenticated', 'public.api_keys', 'revoked_at', 'UPDATE') then
-    raise exception 'authenticated must retain UPDATE on api_keys.revoked_at (revoke path)';
+  -- 0114: revoking a key now runs server-side with an explicit owner filter.
+  if has_column_privilege('authenticated', 'public.api_keys', 'revoked_at', 'UPDATE')
+     or has_column_privilege('anon', 'public.api_keys', 'revoked_at', 'UPDATE') then
+    raise exception 'browser roles must not UPDATE api_keys.revoked_at directly (0114)';
   end if;
 
   -- Direct Agent Keys: the dashboard may read display metadata, never hashes,
@@ -410,8 +415,9 @@ begin
   -- Seed two tenants (service/owner role bypasses RLS for setup).
   insert into auth.users (id) values (v_a), (v_b);
   insert into public.users (id, email) values (v_a, 'a@example.test'), (v_b, 'b@example.test');
-  insert into public.agents (user_id, name, passport_pubkey, status)
-    values (v_a, '__rls_A__', 'pkA_'||v_a, 'active'), (v_b, '__rls_B__', 'pkB_'||v_b, 'active');
+  -- Since 0107 a live key needs ownership evidence; the fixture holds the private halves.
+  insert into public.agents (user_id, name, passport_pubkey, status, passport_owned_at)
+    values (v_a, '__rls_A__', 'pkA_'||v_a, 'active', now()), (v_b, '__rls_B__', 'pkB_'||v_b, 'active', now());
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, status)
     select id, user_id, 'pk', 'j', 'ok' from public.agents where user_id in (v_a, v_b);
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, model, status)
@@ -528,6 +534,10 @@ begin
   -- asserted above and the service-only availability call is exercised below.
   reset role;
 
+  -- Since 0107 the proof rule alone already refuses this (a grace key must be the agent's own
+  -- proved old key). It is dropped here so the namespace trigger is still tested on its own
+  -- (round 4b: accepting the proof rule's refusal masked it). This whole file rolls back.
+  alter table public.agents drop constraint agents_previous_proved;
   -- A key held as one tenant's CURRENT key must not be written into another
   -- tenant's RETIRED column. 0021's separate unique constraints allowed this
   -- cross-column case; 0035's trigger raises inside the UPDATE transaction.
@@ -543,17 +553,18 @@ begin
       end if;
   end;
 
-  -- Rotate A, then prove its old key remains reserved until only A clears it.
-  -- Once that cleanup commits, B can claim it as a current key; the trigger did
-  -- not delete another row's reservation while clearing A's stale state.
+  -- Rotate A, then prove its old key stays reserved, before AND after cleanup.
+  -- Until 0101 this asserted that B could claim it once A's cleanup committed:
+  -- a dead passport registered again under another owner.
   update public.agents
      set passport_pubkey = 'pkA_rotated_' || v_a,
+         passport_owned_at = now(),
          previous_passport_pubkey = 'pkA_' || v_a,
          previous_valid_until = now() - interval '1 second'
    where user_id = v_a;
   begin
     update public.agents
-       set passport_pubkey = 'pkA_' || v_a
+       set passport_pubkey = 'pkA_' || v_a, passport_owned_at = now()
      where user_id = v_b;
     raise exception 'a still-reserved passport could be claimed by another agent';
   exception
@@ -566,14 +577,34 @@ begin
      set previous_passport_pubkey = null,
          previous_valid_until = null
    where user_id = v_a;
-  update public.agents
-     set passport_pubkey = 'pkA_' || v_a
-   where user_id = v_b;
+  begin
+    update public.agents
+       set passport_pubkey = 'pkA_' || v_a, passport_owned_at = now()
+     where user_id = v_b;
+    raise exception 'a dead passport could be claimed after stale-key cleanup';
+  exception
+    when sqlstate 'P0001' then
+      if position('passport_key_in_use' in sqlerrm) = 0 then
+        raise;
+      end if;
+  end;
   if not exists (
     select 1 from public.passport_key_namespace
      where passport_pubkey = 'pkA_' || v_a
   ) then
-    raise exception 'the surviving agent lost its passport reservation during stale-key cleanup';
+    raise exception 'a dead passport lost its reservation during stale-key cleanup';
+  end if;
+  if not exists (
+    select 1 from public.passport_tombstones
+     where passport_pubkey = 'pkA_' || v_a
+  ) then
+    raise exception 'rotation left no tombstone';
+  end if;
+  if has_table_privilege('service_role', 'public.passport_tombstones', 'INSERT,UPDATE,DELETE,TRUNCATE')
+     or has_table_privilege('authenticated', 'public.passport_tombstones', 'SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('anon', 'public.handle_tombstones', 'SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('service_role', 'public.handle_tombstones', 'SELECT,INSERT,UPDATE,DELETE') then
+    raise exception 'identity tombstones must be trigger-written and browser-invisible';
   end if;
 
   -- Service-role callers can ask only whether a public key is free. The table
@@ -598,6 +629,7 @@ begin
   -- choosing one claimant. Browser and service roles cannot disable a trigger
   -- or write the private namespace (asserted above).
   alter table public.agents disable trigger agents_passport_key_namespace_sync;
+  -- Legacy data predates 0107's proof rule as well (dropped above; this file rolls back).
   update public.agents
      set previous_passport_pubkey = 'pkA_rotated_' || v_a
    where user_id = v_b;

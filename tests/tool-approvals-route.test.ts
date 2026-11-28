@@ -16,6 +16,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
+  memoryHoldReason: vi.fn(async (_db: unknown, _userId: string, _agentId: string): Promise<string | undefined> => undefined),
   verifyVisa: vi.fn(),
   authenticateDirectAgentKey: vi.fn(),
   readKillState: vi.fn(),
@@ -89,6 +90,11 @@ const inj = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/state/taint", () => ({ readTaint: (a: string, n: number) => inj.readTaint(a, n) }));
 
+vi.mock("@/lib/memory-custody/hold", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/memory-custody/hold")>()),
+  memoryHoldReason: (db: unknown, userId: string, agentId: string) => h.memoryHoldReason(db, userId, agentId),
+}));
+
 import { POST } from "@/app/api/v1/tool-approvals/route";
 import { POLICY_UNREADABLE } from "@/lib/gate";
 import { generateDirectAgentKey } from "@/lib/auth/direct-key";
@@ -120,6 +126,7 @@ const asked = () => h.awaitApproval.mock.calls.at(-1)![0] as { request: Record<s
 beforeEach(() => {
   vi.clearAllMocks();
   h.agentsFilters.length = 0;
+  h.memoryHoldReason.mockResolvedValue(undefined);
   h.verifyVisa.mockResolvedValue({ agid: AGENT, uid: TENANT, sub: "passport-id", jti: "visa-jti", scope: SCOPE, bt: 5_000, bc: 900 });
   h.readKillState.mockResolvedValue({ platformKill: false, userKill: false, denylist: [] });
   h.isSuspended.mockResolvedValue(false);
@@ -143,6 +150,73 @@ describe("the door", () => {
     h.isSuspended.mockResolvedValue(false);
     h.readKillState.mockResolvedValue({ platformKill: false, userKill: true, denylist: [] });
     expect((await post(ask())).status).toBe(403);
+    expect(h.awaitApproval).not.toHaveBeenCalled();
+  });
+
+  // Whole-repo review 2026-11-25 (Codex b1): the stops were read only before the wait, so
+  // an agent suspended (or a tenant killed) while the owner was being asked still got
+  // "approved" and its sidecar ran the tool.
+  it.each(["suspend", "kill"] as const)("a %s during the approval wait refuses, never approves", async (stop) => {
+    h.awaitApproval.mockImplementation(async () => {
+      if (stop === "suspend") h.isSuspended.mockResolvedValue(true);
+      else h.readKillState.mockResolvedValue({ platformKill: false, userKill: true, denylist: [] });
+      return { state: "approved", id: "apv_1" };
+    });
+    const res = await post(ask());
+    expect(h.awaitApproval).toHaveBeenCalled();
+    expect(res.status).toBe(403);
+    expect(JSON.stringify(await res.json())).not.toContain("approved");
+  });
+
+  // Gemini re-review of b1, 2026-11-25 (#5): after the wait only the BODY's session was
+  // re-read, and the credential not at all.
+  it("a stop of the header's session during the wait refuses, when the body names another", async () => {
+    const OTHER_SESSION = "4f6c1d2e-0000-4000-8000-000000000002";
+    h.awaitApproval.mockImplementation(async () => {
+      h.isSuspended.mockImplementation(async (_a: string, session: string | null) => (session === OTHER_SESSION ? "session" : false));
+      return { state: "approved", id: "apv_1" };
+    });
+    const res = await post(ask(), { authorization: "Bearer visa.token.value", "x-claude-code-session-id": OTHER_SESSION });
+    expect(h.awaitApproval).toHaveBeenCalled();
+    expect(res.status).toBe(403);
+  });
+
+  it("a Direct Agent Key revoked during the wait refuses, never approves", async () => {
+    const principal = {
+      kind: "direct_key", keyId: "k1", agentId: AGENT, userId: TENANT, scopes: SCOPE,
+      budgetTokens: null, budgetCents: null, spentTokens: 0, spentMicrocents: 0, suspended: false,
+    };
+    h.authenticateDirectAgentKey.mockResolvedValue(principal);
+    h.awaitApproval.mockImplementation(async () => {
+      h.authenticateDirectAgentKey.mockResolvedValue(null);
+      return { state: "approved", id: "apv_1" };
+    });
+    const res = await post(ask(), { "x-api-key": generateDirectAgentKey() });
+    expect(h.awaitApproval).toHaveBeenCalled();
+    expect(res.status).toBe(401);
+    expect(JSON.stringify(await res.json())).not.toContain("approved");
+  });
+
+  it("a visa that expired during the wait refuses, never approves", async () => {
+    const exp = Math.floor(Date.now() / 1000) + 2;
+    h.verifyVisa.mockResolvedValue({ agid: AGENT, uid: TENANT, sub: "passport-id", jti: "visa-jti", scope: SCOPE, bt: 5_000, bc: 900, exp });
+    h.awaitApproval.mockImplementation(async () => {
+      vi.setSystemTime((exp + 5) * 1000);
+      return { state: "approved", id: "apv_1" };
+    });
+    try {
+      const res = await post(ask());
+      expect(h.awaitApproval).toHaveBeenCalled();
+      expect(res.status).toBe(401);
+    } finally { vi.useRealTimers(); }
+  });
+
+  // Whole-repo review 2026-11-25 (Gemini b1): a stopped SESSION was never read here, so it
+  // could still put questions to the owner (and get "approved") after its owner stopped it.
+  it("refuses a session its owner stopped, named in the header or in the body", async () => {
+    h.isSuspended.mockImplementation(async (_agent: string, session: string | null) => (session === SESSION ? "session" : false));
+    expect((await post(ask())).status).toBe(403);
+    expect((await post(ask(), { authorization: "Bearer visa.token.value", "x-claude-code-session-id": SESSION })).status).toBe(403);
     expect(h.awaitApproval).not.toHaveBeenCalled();
   });
 
@@ -339,10 +413,29 @@ describe("held because the agent is tainted", () => {
     expect(h.awaitApproval).not.toHaveBeenCalled();
   });
 
-  it("an explicit deny rule still wins", async () => {
+  it("a gateway deny still creates the taint hold for an older sidecar", async () => {
     tainted();
     h.agentRow.mockResolvedValue({ data: { tool_rules: { rules: [{ tool: "Bash", command: "git push*", effect: "deny" }] }, name: "x" }, error: null });
-    expect((await post(ask())).status).toBe(409);
+    expect((await post(ask())).status).toBe(200);
+    expect(h.awaitApproval).toHaveBeenCalledOnce();
+    expect(asked().request).toHaveProperty("hold", "injection_tainted");
+  });
+
+  it("a gateway deny still creates a memory hold with no injection taint", async () => {
+    h.agentRow.mockResolvedValue({ data: { tool_rules: { rules: [{ tool: "Bash", command: "git push*", effect: "deny" }] } }, error: null });
+    const { HELD_MEMORY } = await import("@/lib/memory-custody/hold");
+    h.memoryHoldReason.mockResolvedValue(HELD_MEMORY);
+    expect((await post(ask())).status).toBe(200);
+    expect(h.awaitApproval).toHaveBeenCalledOnce();
+    expect(asked().request).toHaveProperty("hold", "memory_custody");
+  });
+
+  it("reports its exact deny verdict when no hold applies", async () => {
+    h.readPolicy.mockResolvedValue({ policy: {}, shadow: null });
+    h.agentRow.mockResolvedValue({ data: { tool_rules: { rules: [{ tool: "Bash", command: "git push*", effect: "deny" }] } }, error: null });
+    const res = await post(ask());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "not_ask_owner", effect: "deny" });
     expect(h.awaitApproval).not.toHaveBeenCalled();
   });
 

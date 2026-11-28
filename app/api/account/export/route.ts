@@ -3,7 +3,6 @@ import { mfaAuthorizedUser } from "@/lib/mfa";
 import { loadAccountExport } from "@/lib/account-lifecycle";
 import { serviceClient } from "@/lib/supabase";
 
-export const runtime = "edge";
 export const dynamic = "force-dynamic";
 
 export async function GET(): Promise<Response> {

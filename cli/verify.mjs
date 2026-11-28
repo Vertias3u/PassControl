@@ -1,3 +1,4 @@
+import { validDoorActClaims } from "./door-act.mjs";
 // Offline verification of what a PassControl deployment signs.
 //
 // The plain-ESM twin of sdk/verify.ts, for `passcontrol verify`. Duplicated
@@ -8,7 +9,7 @@
 // the artifact and the issuer's origin. That is the whole point.
 import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
-import { RECEIPT_PROTOCOL, SESSION_PROTOCOL, STATEMENT_PROTOCOL } from "./protocols.mjs";
+import { DOOR_ACT_RECEIPT_VERSION, RECEIPT_PROTOCOL, SESSION_PROTOCOL, STATEMENT_PROTOCOL } from "./protocols.mjs";
 
 export const RECEIPT_TYP = "passcontrol-receipt+jwt";
 export const AGENT_TOKEN_TYP = "passcontrol-agent+jwt";
@@ -123,6 +124,8 @@ export async function verifyReceipt(jws, options) {
   if (result.ok && result.claims.ver === 4 && !validGatewayEndingClaims(result.claims)) {
     return { ok: false, reason: "claims" };
   }
+  if (result.ok && ((result.claims.ver === DOOR_ACT_RECEIPT_VERSION && !validDoorActClaims(result.claims)) ||
+    (result.claims.ver !== DOOR_ACT_RECEIPT_VERSION && result.claims.auth?.kind === "door_act"))) return {ok:false,reason:"claims"};
   return result;
 }
 

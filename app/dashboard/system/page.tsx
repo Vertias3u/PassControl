@@ -32,9 +32,10 @@ export default async function SystemHealthPage({
         userId={gate.user.id}
         active="system"
         showBetaOperator={operatorEmails().has(gate.user.email?.trim().toLowerCase() ?? "")}
-        eyebrow="Restricted instance diagnostic"
+        eyebrow=""
         title="System health"
         description="This surface is limited to the operators a deployment names."
+        contentClassName="pc-agent-content"
       >
         <SystemHealthRestricted reason={gate.reason} />
       </DashboardShell>
@@ -52,11 +53,12 @@ export default async function SystemHealthPage({
       userId={gate.user.id}
       active="system"
       showBetaOperator={operatorEmails().has(gate.user.email?.trim().toLowerCase() ?? "")}
-      eyebrow="Restricted instance diagnostic"
+      eyebrow=""
       title="System health"
-      description="A safe, point-in-time view of local application wiring and dependencies."
+      description="Is everything working? A safe, point-in-time view of local wiring and dependencies."
       actions={<SystemHealthRefresh />}
       migrationHealth={snapshot.migrations}
+      contentClassName="pc-agent-content"
     >
       <SystemHealthSnapshotView snapshot={snapshot} />
     </DashboardShell>

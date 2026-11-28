@@ -137,7 +137,9 @@ const DECLARED_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export function subLedgerKey(agentId: string, session: string, subAgent: string): string {
   if (!DECLARED_ID.test(session) || !DECLARED_ID.test(subAgent)) throw new Error("invalid_declared_id");
-  return `sl:${agentId}:${session}:${subAgent}`;
+  // '%' is outside DECLARED_ID, so escaping delimiters is injective and leaves
+  // every colon-free ledger at its existing key across deploys.
+  return `sl:${agentId}:${session.replaceAll(":", "%3A")}:${subAgent.replaceAll(":", "%3A")}`;
 }
 
 // ── Bet D: a delegation's caps, one ledger per link ─────────────────────────
@@ -235,6 +237,8 @@ export interface OpenHoldResult {
    * `epochToPersist` first, exactly as for a denial.
    */
   needsPeriodSeed?: boolean;
+  /** With needsPeriodSeed: the spend counter at that reply, to pass back on the retry. */
+  periodSeedObservedMicrocents?: number;
   /** On a `delegation` or `delegation_state` refusal: which of `delegation.links` (1-based). */
   link?: number;
   reserved?: number;
@@ -283,6 +287,8 @@ export interface SettleResult {
    * fail-closed rather than silent; it is a page, not a metric.
    */
   degraded?: boolean;
+  /** A replay of a hold an operator resolved (not one the gateway settled). */
+  operatorResolved?: boolean;
 }
 
 // ── open ─────────────────────────────────────────────────────────────────────
@@ -351,6 +357,8 @@ local dlBase        = #KEYS - dlN
 -- with %.14g, which turns a large micro-cent figure into "1.2345678901234e+14";
 -- every value this script WRITES from arithmetic goes through here.
 local function istr(x) return string.format('%.0f', x) end
+-- Negate as (0 - x), never -x: -0 formats as "-0", which HINCRBY refuses, so a free
+-- call (estimate 0) under a sub-agent or delegation cap failed to settle (2026-11-24).
 
 -- BUDGET-STATE CHECK FIRST, before the replay short-circuit. State loss is a
 -- fact about the agent, not about this attempt, so it must be answered the same
@@ -364,8 +372,23 @@ local epochOut = ''
 -- transition can be checked against it. Empty for an unbudgeted agent, which
 -- has no generation and nothing to fence.
 local holdEpoch = ''
+-- One atomic snapshot, reused for presence checks AND cap arithmetic. Nothing
+-- escapes this EVAL, so a concurrent reserve/settle cannot change it underneath us.
+local balances = redis.call('MGET', KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[7], KEYS[8])
+local function present(i)
+  if balances[i] ~= false then return true end
+  -- MGET returns false for a wrong-type key too. Presence must retain EXISTS
+  -- semantics; balance() below retains GET's error IF this path reads it.
+  return redis.call('EXISTS', KEYS[i]) == 1
+end
+local function fmt()
+  if balances[6] == false then return redis.call('GET', KEYS[8]) end
+  return balances[6]
+end
+local initialized = false
 if dbEstablished ~= '-' then
-  local liveEpoch = redis.call('GET', KEYS[7])
+  local liveEpoch = balances[5]
+  if liveEpoch == false then liveEpoch = redis.call('GET', KEYS[7]) end
   if dbEstablished == '1' then
     -- Postgres says counters for this agent were established once. So an absent
     -- or disagreeing epoch means they were LOST, and re-seeding from any mirror
@@ -378,13 +401,12 @@ if dbEstablished ~= '-' then
     -- takes keys one at a time, and a counter defaulted to zero on a missing
     -- key is a silent refund of everything the agent had spent. Refuse
     -- instead; an operator recovers explicitly.
-    if redis.call('GET', KEYS[8]) ~= fmtVersion then
+    if fmt() ~= fmtVersion then
       -- State written before this format existed, or by a newer one. Either
       -- way this build cannot vouch for what the counters mean.
       return {-3, 0, 0, ''}
     end
-    if redis.call('EXISTS', KEYS[1]) == 0 or redis.call('EXISTS', KEYS[2]) == 0
-       or redis.call('EXISTS', KEYS[3]) == 0 or redis.call('EXISTS', KEYS[4]) == 0 then
+    if not present(1) or not present(2) or not present(3) or not present(4) then
       return {-3, 0, 0, ''}
     end
     holdEpoch = liveEpoch
@@ -398,7 +420,7 @@ if dbEstablished ~= '-' then
     -- Absent format tag is the pre-0055 state, whose two spend counters carry
     -- exactly the meaning this build reads them with -- that is the only prior
     -- format. A DIFFERENT tag is one it cannot vouch for.
-    local liveFmt = redis.call('GET', KEYS[8])
+    local liveFmt = fmt()
     if liveFmt ~= false and liveFmt ~= fmtVersion then
       return {-3, 0, 0, ''}
     end
@@ -406,10 +428,10 @@ if dbEstablished ~= '-' then
     -- arrived in 0010, so a token-only agent dormant since before that never
     -- had spent_cost and must not be refused for its absence; an agent WITH a
     -- cost cap and no counter has lost the number that cap is enforced against.
-    if tokenCap >= 0 and redis.call('EXISTS', KEYS[2]) == 0 then
+    if tokenCap >= 0 and not present(2) then
       return {-3, 0, 0, ''}
     end
-    if costCap >= 0 and redis.call('EXISTS', KEYS[4]) == 0 then
+    if costCap >= 0 and not present(4) then
       return {-3, 0, 0, ''}
     end
     if liveEpoch == false then
@@ -425,11 +447,12 @@ if dbEstablished ~= '-' then
     -- NX, so the counters found above keep the agent's real history. This only
     -- fills the dimensions the legacy format never wrote, which is what makes
     -- the four-counter presence check safe on every call after this one.
-    redis.call('SET', KEYS[1], 0, 'NX')
-    redis.call('SET', KEYS[2], 0, 'NX')
-    redis.call('SET', KEYS[3], 0, 'NX')
-    redis.call('SET', KEYS[4], 0, 'NX')
+    redis.call('SET', KEYS[1], istr(0), 'NX')
+    redis.call('SET', KEYS[2], istr(0), 'NX')
+    redis.call('SET', KEYS[3], istr(0), 'NX')
+    redis.call('SET', KEYS[4], istr(0), 'NX')
     redis.call('SET', KEYS[8], fmtVersion)
+    initialized = true
   elseif liveEpoch == false then
     -- Postgres has no record that state was ever established, so there is
     -- nothing to protect yet and this is a genuine first initialisation. Mint,
@@ -442,11 +465,12 @@ if dbEstablished ~= '-' then
     -- that was refused by its cap holding two of four — indistinguishable from
     -- an agent that had lost two. Seeding here is what makes the presence check
     -- above safe to enforce.
-    redis.call('SET', KEYS[1], 0, 'NX')
-    redis.call('SET', KEYS[2], 0, 'NX')
-    redis.call('SET', KEYS[3], 0, 'NX')
-    redis.call('SET', KEYS[4], 0, 'NX')
+    redis.call('SET', KEYS[1], istr(0), 'NX')
+    redis.call('SET', KEYS[2], istr(0), 'NX')
+    redis.call('SET', KEYS[3], istr(0), 'NX')
+    redis.call('SET', KEYS[4], istr(0), 'NX')
     redis.call('SET', KEYS[8], fmtVersion)
+    initialized = true
     epochOut = mintEpoch
     holdEpoch = mintEpoch
   else
@@ -468,11 +492,10 @@ if dbEstablished ~= '-' then
     -- state is protected must not depend on how fresh a cache entry happens to
     -- be. The ONLY thing that decides whether counters are protected is whether
     -- an epoch exists, and it does.
-    if redis.call('GET', KEYS[8]) ~= fmtVersion then
+    if fmt() ~= fmtVersion then
       return {-3, 0, 0, ''}
     end
-    if redis.call('EXISTS', KEYS[1]) == 0 or redis.call('EXISTS', KEYS[2]) == 0
-       or redis.call('EXISTS', KEYS[3]) == 0 or redis.call('EXISTS', KEYS[4]) == 0 then
+    if not present(1) or not present(2) or not present(3) or not present(4) then
       return {-3, 0, 0, ''}
     end
     epochOut = liveEpoch
@@ -480,19 +503,31 @@ if dbEstablished ~= '-' then
   end
 end
 
+-- Initialisation may have filled absent counters. Refresh only on that cold
+-- path; NX kept any existing history, so assuming zero here would be a refund.
+if initialized then
+  balances = redis.call('MGET', KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[7], KEYS[8])
+end
+local function balance(i)
+  -- A transport replay reads only its two reservation counters, just as before.
+  -- Defer wrong-type errors until the exact path actually consumes the value.
+  if balances[i] == false then return tonumber(redis.call('GET', KEYS[i]) or '0') end
+  return tonumber(balances[i] or '0')
+end
+
 -- A hold that already exists is a TRANSPORT REPLAY of this same attempt. Return
 -- what is there and touch no counter. This is the property that makes the whole
 -- client-side retry default (retries ?? 5) harmless.
 if redis.call('EXISTS', KEYS[5]) == 1 then
-  local rt = tonumber(redis.call('GET', KEYS[1]) or '0')
-  local rc = tonumber(redis.call('GET', KEYS[3]) or '0')
+  local rt = balance(1)
+  local rc = balance(3)
   return {2, rt, rc, epochOut}
 end
 
-local spentTokens = tonumber(redis.call('GET', KEYS[2]) or '0')
-local spentCost   = tonumber(redis.call('GET', KEYS[4]) or '0')
-local reservedTokens = tonumber(redis.call('GET', KEYS[1]) or '0') + tokenEstimate
-local reservedCost   = tonumber(redis.call('GET', KEYS[3]) or '0') + costEstimate
+local spentTokens = balance(2)
+local spentCost   = balance(4)
+local reservedTokens = balance(1) + tokenEstimate
+local reservedCost   = balance(3) + costEstimate
 
 -- ── THE PERIOD (K1) ─────────────────────────────────────────────────────────
 -- Period usage = (spent_cost now − spent_cost when the period began) + every
@@ -533,14 +568,26 @@ elseif periodMode == 'set' or periodMode == 'unknown' then
       -- period's spend back as capacity — after a new limit, a kind change, a
       -- rebuild's missing write or a lost key alike. Ask for the ledger's
       -- figure instead; nothing is reserved on this reply.
+      -- The reply carries the spend counter as it is NOW, and the retry brings it
+      -- back beside the ledger's figure ('seed:observed'). The baseline is taken
+      -- from that observation, not from the counter at the retry: a call that
+      -- settled between this reply and the retry was not in the ledger read, and
+      -- reading it off the later counter counted it as before the period (whole-repo
+      -- review 2026-11-25, Codex b3 #2). Something both logged and settled in the
+      -- gap counts twice, which refuses sooner, never later. A counter that went
+      -- DOWN in between (a rebuild) falls back to the counter as it is.
       if periodSeed == '' then
-        return {-4, 0, 0, epochOut}
+        return {-4, 0, 0, epochOut, istr(spentCost)}
       end
+      local seedValue, observed = string.match(periodSeed, '^(%d+):(%d+)$')
+      if seedValue == nil then seedValue = periodSeed end
+      local at = spentCost
+      if observed ~= nil and tonumber(observed) <= spentCost then at = tonumber(observed) end
       redis.call('DEL', KEYS[9])
       redis.call('HSET', KEYS[9],
         'ep', holdEpoch,
         'pk', cur,
-        'bc', istr(spentCost - tonumber(periodSeed)),
+        'bc', istr(at - tonumber(seedValue)),
         'cap', istr(periodCap))
     elseif ppk < cur then
       -- FORWARD ONLY. A caller whose clock is behind the stored period is
@@ -609,7 +656,7 @@ if subKey then
   if subFresh then
     -- A new declared id: bounded per hour, since the client can mint them.
     local n = redis.call('INCR', KEYS[11])
-    if n == 1 then redis.call('EXPIRE', KEYS[11], 3600) end
+    if n == 1 then redis.call('EXPIRE', KEYS[11], istr(3600)) end
     if n > subNewMax then
       redis.call('DECR', KEYS[11])
       return {-7, 0, 0, epochOut}
@@ -617,8 +664,8 @@ if subKey then
   end
 end
 
-redis.call('INCRBY', KEYS[1], tokenEstimate)
-redis.call('INCRBY', KEYS[3], costEstimate)
+redis.call('INCRBY', KEYS[1], istr(tokenEstimate))
+redis.call('INCRBY', KEYS[3], istr(costEstimate))
 -- NO TTL. An open hold outlives everything; only a terminal one gets one.
 redis.call('HSET', KEYS[5],
   'st', 'open',
@@ -626,8 +673,8 @@ redis.call('HSET', KEYS[5],
   -- while dispatch permission has been consumed: it is then ambiguous, so an
   -- operator must never turn it into a not-dispatched release.
   'ph', 'pre_dispatch',
-  'et', tokenEstimate,
-  'ec', costEstimate,
+  'et', istr(tokenEstimate),
+  'ec', istr(costEstimate),
   'cr', nowMs,
   'ep', holdEpoch,
   'pv', provider,
@@ -635,7 +682,7 @@ redis.call('HSET', KEYS[5],
 redis.call('ZADD', KEYS[6], nowMs, attemptId)
 if subKey then
   redis.call('HINCRBY', subKey, 'r', istr(costEstimate))
-  redis.call('EXPIRE', subKey, subTtl)
+  redis.call('EXPIRE', subKey, istr(subTtl))
   -- Immutable attempt state: settle moves exactly this ledger.
   redis.call('HSET', KEYS[5], 'sl', subKey)
 end
@@ -664,6 +711,7 @@ return {1, reservedTokens, reservedCost, epochOut}
 //    3 hold closed but NO counter moved -- this generation's counters are gone.
 //      Returned again on every replay, so the caller's ledger write is retryable.
 const SETTLE_LUA = `
+local function istr(x) return string.format('%.0f', x) end
 local attemptId    = ARGV[1]
 local outcome      = ARGV[2]
 local knownTokens  = tonumber(ARGV[3])
@@ -675,7 +723,10 @@ local dayKey       = ARGV[8] or ''
 local monthKey     = ARGV[9] or ''
 local subTtl       = tonumber(ARGV[10] or '0')
 
-local state = redis.call('HGET', KEYS[5], 'st')
+-- Immutable estimates/ledger bindings and the current phase/state, read once
+-- inside the transition. HMGET retains HGET's wrong-type failure behaviour.
+local hold = redis.call('HMGET', KEYS[5], 'st', 'et', 'ec', 'ep', 'ph', 'sl', 'dl', 'at', 'ac', 'dg')
+local state = hold[1]
 
 -- NO HOLD ⇒ NO DELTA, EVER. Not even a "safe-looking" one: a settle with
 -- nothing to settle against cannot know what was reserved, and guessing is how
@@ -687,22 +738,25 @@ end
 -- Already terminal ⇒ this is a replay. Return what the first transition applied,
 -- so the caller sees the same answer it saw the first time.
 if state ~= 'open' then
-  local at = tonumber(redis.call('HGET', KEYS[5], 'at') or '0')
-  local ac = tonumber(redis.call('HGET', KEYS[5], 'ac') or '0')
+  local at = tonumber(hold[8] or '0')
+  local ac = tonumber(hold[9] or '0')
   -- A REPLAY OF A DEGRADED SETTLE IS STILL DEGRADED, and saying so is what makes
   -- the caller's ledger write retryable. That write is the only record of this
   -- charge -- the counters it would have moved are gone -- so if it fails, the
   -- operator has to be able to run the same resolve again and have it retried.
   -- Reporting a plain replay here would tell them it was already handled.
-  if redis.call('HGET', KEYS[5], 'dg') == '1' then return {3, at, ac} end
+  if hold[10] == '1' then return {3, at, ac} end
+  -- An operator's decision says so, so the resolve route can retry ITS record and never
+  -- write one for a hold the gateway settled itself.
+  if state == 'resolved' then return {4, at, ac} end
   return {0, at, ac}
 end
 
 -- THE RELEASE COMES FROM THE STORED ESTIMATE, never from the caller. This is
 -- what makes it impossible to settle against an estimate that disagrees with
 -- what was reserved — the defect class that let reserved: drift.
-local estTokens = tonumber(redis.call('HGET', KEYS[5], 'et') or '0')
-local estCost   = tonumber(redis.call('HGET', KEYS[5], 'ec') or '0')
+local estTokens = tonumber(hold[2] or '0')
+local estCost   = tonumber(hold[3] or '0')
 
 -- THE GENERATION THIS HOLD BELONGS TO MUST STILL BE THE CURRENT ONE. A rebuild
 -- writes a new epoch and recomputes both counters from the record; a worker that
@@ -727,21 +781,32 @@ local estCost   = tonumber(redis.call('HGET', KEYS[5], 'ec') or '0')
 -- never seeded any counters and whose settle legitimately creates spent: on
 -- first use; enforcing presence there would refuse every settle it ever makes.
 local degraded = 0
-local holdEpoch = redis.call('HGET', KEYS[5], 'ep')
+local holdEpoch = hold[4]
 if holdEpoch and holdEpoch ~= false and holdEpoch ~= '' then
-  if redis.call('GET', KEYS[7]) ~= holdEpoch then
+  local counters = redis.call('MGET', KEYS[7], KEYS[1], KEYS[2], KEYS[3], KEYS[4])
+  if counters[1] == false then counters[1] = redis.call('GET', KEYS[7]) end
+  -- EXCEPT AN OPERATOR'S RESOLVE. A rebuild keeps every open hold's estimate in
+  -- reserved: (kept as it was, or recomputed from the open holds), so releasing it
+  -- here is exact, and the operator states the charge. Fencing them too left a hold
+  -- open across a rebuild unclosable, its estimate reserved forever (whole-repo
+  -- review 2026-11-25, Gemini b3 #5 / Codex b3 #6). A worker's settle stays fenced.
+  if counters[1] ~= holdEpoch and outcome ~= 'resolved' then
     return {-2, 0, 0}
   end
-  if redis.call('EXISTS', KEYS[1]) == 0 or redis.call('EXISTS', KEYS[2]) == 0
-     or redis.call('EXISTS', KEYS[3]) == 0 or redis.call('EXISTS', KEYS[4]) == 0 then
-    degraded = 1
+  for i = 1, 4 do
+    -- A false MGET slot can be a wrong-type key. EXISTS distinguishes that
+    -- from loss; the original INCRBY/DECRBY will still error on wrong types.
+    if counters[i + 1] == false and redis.call('EXISTS', KEYS[i]) == 0 then
+      degraded = 1
+      break
+    end
   end
 end
 
 -- Once dispatch permission is consumed, a human or a late error handler cannot
 -- relabel the attempt as "never sent". The winner may have reached upstream
 -- before its acknowledgement was lost; that ambiguity retains capacity.
-if outcome == 'not_dispatched' and redis.call('HGET', KEYS[5], 'ph') ~= 'pre_dispatch' then
+if outcome == 'not_dispatched' and hold[5] ~= 'pre_dispatch' then
   return {-2, 0, 0}
 end
 
@@ -763,7 +828,7 @@ if degraded == 0 and holdEpoch and holdEpoch ~= false and holdEpoch ~= '' then
       local cur = (string.sub(ppk, 1, 2) == 'd:') and dayKey or monthKey
       if cur ~= '' and ppk < cur then
         redis.call('HSET', KEYS[8], 'pk', cur,
-          'bc', string.format('%.0f', tonumber(redis.call('GET', KEYS[4]) or '0')))
+          'bc', istr(tonumber(redis.call('GET', KEYS[4]) or '0')))
       end
     end
   end
@@ -800,44 +865,44 @@ end
 -- only that: the charge is in the audit row either way, and rebuild_agent_spend
 -- sums the ledger, so the debit is deferred to the recovery rather than lost.
 if degraded == 0 then
-  redis.call('DECRBY', KEYS[1], estTokens)
-  redis.call('DECRBY', KEYS[3], estCost)
-  if appliedTokens > 0 then redis.call('INCRBY', KEYS[2], appliedTokens) end
-  if appliedCost   > 0 then redis.call('INCRBY', KEYS[4], appliedCost) end
+  redis.call('DECRBY', KEYS[1], istr(estTokens))
+  redis.call('DECRBY', KEYS[3], istr(estCost))
+  if appliedTokens > 0 then redis.call('INCRBY', KEYS[2], istr(appliedTokens)) end
+  if appliedCost   > 0 then redis.call('INCRBY', KEYS[4], istr(appliedCost)) end
 end
 
 -- C(b): the sub-agent's ledger stamped at open, moved whether or not the agent's
 -- own counters are degraded (it is independent of them). Never recreated when it
 -- has idled out: an INCRBY on a missing key would write a negative reservation.
-local subKey = redis.call('HGET', KEYS[5], 'sl')
+local subKey = hold[6]
 if subKey and subKey ~= false and subKey ~= '' and redis.call('EXISTS', subKey) == 1 then
-  redis.call('HINCRBY', subKey, 'r', string.format('%.0f', -estCost))
-  if appliedCost > 0 then redis.call('HINCRBY', subKey, 's', string.format('%.0f', appliedCost)) end
-  redis.call('EXPIRE', subKey, subTtl)
+  redis.call('HINCRBY', subKey, 'r', istr(0 - estCost))
+  if appliedCost > 0 then redis.call('HINCRBY', subKey, 's', istr(appliedCost)) end
+  redis.call('EXPIRE', subKey, istr(subTtl))
 end
 
 -- Bet D: the delegation ledgers stamped at open, moved the same way. Their expiry
 -- was set when they were created and is left alone; a ledger already gone is not
 -- recreated.
-local dlKeys = redis.call('HGET', KEYS[5], 'dl')
+local dlKeys = hold[7]
 if dlKeys and dlKeys ~= false and dlKeys ~= '' then
   for key in string.gmatch(dlKeys, '[^,]+') do
     if redis.call('EXISTS', key) == 1 then
-      redis.call('HINCRBY', key, 'r', string.format('%.0f', -estCost))
-      if appliedCost > 0 then redis.call('HINCRBY', key, 's', string.format('%.0f', appliedCost)) end
+      redis.call('HINCRBY', key, 'r', istr(0 - estCost))
+      if appliedCost > 0 then redis.call('HINCRBY', key, 's', istr(appliedCost)) end
     end
   end
 end
 
 redis.call('HSET', KEYS[5],
   'st', newState,
-  'kt', knownTokens,
-  'kc', knownCost,
-  'at', appliedTokens,
-  'ac', appliedCost,
+  'kt', istr(knownTokens),
+  'kc', istr(knownCost),
+  'at', istr(appliedTokens),
+  'ac', istr(appliedCost),
   'oc', outcome)
 if degraded == 1 then redis.call('HSET', KEYS[5], 'dg', '1') end
-redis.call('EXPIRE', KEYS[5], tombstoneTtl)
+redis.call('EXPIRE', KEYS[5], istr(tombstoneTtl))
 redis.call('ZREM', KEYS[6], attemptId)
 return {degraded == 1 and 3 or 1, appliedTokens, appliedCost}
 `;
@@ -850,10 +915,11 @@ return {degraded == 1 and 3 or 1, appliedTokens, appliedCost}
 // fetch. A lost reply is therefore conservative: the caller cannot know whether
 // it won, so it keeps the hold and must not send again.
 const DISPATCH_LUA = `
-local state = redis.call('HGET', KEYS[1], 'st')
+local hold = redis.call('HMGET', KEYS[1], 'st', 'ph')
+local state = hold[1]
 if state == false then return {-1} end
 if state ~= 'open' then return {-2} end
-if redis.call('HGET', KEYS[1], 'ph') ~= 'pre_dispatch' then return {0} end
+if hold[2] ~= 'pre_dispatch' then return {0} end
 redis.call('HSET', KEYS[1], 'ph', 'dispatch_may_have_happened')
 return {1}
 `;
@@ -878,6 +944,7 @@ return {1}
 // The reserved writes are NX and the spend writes are not. See
 // rebuildBudgetState for why that asymmetry is the whole safety property.
 const REBASE_LUA = `
+local function istr(x) return string.format('%.0f', x) end
 local seeded = 0
 -- THE FORMAT TAG IS PART OF THE REBUILD, not an afterthought. This is the
 -- sanctioned operator recovery from lost accounting; if it wrote counters
@@ -885,8 +952,22 @@ local seeded = 0
 -- and refuse — a recovery path whose output its own admission check rejects.
 redis.call('SET', KEYS[6], ARGV[6])
 redis.call('SET', KEYS[1], ARGV[1])
-redis.call('SET', KEYS[2], ARGV[2])
-redis.call('SET', KEYS[3], ARGV[3])
+-- WHAT SETTLED SINCE THE ROUTE'S READING IS KEPT (whole-repo review 2026-11-25,
+-- Codex b3 #5). The route reads the counters (ARGV[11], ARGV[12]) before it asks the
+-- ledger, so a call that settles in between is in neither the ledger figure nor
+-- lost: it is added on top. A counter that is missing or went DOWN since says the
+-- reading is not comparable, and the ledger figure is written as it always was.
+local function keep(key, ledger, observed)
+  if observed == nil or observed == '' then return ledger end
+  local cur = tonumber(redis.call('GET', key) or '')
+  local obs = tonumber(observed)
+  if cur == nil or obs == nil or cur < obs then return ledger end
+  return istr(tonumber(ledger) + (cur - obs))
+end
+local spentTokens = keep(KEYS[2], ARGV[2], ARGV[11])
+local spentCost = keep(KEYS[3], ARGV[3], ARGV[12])
+redis.call('SET', KEYS[2], spentTokens)
+redis.call('SET', KEYS[3], spentCost)
 if redis.call('SET', KEYS[4], ARGV[4], 'NX') then seeded = 1 end
 if redis.call('SET', KEYS[5], ARGV[5], 'NX') then seeded = seeded + 2 end
 -- THE PERIOD SNAPSHOT IS PART OF THE REBUILD TOO (K1). The new epoch makes the
@@ -898,7 +979,7 @@ if ARGV[7] == 'day' or ARGV[7] == 'month' then
   redis.call('HSET', KEYS[7],
     'ep', ARGV[1],
     'pk', ARGV[8],
-    'bc', string.format('%.0f', tonumber(ARGV[3]) - tonumber(ARGV[9])),
+    'bc', istr(tonumber(ARGV[3]) - tonumber(ARGV[9])),
     'cap', ARGV[10])
 end
 local rt = tonumber(redis.call('GET', KEYS[4]) or '0')
@@ -907,6 +988,7 @@ return {rt, rc, seeded}
 `;
 
 const RAISE_LUA = `
+local function istr(x) return string.format('%.0f', x) end
 local floorTokens = tonumber(ARGV[1])
 local floorCost   = tonumber(ARGV[2])
 -- A MISSING COUNTER IS NOT A ZERO ONE, and this is the one path allowed to
@@ -920,9 +1002,9 @@ end
 local curTokens = tonumber(redis.call('GET', KEYS[1]) or '0')
 local curCost   = tonumber(redis.call('GET', KEYS[2]) or '0')
 local raised = 0
-if floorTokens > curTokens then redis.call('SET', KEYS[1], floorTokens) raised = 1 end
+if floorTokens > curTokens then redis.call('SET', KEYS[1], istr(floorTokens)) raised = 1 end
 if floorCost   > curCost   then
-  redis.call('SET', KEYS[2], floorCost)
+  redis.call('SET', KEYS[2], istr(floorCost))
   raised = 1
   -- THE PERIOD (K1). Everything this raise recovers was written before the
   -- cron's cutoff. If the period snapshot has already rolled past the cutoff's
@@ -939,7 +1021,7 @@ if floorCost   > curCost   then
       local cut = (string.sub(ppk, 1, 2) == 'd:') and cutDay or cutMonth
       if ppk > cut then
         local bc = tonumber(redis.call('HGET', KEYS[3], 'bc') or '0')
-        redis.call('HSET', KEYS[3], 'bc', string.format('%.0f', bc + (floorCost - curCost)))
+        redis.call('HSET', KEYS[3], 'bc', istr(bc + (floorCost - curCost)))
       end
     end
   end
@@ -950,6 +1032,20 @@ return {raised, curTokens, curCost}
 const int = (v: number | null | undefined, fallback = 0): number => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
+};
+
+/**
+ * An ESTIMATE as a whole number, failing toward refusal. `int` turns a non-finite
+ * number into 0, which for an estimate means "reserve nothing": an output-limit alias
+ * of 1e308 made the estimate Infinity and the hold passed every cap at zero (whole-repo
+ * review 2026-11-25, Gemini b3, CRITICAL). Anything that is not a finite number here
+ * reserves the most a counter can hold, so any cap refuses it.
+ */
+const estimateInt = (v: number | null | undefined): number => {
+  if (v === null || v === undefined) return 0;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return Number.MAX_SAFE_INTEGER;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(n)));
 };
 
 /**
@@ -1012,6 +1108,8 @@ export async function openHold(params: {
    * already exists — a second caller racing the first seed uses the first one.
    */
   periodSeedMicrocents?: number;
+  /** The spend counter the `needsPeriodSeed` reply observed; pass it back with the seed. */
+  periodSeedObservedMicrocents?: number;
   /**
    * C(b): the call's DECLARED session and sub-agent, and that sub-agent's cap per
    * session in micro-cents. Only for a sub-agent call on an agent whose policy
@@ -1028,8 +1126,8 @@ export async function openHold(params: {
 }): Promise<OpenHoldResult> {
   const tokenCap = params.capTokens == null ? -1 : Math.max(0, Math.floor(params.capTokens));
   const costCap = params.capMicrocents == null ? -1 : Math.max(0, Math.round(params.capMicrocents));
-  const tokenEstimate = int(params.estimate);
-  const costEstimate = int(params.estimateMicrocents ?? 0);
+  const tokenEstimate = estimateInt(params.estimate);
+  const costEstimate = estimateInt(params.estimateMicrocents ?? 0);
   const tracksCost = params.estimateMicrocents != null || params.capMicrocents != null;
   // '-' rather than a boolean: the script has to tell "not budgeted, do not
   // check" apart from "budgeted and not yet established", and those two take
@@ -1093,7 +1191,11 @@ export async function openHold(params: {
       keys.day,
       keys.month,
       period.mode === "set" ? String(Math.max(0, Math.round(period.capMicrocents))) : "-1",
-      params.periodSeedMicrocents == null ? "" : String(int(params.periodSeedMicrocents)),
+      params.periodSeedMicrocents == null
+        ? ""
+        : params.periodSeedObservedMicrocents == null
+          ? String(int(params.periodSeedMicrocents))
+          : `${int(params.periodSeedMicrocents)}:${int(params.periodSeedObservedMicrocents)}`,
       params.subLedger ? String(Math.max(0, Math.round(params.subLedger.capMicrocents))) : "-1",
       String(SUBAGENT_LEDGER_TTL_S),
       String(params.subLedger?.newPerHour ?? SUBAGENT_NEW_LEDGERS_PER_HOUR),
@@ -1125,9 +1227,11 @@ export async function openHold(params: {
   // Not a denial: nothing was decided and nothing reserved. The epoch still
   // rides out, because a first call may have minted one on this very reply.
   if (code === -4) {
+    const observed = Array.isArray(res) && res[4] != null ? Number(res[4]) : NaN;
+    const seedAt = Number.isFinite(observed) ? { periodSeedObservedMicrocents: observed } : {};
     return liveEpoch
-      ? { ok: false, needsPeriodSeed: true, epochToPersist: liveEpoch }
-      : { ok: false, needsPeriodSeed: true };
+      ? { ok: false, needsPeriodSeed: true, epochToPersist: liveEpoch, ...seedAt }
+      : { ok: false, needsPeriodSeed: true, ...seedAt };
   }
   // A state refusal deliberately carries NO epoch: the whole point is that this
   // build cannot vouch for what is in Redis, so it must not ask Postgres to
@@ -1192,6 +1296,7 @@ async function settle(
   // reads, turning lost Redis state into permanently lost money.
   if (code === 3)
     return { applied: false, appliedTokens, appliedMicrocents, degraded: true };
+  if (code === 4) return { applied: false, appliedTokens, appliedMicrocents, operatorResolved: true };
   return { applied: code === 1, appliedTokens, appliedMicrocents };
 }
 
@@ -1571,6 +1676,17 @@ export interface RebuildResult {
  * `spent:` is set unconditionally, because that is the lowering this route is
  * for and it has just been computed from the record.
  */
+/**
+ * The agent's spend counters as they are now, or null if either is missing. A rebuild
+ * reads them BEFORE the ledger total, so a settle landing in between is kept.
+ */
+export async function readSpendCounters(agentId: string): Promise<{ tokens: number; microcents: number } | null> {
+  const [t, c] = (await redis().mget<(string | number | null)[]>(k.spent(agentId), k.spentCost(agentId))) ?? [];
+  if (t == null || c == null) return null;
+  const tokens = Number(t), microcents = Number(c);
+  return Number.isFinite(tokens) && Number.isFinite(microcents) ? { tokens, microcents } : null;
+}
+
 export async function rebuildBudgetState(params: {
   agentId: string;
   epoch: string;
@@ -1581,6 +1697,8 @@ export async function rebuildBudgetState(params: {
    * Omitted (no limit) deletes the snapshot.
    */
   period?: { kind: PeriodKind; capMicrocents: number; spentMicrocents: number };
+  /** The spend counters as read BEFORE the ledger total (readSpendCounters). */
+  observedBefore?: { tokens: number; microcents: number } | null;
   nowMs?: number;
 }): Promise<RebuildResult> {
   const keys = periodKeys(params.nowMs ?? Date.now());
@@ -1610,6 +1728,8 @@ export async function rebuildBudgetState(params: {
       params.period ? (params.period.kind === "day" ? keys.day : keys.month) : "",
       String(int(params.period?.spentMicrocents ?? 0)),
       String(int(params.period?.capMicrocents ?? 0)),
+      params.observedBefore ? String(int(params.observedBefore.tokens)) : "",
+      params.observedBefore ? String(int(params.observedBefore.microcents)) : "",
     ]
   );
   const [reservedTokens, reservedMicrocents, seeded] = codes(res);

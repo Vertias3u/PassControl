@@ -65,6 +65,20 @@ describe("first-call stepper markup", () => {
     expect(steps(out)).toHaveLength(4);
   });
 
+  // Owner, 2026-11-23: the guide stayed full-size halfway through setup. Before
+  // the first step it explains itself and shows the step; once started, the
+  // explanation goes and the step panel folds behind one line.
+  it("explains itself before setup starts and folds once a step is done", () => {
+    const fresh = html([], { providerConfigured: false, agents: [] });
+    expect(steps(fresh)[0]).not.toBe("complete");
+    expect(fresh).toContain("Configuration is not proof.");
+    expect(fresh).toMatch(/<details class="pc-first-call__more" open="">/);
+    const started = html([]);
+    expect(started).not.toContain("Configuration is not proof.");
+    expect(started).toMatch(/<details class="pc-first-call__more">/);
+    expect(started).toContain("Show the next step");
+  });
+
   it("marks the outstanding governed call as current", () => {
     expect(steps(html([]))).toEqual(["complete", "complete", "current", "upcoming"]);
   });

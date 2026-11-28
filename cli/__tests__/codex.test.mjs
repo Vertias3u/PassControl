@@ -18,7 +18,6 @@ import {
   CODEX_PROFILE_MARKER,
   codexProfilePath,
   codexProfileToml,
-  codexStoresApiKey,
   removeCodexProfile,
   writeCodexProfile,
 } from "../codex.mjs";
@@ -135,28 +134,5 @@ describe("removing", () => {
     fs.writeFileSync(target, 'model_provider = "mine"\n');
     expect(removeCodexProfile({ target })).toEqual({ changed: false });
     expect(fs.readFileSync(target, "utf8")).toBe('model_provider = "mine"\n');
-  });
-});
-
-// Codex keeps `codex login --api-key` in $CODEX_HOME/auth.json. The PassControl
-// profile never sends it (captured: no Authorization header even with a key
-// there or in OPENAI_API_KEY), but plain `codex` does, so its presence is worth
-// a warning. Presence only: the value is never returned or printed.
-describe("a key Codex already stores", () => {
-  const write = (text) => fs.writeFileSync(path.join(dir, "auth.json"), text);
-
-  it("is reported when auth.json holds an API key, and only then", () => {
-    expect(codexStoresApiKey({ env: { CODEX_HOME: dir } })).toBe(false);
-    write(JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { id_token: "x" } }));
-    expect(codexStoresApiKey({ env: { CODEX_HOME: dir } })).toBe(false);
-    write(JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: "sk-test-not-real" }));
-    expect(codexStoresApiKey({ env: { CODEX_HOME: dir } })).toBe(true);
-  });
-
-  it("is never the value itself, and an unreadable file is not a key", () => {
-    write(JSON.stringify({ OPENAI_API_KEY: "sk-test-not-real" }));
-    expect(codexStoresApiKey({ env: { CODEX_HOME: dir } })).toBe(true);
-    write("not json");
-    expect(codexStoresApiKey({ env: { CODEX_HOME: dir } })).toBe(false);
   });
 });

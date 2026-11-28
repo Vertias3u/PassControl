@@ -80,7 +80,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
   // A warm "no stored address" answer keeps this file on the plain key path.
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   // The proxy reads this before the endpoint row and again before dispatch.
   // Omitted, it is undefined, the call throws, and the route 500s.
@@ -357,7 +357,7 @@ describe("a streamed call whose upstream breaks mid-answer", () => {
     // the checkpoint, and the mirror is what the dashboard, the control graph,
     // the passport page and the decision trace all read — so an operator saw
     // "40 tokens" on an agent being refused at its cap.
-    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", 1_200, 8_000);
+    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", 1_200, 8_000, expect.any(String));
   });
 
   it("hands the client a broken stream rather than a clean truncated one", async () => {
@@ -402,7 +402,7 @@ describe("a streamed call whose upstream breaks mid-answer", () => {
     // The reversal, stated as its own case. The mirror used to be `ok`-only, so
     // a broken stream never reached the dashboard at all — while Redis charged
     // for it. The two disagreed about the same call, visibly.
-    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", 1_200, 8_000);
+    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", 1_200, 8_000, expect.any(String));
   });
 
   // A settle whose Redis write FAILED must not also cost the audit row. We then

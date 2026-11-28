@@ -19,8 +19,8 @@
 // or duplicated resolve is a no-op that returns the first one's numbers rather
 // than a second refund. `applied: false` in the response is that case, and it is
 // not an error.
-export const runtime = "edge";
 
+import { readJsonBody } from "@/lib/control/body";
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";
 import { resolveHold, releaseUndispatched } from "@/lib/state/holds";
@@ -45,6 +45,7 @@ const MAX_MICROCENTS = 10_000_000_000;
 
 function amount(v: unknown, max: number): number | null {
   if (v === undefined || v === null) return 0;
+  if (typeof v !== "number" && typeof v !== "string") return null;
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0 || n > max) return null;
   return Math.floor(n);
@@ -57,20 +58,25 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId, 
     return errorResponse(400, "invalid_id", requestId);
   }
 
-  let body: { outcome?: unknown; tokens?: unknown; microcents?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return errorResponse(400, "invalid_json", requestId);
-  }
+  const parsed = await readJsonBody(req);
+  if (!parsed.ok) return errorResponse(parsed.status, parsed.code === "invalid_request" ? "invalid_json" : parsed.code, requestId);
+  const body = parsed.body;
 
-  const outcome = String(body.outcome ?? "");
+  const outcome = body.outcome;
   if (outcome !== "spent" && outcome !== "not_spent") {
     return errorResponse(400, "invalid_request", requestId);
   }
   const tokens = amount(body.tokens, MAX_TOKENS);
   const microcents = amount(body.microcents, MAX_MICROCENTS);
   if (tokens === null || microcents === null) return errorResponse(400, "invalid_request", requestId);
+  // "Not spent" carries no amounts: on a degraded hold they would reach the spend ledger,
+  // and "nothing was spent" would charge the agent (round 4).
+  // Only an absent amount or a literal zero counts: 0.5 floors to 0 (round 4b) and "1e-999"
+  // underflows to it (round 4c), so neither is read as "nothing".
+  const nonZero = (v: unknown) => v !== undefined && v !== null && v !== 0 && v !== "0";
+  if (outcome === "not_spent" && (nonZero(body.tokens) || nonZero(body.microcents))) {
+    return errorResponse(400, "invalid_request", requestId);
+  }
 
   // A "spent" WITH NO AMOUNTS IS REFUSED, and this is not pedantry about
   // required fields. Omitted amounts default to zero, so the shortest possible
@@ -78,7 +84,12 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId, 
   // the endpoint whose entire purpose is to make sure real spending is charged,
   // reachable by leaving a field out. An explicit zero still works, and still
   // means something different from `not_spent`; what is rejected is not saying.
-  if (outcome === "spent" && body.tokens === undefined && body.microcents === undefined) {
+  // A supplied null or blank is not an explicit zero either, even when the
+  // other dimension has a value. One omitted dimension still defaults to zero.
+  if (outcome === "spent" && (
+    (body.tokens === undefined && body.microcents === undefined) ||
+    [body.tokens, body.microcents].some(v => v === null || (typeof v === "string" && v.trim() === ""))
+  )) {
     return errorResponse(400, "invalid_request", requestId);
   }
 
@@ -136,9 +147,21 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId, 
   // duplicated resolve cannot charge twice and two operators racing cannot both
   // succeed. Overlap with a proxy row that already logged this attempt is
   // handled where it belongs, in the rebuild — see 0056's NOT EXISTS.
-  let ledgerRecorded = !result.degraded;
+  //
+  // AND ON THE APPLIED BRANCH TOO (whole-repo review 2026-11-25, Codex b3 #4). The
+  // paragraph above once said an applied settle reaches the checkpoint through the
+  // spend mirror; it does not. rebuild_agent_spend recomputes the checkpoint from
+  // agent_logs and these adjustments only, so an applied resolve with no row here was
+  // erased by the next rebuild. Writing it cannot double count: the rebuild and the
+  // period sum (agent_period_spend, 0073) read an adjustment only for an attempt
+  // agent_logs has no row for, and the reconcile floor (0073) only SUBTRACTS one from a
+  // logged row of the same attempt, so at worst it raises the floor less, never more.
+  // NEVER for `not_spent` (Gemini b3 #7): "never sent" has
+  // nothing to charge, and its zero would overwrite an earlier `spent` decision.
+  const recordsCharge = outcome === "spent" && (result.applied || result.degraded);
+  let ledgerRecorded = !result.degraded || outcome === "not_spent";
   let ledgerCorrected = false;
-  if (result.degraded) {
+  if (recordsCharge) {
     // THE OPERATOR'S OWN FIGURES, not the ones the script echoed back. On a
     // first resolve the two are identical — the script's `resolved` outcome
     // applies exactly what was supplied. They diverge on a REPLAY, where the
@@ -189,6 +212,19 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId, 
         agentId: id,
       }).catch(() => {});
     }
+  }
+
+  // A REPLAY OF AN OPERATOR'S RESOLVE RETRIES ITS RECORD, with the stored (first)
+  // figures the counters were charged, so a first write that failed is not lost and
+  // `ledger_recorded` is true only when the row exists. A duplicate is the success case.
+  // Only for an operator-resolved hold: a hold the gateway settled is accounted for by
+  // the gateway's own log row, and a decision written for it would be a second account.
+  if (outcome === "spent" && result.operatorResolved) {
+    const { error: retryError } = await db.from("agent_spend_adjustments").insert({
+      attempt_id: attemptId, agent_id: id, user_id: userId,
+      tokens: result.appliedTokens, microcents: result.appliedMicrocents,
+    });
+    ledgerRecorded = !retryError || (retryError as { code?: string }).code === "23505";
   }
 
   // Written whether or not the transition applied. A replay is itself worth a

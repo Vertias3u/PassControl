@@ -56,7 +56,7 @@ export function LocalModelsSetup({ connected }: { connected: boolean }) {
 
   return (
     <div
-      className="mb-4 grid gap-3 rounded-xl border border-border bg-card p-4"
+      className="mb-4 grid gap-3 rounded-lg border border-border/70 p-4"
       data-panel="local-models"
       data-state={connected ? "connected" : "available"}
     >

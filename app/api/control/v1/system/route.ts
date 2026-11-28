@@ -1,5 +1,4 @@
 // GET /api/control/v1/system — restricted, read-only instance diagnostics.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { errorResponse, jsonResponse } from "@/lib/control/respond";

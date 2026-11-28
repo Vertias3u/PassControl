@@ -127,8 +127,9 @@ export function AdminAuditTable({
   }
 
   return (
-    <div className="grid">
+    <div className="grid min-w-0 grid-cols-1">
       <input
+        className="w-full min-w-0 max-w-[480px]"
         placeholder="Filter by action / agent name / detail…"
         value={filter}
         onChange={(e) => setFilter(e.target.value)}
@@ -138,38 +139,42 @@ export function AdminAuditTable({
           <span>No operator actions match this filter.</span>
           <button type="button" className="ghost" onClick={() => setFilter("")}>Clear filter</button>
         </div>
-      ) : <table className="pc-audit-table">
-        <thead>
-          <tr>
-            <th>Time · {zoneLabel}</th>
-            <th>Action</th>
-            <th>Details</th>
-          </tr>
-        </thead>
-        <tbody>
-          {shown.map((r) => {
-            const { label, Icon, tone } = describe(r);
-            const color = TONE_HEX[tone];
-            return (
-              <tr key={r.id}>
-                <td className="muted">
-                  <DashboardTimestamp value={r.created_at} />
-                </td>
-                <td>
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold"
-                    style={{ color, background: `${color}26` }}
-                  >
-                    <Icon className="h-3 w-3" />
-                    {label}
-                  </span>
-                </td>
-                <td className="mono">{details(r, agentNames)}</td>
+      ) : (
+        <div className="pc-table-scroll">
+          <table className="pc-audit-table">
+            <thead>
+              <tr>
+                <th>Time · {zoneLabel}</th>
+                <th>Action</th>
+                <th>Details</th>
               </tr>
-            );
-          })}
-        </tbody>
-      </table>}
+            </thead>
+            <tbody>
+              {shown.map((r) => {
+                const { label, Icon, tone } = describe(r);
+                const color = TONE_HEX[tone];
+                return (
+                  <tr key={r.id}>
+                    <td className="muted">
+                      <DashboardTimestamp value={r.created_at} />
+                    </td>
+                    <td>
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold"
+                        style={{ color, background: `${color}26` }}
+                      >
+                        <Icon className="h-3 w-3" />
+                        {label}
+                      </span>
+                    </td>
+                    <td className="mono">{details(r, agentNames)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

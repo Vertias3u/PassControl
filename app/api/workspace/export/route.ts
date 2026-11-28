@@ -3,7 +3,6 @@ import { mfaAuthorizedUser } from "@/lib/mfa";
 import { recordAdminAction } from "@/lib/audit";
 import { loadWorkspaceExport, WORKSPACE_EXPORT_SCHEMA_VERSION } from "@/lib/workspace-export";
 
-export const runtime = "edge";
 export const dynamic = "force-dynamic";
 
 // The workspace configuration export, for the dashboard. Sibling to

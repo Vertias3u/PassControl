@@ -9,7 +9,7 @@
 // So the test is the child process, not the string: whatever the user pastes,
 // a program started afterwards must read the Direct Agent Key from its env.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -91,6 +91,25 @@ describe("Setup's save-and-load paste", () => {
     const setup = buildDirectConnectSetup({ origin: "https://p.example", provider: "openai", key: null, model: "gpt-5-mini" });
     expect(setup.saveAndLoadCommand.endsWith(`\n${setup.loadCommand}`)).toBe(true);
     // A quoted delimiter: nothing inside the heredoc is expanded while writing.
-    expect(setup.saveAndLoadCommand.split("\n")[0]).toMatch(/^cat > passcontrol\.env <<'[A-Z_]+'$/u);
+    expect(setup.saveAndLoadCommand.split("\n")[0]).toMatch(/^\(umask 077$/u);
+  });
+});
+
+// Observe permissions before cat writes a byte, including an existing 0644 file.
+describe("private before writing", () => {
+  for (const shell of SHELLS) it.each(cases)(`${shell}: $provider $key`, (c) => {
+    const setup = buildDirectConnectSetup({origin:"https://p.example", ...c});
+    expect(setup.saveAndLoadCommand).toBe(["(umask 077", "touch passcontrol.env && chmod 600 passcontrol.env && cat > passcontrol.env <<'PASSCONTROL_ENV'", setup.envBlock, "PASSCONTROL_ENV", ")", setup.loadCommand].join("\n"));
+    expect(setup.saveAndLoadCommand).not.toContain("#");
+    for (const existing of [false, true]) {
+      const dir = mkdtempSync(join(tmpdir(), "pc-private-")); dirs.push(dir);
+      if (existing) {
+        writeFileSync(join(dir,"passcontrol.env"),"OLD=1");
+        chmodSync(join(dir,"passcontrol.env"),0o644);
+      }
+      writeFileSync(join(dir,"cat"), '#!/bin/sh\nnode -e \'if ((require("node:fs").statSync("passcontrol.env").mode & 511) !== 384) process.exit(71)\' || exit 71\n/bin/cat "$@"\n', {mode:0o755});
+      execFileSync(shell,["-c", "umask 022\n"+setup.saveAndLoadCommand],{cwd:dir,env:{PATH:dir+":"+process.env.PATH} as unknown as NodeJS.ProcessEnv});
+      expect(readFileSync(join(dir,"passcontrol.env"),"utf8")).toBe(setup.envBlock+"\n");
+    }
   });
 });

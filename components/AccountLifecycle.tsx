@@ -35,7 +35,7 @@ export function AccountLifecycle() {
       <div className="pc-account-lifecycle__row is-danger">
         <div>
           <strong>Delete this account</strong>
-          <p>Erase agents, logs, audit history, stored provider credentials and operator access. This cannot be undone.</p>
+          <p>Erase agents, logs, audit history, stored provider credentials and operator access. This cannot be undone. So nothing dead can come back, we keep revoked and rotated passport keys with their times, revoked delegation records, and a hash of your handle.</p>
         </div>
         {!open && (
           <button type="button" onClick={() => setOpen(true)}>

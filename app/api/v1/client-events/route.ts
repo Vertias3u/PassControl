@@ -24,7 +24,6 @@
 // failed). Both go to `injection_findings` as `surface='sidecar'`, only while the owner
 // has the injection guard on, and the answer never says which: off, they are counted
 // with the rejected events like any other.
-export const runtime = "edge";
 
 import { evaluateGate } from "@/lib/gate";
 import {

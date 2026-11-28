@@ -1,4 +1,6 @@
+import type { ReactNode } from "react";
 import { AgentSuspendControl } from "@/components/AgentSuspendControl";
+import { StatusPill, type StatusType } from "@/components/StatusPill";
 import type { PeriodKind } from "@/lib/period";
 import { periodLimitSummary, type PeriodUsageView } from "@/lib/period-display";
 
@@ -27,10 +29,13 @@ export function AgentOperatingHeader({
   agentName,
   status,
   hasPassport,
+  passportId = null,
+  breakGlassActive = false,
   activeDirectKeys,
   scopes,
   serviceAccess,
   budgets,
+  budgetEdit,
   visaTtlSeconds,
   passportSecretExposedAt = null,
 }: {
@@ -38,6 +43,8 @@ export function AgentOperatingHeader({
   agentName: string;
   status: string;
   hasPassport: boolean;
+  passportId?: string | null;
+  breakGlassActive?: boolean;
   activeDirectKeys: number;
   scopes: readonly { provider: string; models: readonly string[] }[];
   /**
@@ -50,6 +57,7 @@ export function AgentOperatingHeader({
     cost: { spentCents: number; capCents: number | null };
     period?: { kind: PeriodKind; capCents: number; usage: PeriodUsageView | null; isDefault?: boolean } | null;
   };
+  budgetEdit?: ReactNode;
   visaTtlSeconds: number;
   /**
    * When the gateway proved this agent's CURRENT passport private key was
@@ -72,16 +80,31 @@ export function AgentOperatingHeader({
   return (
     <section
       id="agent-operate"
-      className="grid scroll-mt-40 gap-4 rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6"
+      className="pc-agent-hero scroll-mt-40"
       aria-labelledby="agent-operate-heading"
       data-agent-status={status}
     >
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="pc-agent-hero__top">
         <div className="min-w-0">
-          <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-primary">Operate</p>
-          <h2 id="agent-operate-heading" className="mt-2 text-lg font-bold">{state}</h2>
+          <div className="pc-agent-hero__identity">
+            <h2 id="agent-operate-heading" className="sr-only">
+              Agent status
+            </h2>
+            <StatusPill status={status as StatusType} />
+            {passportId ? (
+              <code className="pc-agent-hero__id" title={passportId}>{passportId.slice(0, 18)}…</code>
+            ) : !hasPassport ? (
+              <code className="pc-agent-hero__id">Direct Agent Key identity</code>
+            ) : null}
+            {breakGlassActive ? (
+              <strong className="pc-agent-hero__elevation">Temporary elevation active</strong>
+            ) : null}
+          </div>
+          <p className="pc-agent-hero__state">{state}</p>
         </div>
-        <AgentSuspendControl agentId={agentId} agentName={agentName} status={status} />
+        <div className="pc-agent-hero__action">
+          <AgentSuspendControl agentId={agentId} agentName={agentName} status={status} />
+        </div>
       </div>
 
       {passportSecretExposedAt ? (
@@ -98,28 +121,10 @@ export function AgentOperatingHeader({
         </p>
       ) : null}
 
-      <dl className="m-0 grid gap-3 text-sm sm:grid-cols-3">
-        <div>
-          <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Access</dt>
-          <dd className="m-0 mt-1 break-words" data-operate="access">
-            {(() => {
-              const services = (serviceAccess ?? []).filter((entry) => entry.rules > 0);
-              const serviceText = services
-                .map((entry) => `${entry.label}: ${entry.rules} ${entry.rules === 1 ? "rule" : "rules"}`)
-                .join(" · ");
-              if (scopes.length === 0) {
-                return services.length === 0
-                  ? "Nothing — no provider, model or service is allowed."
-                  : `No model access · ${serviceText}`;
-              }
-              const models = scopes.map((entry) => `${entry.provider}: ${entry.models.join(", ") || "no models"}`).join(" · ");
-              return services.length === 0 ? models : `${models} · ${serviceText}`;
-            })()}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Caps</dt>
-          <dd className="m-0 mt-1" data-operate="caps">
+      <dl className="pc-agent-hero__facts">
+        <div className="pc-agent-hero__fact">
+          <dt className="flex flex-wrap items-center gap-2">Spend and limits {budgetEdit}</dt>
+          <dd className="tabular-nums" data-operate="caps">
             {capLine("token", budgets.tokens.spentTokens.toLocaleString("en-US"), budgets.tokens.capTokens === null ? null : budgets.tokens.capTokens.toLocaleString("en-US"))}
             <br />
             {capLine("cost", usd(budgets.cost.spentCents), budgets.cost.capCents === null ? null : usd(budgets.cost.capCents))}
@@ -141,33 +146,55 @@ export function AgentOperatingHeader({
             ) : null}
           </dd>
         </div>
-        <div>
-          <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Credentials</dt>
-          <dd className="m-0 mt-1" data-operate="credentials">{credentials.length ? credentials.join(" · ") : "None active"}</dd>
+        <div className="pc-agent-hero__fact">
+          <dt>Access</dt>
+          <dd className="break-words" data-operate="access">
+            {(() => {
+              const services = (serviceAccess ?? []).filter((entry) => entry.rules > 0);
+              const serviceText = services
+                .map((entry) => `${entry.label}: ${entry.rules} ${entry.rules === 1 ? "rule" : "rules"}`)
+                .join(" · ");
+              if (scopes.length === 0) {
+                return services.length === 0
+                  ? "Nothing — no provider, model or service is allowed."
+                  : `No model access · ${serviceText}`;
+              }
+              const providerCount = scopes.length;
+              const modelCount = scopes.reduce((total, entry) => total + entry.models.length, 0);
+              const scopeText = `${providerCount} ${providerCount === 1 ? "provider" : "providers"} · ${modelCount} ${modelCount === 1 ? "model" : "models"}`;
+              return services.length > 0 ? `${scopeText} · ${serviceText}` : scopeText;
+            })()}
+          </dd>
+        </div>
+        <div className="pc-agent-hero__fact">
+          <dt>Credentials</dt>
+          <dd data-operate="credentials">{credentials.length ? credentials.join(" · ") : "None active"}</dd>
         </div>
       </dl>
 
-      <div className="grid gap-1 text-xs leading-5 text-muted-foreground" data-operate="scope-timing">
-        {activeDirectKeys > 0 ? (
-          <p className="m-0">Access changes apply to the Direct Agent Key&apos;s next request.</p>
-        ) : null}
-        {hasPassport ? (
-          <p className="m-0">
-            A passport work-visa already issued keeps the access it was issued with for up to {formatTtl(visaTtlSeconds)};
-            visas issued after a change carry the new access.
+      <div className="pc-agent-hero__footer">
+        <div className="grid gap-1 text-xs leading-5 text-muted-foreground" data-operate="scope-timing">
+          {activeDirectKeys > 0 ? (
+            <p className="m-0 max-w-prose">Access changes apply to the Direct Agent Key&apos;s next request.</p>
+          ) : null}
+          {hasPassport ? (
+            <p className="m-0 max-w-prose">
+              A passport work-visa already issued keeps the access it was issued with for up to {formatTtl(visaTtlSeconds)};
+              visas issued after a change carry the new access.
+            </p>
+          ) : null}
+          <p className="m-0 max-w-prose">
+            Suspend stops this agent. Revoking one installation key stops only that key. The fleet kill switch stops every
+            agent in the workspace. None of them recalls a call already sent to the provider.
           </p>
-        ) : null}
-        <p className="m-0">
-          Suspend stops this agent. Revoking one installation key stops only that key. The fleet kill switch stops every
-          agent in the workspace. None of them recalls a call already sent to the provider.
-        </p>
-      </div>
+        </div>
 
-      <nav className="flex flex-wrap gap-2 text-sm" aria-label="Agent operations">
-        <a className="ghost" href="#agent-access">Edit access</a>
-        {activeDirectKeys > 0 ? <a className="ghost" href="#agent-setup">Setup</a> : null}
-        <a className="ghost" href="#agent-activity">Activity</a>
-      </nav>
+        <nav className="flex flex-wrap gap-2 text-sm" aria-label="Agent operations">
+          <a className="ghost inline-flex min-h-6 items-center" href="#agent-access">Edit access</a>
+          {activeDirectKeys > 0 ? <a className="ghost inline-flex min-h-6 items-center" href="#agent-setup">Setup</a> : null}
+          <a className="ghost inline-flex min-h-6 items-center" href="#agent-activity">Activity</a>
+        </nav>
+      </div>
     </section>
   );
 }

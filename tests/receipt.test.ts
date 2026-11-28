@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { RECEIPT_PROTOCOL } from "@/cli/protocols.mjs";
 import { sha256 } from "@noble/hashes/sha256";
 
 import { bytesToBase64url, utf8ToBytes } from "@/lib/encoding";
@@ -225,7 +226,7 @@ describe("receipt versioning", () => {
     expect(typeof RECEIPT_VER).toBe("number");
     // 3 since Bet D: a worker's receipt. Direct-key receipts stay at 2 (pinned above).
     // 4 since idea 14: a gateway ending on the owner's stop (older verifiers refuse it).
-    expect(RECEIPT_VER).toBe(4);
+    expect(RECEIPT_VER).toBe(RECEIPT_PROTOCOL.maximum);
     expect((buildReceiptClaims(INPUT) as Record<string, unknown>).ver).toBe(1);
   });
 });

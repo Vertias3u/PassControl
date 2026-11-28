@@ -69,7 +69,7 @@ it("installation key status has identical markup across its expiry boundary", as
 
 it("passport expiry and grace have identical markup across their deadline", async () => {
   const { PassportLifecycle } = await import("@/components/PassportLifecycle");
-  identicalAcrossZones(() => renderToStaticMarkup(<PassportLifecycle agentId="agent" status="active"
+  identicalAcrossZones(() => renderToStaticMarkup(<PassportLifecycle userId="hydration-owner" agentId="agent" status="active"
     expiresAt="2026-10-30T12:30:30Z" previousPassportId="old" previousValidUntil="2026-10-30T12:30:30Z"
     currentPassportId="current" visaTtlSeconds={300} />));
 });

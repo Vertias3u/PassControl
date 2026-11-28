@@ -14,7 +14,7 @@ import {
   upstreamBaseUrl,
 } from "@/lib/providers";
 import { isEndpointAllowedFor, normalizeEndpointFor } from "@/lib/providers/endpoint";
-import { validateProviderKeyInput } from "@/lib/validate";
+import { validateProviderKeyInput, validateRotateInput } from "@/lib/validate";
 
 const OLLAMA = "http://localhost:11434/v1";
 
@@ -80,6 +80,14 @@ describe("storing a local credential", () => {
 
   it("still requires a key for every other provider", () => {
     expect(() => validateProviderKeyInput({ provider: "openai", label: "x", key: "" })).toThrow();
+    // Whole-repo review 2026-11-25 (Codex b1): the echo redactor ignores values under
+    // six characters (A8: masking them would scramble ordinary output), so a key that
+    // short is refused at the door instead of stored without protection.
+    for (const key of ["a", "abcde"]) {
+      expect(() => validateProviderKeyInput({ provider: "local", label: "vllm", key })).toThrow();
+      expect(() => validateRotateInput({ credentialId: "11111111-1111-4111-8111-111111111111", key })).toThrow();
+    }
+    expect(validateProviderKeyInput({ provider: "local", label: "vllm", key: "abcdef" }).key).toBe("abcdef");
   });
 });
 

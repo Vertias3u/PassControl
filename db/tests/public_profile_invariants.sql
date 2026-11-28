@@ -51,8 +51,8 @@ begin
 
   -- A deliberately customer-identifying internal name, so invariant 3 is a real
   -- test rather than a tautology.
-  insert into public.agents (user_id, name, passport_pubkey, public_label, published)
-  values (v_u, 'acme-prod-billing', repeat('A', 43), 'Research Agent', false);
+  insert into public.agents (user_id, name, passport_pubkey, passport_owned_at, public_label, published)
+  values (v_u, 'acme-prod-billing', repeat('A', 43), now(), 'Research Agent', false);
 
   -- (1) A profile that has not opted in does not exist publicly.
   select count(*) into n from public.public_operator_profile('testop');
@@ -166,8 +166,9 @@ begin
   -- blank row to a stranger, and the obvious fix for a blank row is to fall back
   -- to agents.name — which is the one thing that must never happen here.
   begin
-    insert into public.agents (user_id, name, passport_pubkey, public_label, published)
-    values (v_u, 'unlabelled', repeat('C', 43), null, true);
+    -- Proved key, so the check that fires is the label one, not 0107's.
+    insert into public.agents (user_id, name, passport_pubkey, passport_owned_at, public_label, published)
+    values (v_u, 'unlabelled', repeat('C', 43), now(), null, true);
     raise exception 'an agent was published with no public_label (renders blank, invites a name fallback)';
   exception when check_violation then
     null;

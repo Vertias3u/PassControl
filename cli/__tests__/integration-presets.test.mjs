@@ -80,6 +80,11 @@ afterEach(async () => {
 });
 
 describe("integration presets", () => {
+  it.each(INTEGRATIONS.filter((preset) => preset !== "ollama" && !["cursor", "claude-desktop"].includes(preset)))("`env %s` carries the derived local key", async (preset) => {
+    const { out } = await runCli(["env", preset]);
+    expect(out).toContain(SIDECAR_KEY);
+  });
+
   // Direction 1: everything we advertise actually works.
   it.each(INTEGRATIONS)("`env %s` resolves to a real preset", async (preset) => {
     const { out } = await runCli(["env", preset]);

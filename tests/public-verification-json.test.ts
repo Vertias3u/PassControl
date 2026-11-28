@@ -16,6 +16,8 @@ import { GET } from "@/app/api/verify/[passportId]/route";
 const PASSPORT_ID = "Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyc28";
 
 const row = (overrides: Record<string, unknown> = {}) => ({
+  agent_id: "11111111-1111-4111-8111-111111111111",
+  user_id: "22222222-2222-4222-8222-222222222222",
   passport_pubkey: PASSPORT_ID,
   status: "active",
   created_at: "2026-07-01T09:30:00.000Z",
@@ -101,7 +103,7 @@ describe("the JSON verification endpoint", () => {
 
     expect(res.status).toBe(429);
     expect(res.headers.get("retry-after")).toBe("60");
-    expect(h.rateLimitMock).toHaveBeenCalledWith("verify:203.0.113.7", expect.any(Number), expect.any(Number));
+    expect(h.rateLimitMock).toHaveBeenCalledWith("verify:203.0.113.7", expect.any(Number), expect.any(Number), { failClosed: true });
   });
 
   it("is readable cross-origin, since other deployments are the consumers", async () => {
@@ -117,3 +119,9 @@ describe("the JSON verification endpoint", () => {
     expect(matches).toBe(false);
   });
 });
+
+// These fixtures have no live stops; stopped/error cases exercise the real
+// readers in public-passport-stopped.test.ts.
+vi.mock('@upstash/redis', () => ({ Redis: { fromEnv: () => ({
+  mget: async () => [null, null, 'loaded'], smembers: async () => [], exists: async () => 0,
+}) } }));

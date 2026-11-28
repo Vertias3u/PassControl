@@ -1,7 +1,6 @@
 // GET /api/control/v1/agents/{id}/delegations — the delegations the gateway has seen
 // workers exchange for this agent, newest first, each marked revoked or not (read scope).
 // Bet D; plans/delegation-design.md §9.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

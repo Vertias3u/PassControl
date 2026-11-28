@@ -60,6 +60,7 @@ describe("buildPassportServiceSetup", () => {
     expect(setup.clientCode).toContain("`${process.env.PASSCONTROL_GATEWAY}/api/v1/svc/github`");
     expect(setup.clientCode).toContain("/api/v1/svc/telegram/");
     expect(setup.clientCode).not.toContain("s3cr3t");
+    expect(setup.sidecarCommands).not.toMatch(/^\s*#/m);
     expect(setup.sidecarCommands).toContain("passcontrol sidecar");
     expect(setup.sidecarCommands).toContain("passcontrol env github");
     expect(setup.sidecarCommands).toContain("http://127.0.0.1:8788/api/v1/svc/telegram/");

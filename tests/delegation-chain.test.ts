@@ -209,3 +209,24 @@ describe("delegationChainHash", () => {
     expect(delegationChainHash(["a.b.c", "d.e.f"])).toBe(b64(sha256(new TextEncoder().encode("a.b.c,d.e.f"))));
   });
 });
+
+// Whole-repo review 2026-11-25 (Gemini b3 #3): a link whose jti looked like a session
+// ledger id (`ses_` + 40 hex) shared its Redis ledger with that session, and the session
+// script's first call reset the ledger, handing the worker its whole cap again. Mission
+// ledgers (`msn_`) share the namespace too. And a chain repeating one jti checked and
+// charged the same ledger twice. Both are refused.
+describe("verifyDelegationChain: ledger ids", () => {
+  it.each([
+    ["a session ledger id", `ses_${"a".repeat(40)}`],
+    ["a mission ledger id", `msn_${"b".repeat(32)}`],
+    ["the reserved prefix in any form", "ses_short-but-valid-jti"],
+  ])("refuses a jti shaped like %s", (_name, bad) => {
+    expect(reason(verify([sign(root.priv, link1({ jti: bad }))]))).toBe("malformed");
+    const l1 = sign(root.priv, link1());
+    expect(reason(verify([l1, sign(worker.priv, link2(l1, { jti: bad }))]))).toBe("malformed");
+  });
+  it("refuses a chain whose two links share one jti", () => {
+    const l1 = sign(root.priv, link1());
+    expect(reason(verify([l1, sign(worker.priv, link2(l1, { jti: jti(1) }))]))).toBe("malformed");
+  });
+});

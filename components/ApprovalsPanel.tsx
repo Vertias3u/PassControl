@@ -6,7 +6,7 @@
 // chosen text, rendered as text by React, never as markup.
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Check, RefreshCw, X } from "lucide-react";
+import { Check, ChevronDown, RefreshCw, X } from "lucide-react";
 
 import { clearInjectionTaint } from "@/app/dashboard/agents/[id]/injection-actions";
 import { useHydratedNow } from "@/components/dashboard/useHydratedNow";
@@ -28,7 +28,7 @@ export interface PendingApprovalView {
   hold?: "tainted" | "unchecked" | "cleared" | "unknown" | null;
 }
 
-type Outcome = { ok: boolean; text: string };
+export type Outcome = { ok: boolean; text: string };
 
 /**
  * What the page says once the owner has answered. A service call waits in the gateway
@@ -42,6 +42,26 @@ export function approvalOutcome(result: DecideResult, tool: boolean): Outcome {
   }
   if (result.state === "denied") return { ok: true, text: tool ? "Denied. The tool is refused." : "Denied. The agent's retries are refused." };
   return { ok: false, text: "Already answered somewhere else, or expired." };
+}
+
+/**
+ * Split waiting items from already-answered ones and sort each group newest first.
+ * Waiting items always come first; confirmed answers move to the quieter section below.
+ */
+export function partitionApprovals(
+  items: PendingApprovalView[],
+  outcomes: Record<string, Outcome> = {},
+): { waiting: PendingApprovalView[]; answered: PendingApprovalView[] } {
+  const waiting: PendingApprovalView[] = [];
+  const answered: PendingApprovalView[] = [];
+  for (const item of items) {
+    if (outcomes[item.id]?.ok) answered.push(item);
+    else waiting.push(item);
+  }
+  const newestFirst = (a: PendingApprovalView, b: PendingApprovalView) => b.createdAt - a.createdAt;
+  waiting.sort(newestFirst);
+  answered.sort(newestFirst);
+  return { waiting, answered };
 }
 
 function ago(createdAt: number, now: number): string {
@@ -62,7 +82,7 @@ export function ApprovalsPanel({ items }: { items: PendingApprovalView[] | null 
 
   if (items === null) {
     return (
-      <p className="pc-inline-notice is-danger" role="alert" data-approvals="unavailable">
+      <p className="pc-inline-notice is-danger max-w-prose" role="alert" data-approvals="unavailable">
         The waiting requests could not be read. Calls under an “Ask me first” rule are refused until
         they can be; try again shortly.
       </p>
@@ -82,110 +102,181 @@ export function ApprovalsPanel({ items }: { items: PendingApprovalView[] | null 
       if (!result.error) router.refresh();
     });
 
-  return (
-    <div className="grid gap-4" data-approvals={items.length === 0 ? "empty" : "pending"}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">
-          {items.length === 0
-            ? "Nothing is waiting for you."
-            : `${items.length} ${items.length === 1 ? "request is" : "requests are"} waiting for you.`}
-        </p>
-        <button
-          type="button"
-          className="ghost inline-flex items-center gap-2"
-          onClick={() => router.refresh()}
-          data-action="refresh-approvals"
-        >
-          <RefreshCw aria-hidden="true" className="size-4" /> Refresh
-        </button>
-      </div>
+  const { waiting, answered } = partitionApprovals(items, outcomes);
 
-      {items.length === 0 ? (
-        <div className="rounded-xl border border-border bg-card p-6 text-sm leading-6 text-muted-foreground" data-approvals-help>
-          To be asked before an agent acts, open the agent, find its service access (GitHub, Discord,
-          Notion, Telegram…) and tick <strong>Ask me first before each write</strong>, or tick “Ask
-          me first” on one custom rule. Questions also go to your alert destination in Settings:
-          on Telegram with Approve and Deny buttons.
+  const renderRow = (item: PendingApprovalView, isAnswered: boolean) => {
+    const outcome = outcomes[item.id];
+    const holdClass =
+      item.hold === "tainted" || item.hold === "unchecked"
+        ? "pc-inline-notice is-warning"
+        : "pc-inline-notice";
+
+    return (
+      <li
+        key={item.id}
+        className={`pc-approval pc-approval-row${isAnswered ? " pc-approval-row--answered" : ""}`}
+        data-approval={item.id}
+        data-hold={item.hold ?? undefined}
+        data-state={outcome ? (outcome.ok ? "answered" : "error") : "pending"}
+      >
+        <div className="pc-approval-row__head">
+          <p className="pc-approval-row__who">
+            <a href={`/dashboard/agents/${encodeURIComponent(item.agentId)}`}>{item.agentName}</a>{" "}
+            <span className="pc-approval-row__what">asks to call {item.serviceLabel}</span>
+          </p>
+          <span className="pc-approval-row__when">
+            {now === null ? "Waiting" : ago(item.createdAt, now)}
+            {item.onTelegram ? " · also asked on Telegram" : ""}
+          </span>
         </div>
-      ) : (
-        <ul className="grid gap-3" aria-label="Requests waiting for approval">
-          {items.map((item) => {
-            const outcome = outcomes[item.id];
-            return (
-              <li
-                key={item.id}
-                className="pc-approval grid gap-3 rounded-xl border border-border bg-card p-4"
-                data-approval={item.id}
-                data-hold={item.hold ?? undefined}
-                data-state={outcome ? (outcome.ok ? "answered" : "error") : "pending"}
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <strong>
-                    <a href={`/dashboard/agents/${encodeURIComponent(item.agentId)}`}>{item.agentName}</a>{" "}
-                    <span className="font-normal text-muted-foreground">asks to call {item.serviceLabel}</span>
-                  </strong>
-                  <small className="text-muted-foreground">
-                    {now === null ? "Waiting" : ago(item.createdAt, now)}
-                    {item.onTelegram ? " · also asked on Telegram" : ""}
-                  </small>
-                </div>
-                {item.hold ? (
-                  <p className="pc-inline-notice">{item.hold === "cleared"
-                    ? "Held by the injection guard when it was asked. The hold has since been cleared; this request still waits for Approve or Deny."
-                    : item.hold === "tainted" ? HELD_TAINTED : item.hold === "unchecked" ? HELD_INCOMPLETE : HELD_UNKNOWN}</p>
-                ) : null}
-                {item.hold === "tainted" || item.hold === "unchecked" ? (
-                  <div className="grid gap-2">
-                    <button type="button" className="ghost justify-self-start" disabled={!mounted || pending} onClick={() => clear(item)} data-action="clear-hold">
-                      Clear the hold
-                    </button>
-                    <p className="text-sm text-muted-foreground">
-                      Clearing ends the hold for the agent’s next actions; this request still waits for Approve or Deny.
-                    </p>
-                    {clearErrors[item.id] ? (
-                      <p className="pc-approval__outcome pc-inline-notice is-danger" role="status">{clearErrors[item.id]}</p>
-                    ) : null}
-                  </div>
-                ) : null}
-                <code className="break-all text-sm" data-approval-request>
-                  {item.method} {item.path}
-                </code>
-                {item.preview ? (
-                  <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs" data-approval-preview>
-                    {item.preview}
-                  </pre>
-                ) : null}
-                {outcome ? (
-                  <p className={`pc-approval__outcome ${outcome.ok ? "pc-inline-notice is-success" : "pc-inline-notice is-danger"}`} role="status">
-                    {outcome.text}
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-2"
-                      disabled={!mounted || pending}
-                      onClick={() => answer(item.id, "approved", item.tool === true)}
-                      data-action="approve"
-                    >
-                      <Check aria-hidden="true" className="size-4" /> Approve
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost inline-flex items-center gap-2"
-                      disabled={!mounted || pending}
-                      onClick={() => answer(item.id, "denied", item.tool === true)}
-                      data-action="deny"
-                    >
-                      <X aria-hidden="true" className="size-4" /> Deny
-                    </button>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+
+        <code className="pc-approval-row__code" data-approval-request>
+          {item.method} {item.path}
+        </code>
+
+        {item.preview ? (
+          <pre className="pc-approval-row__preview" data-approval-preview>
+            {item.preview}
+          </pre>
+        ) : null}
+
+        {item.hold ? (
+          <p className={`${holdClass} max-w-prose`}>
+            {item.hold === "cleared"
+              ? "Held by the injection guard when it was asked. The hold has since been cleared; this request still waits for Approve or Deny."
+              : item.hold === "tainted"
+                ? HELD_TAINTED
+                : item.hold === "unchecked"
+                  ? HELD_INCOMPLETE
+                  : HELD_UNKNOWN}
+          </p>
+        ) : null}
+
+        {!isAnswered && (item.hold === "tainted" || item.hold === "unchecked") ? (
+          <div className="grid gap-2">
+            <button
+              type="button"
+              className="ghost justify-self-start"
+              disabled={!mounted || pending}
+              onClick={() => clear(item)}
+              data-action="clear-hold"
+            >
+              Clear the hold
+            </button>
+            <p className="max-w-prose text-sm text-muted-foreground">
+              Clearing ends the hold for the agent’s next actions; this request still waits for Approve or Deny.
+            </p>
+            {clearErrors[item.id] ? (
+              <p className="pc-approval__outcome pc-inline-notice is-danger max-w-prose" role="status">
+                {clearErrors[item.id]}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {outcome ? (
+          <p
+            className={`pc-approval__outcome max-w-prose ${outcome.ok ? "pc-inline-notice is-success" : "pc-inline-notice is-danger"}`}
+            role="status"
+          >
+            {outcome.text}
+          </p>
+        ) : (
+          <div className="pc-approval-row__actions">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5"
+              disabled={!mounted || pending}
+              onClick={() => answer(item.id, "approved", item.tool === true)}
+              data-action="approve"
+            >
+              <Check aria-hidden="true" className="size-4" /> Approve
+            </button>
+            <button
+              type="button"
+              className="ghost inline-flex items-center gap-1.5"
+              disabled={!mounted || pending}
+              onClick={() => answer(item.id, "denied", item.tool === true)}
+              data-action="deny"
+            >
+              <X aria-hidden="true" className="size-4" /> Deny
+            </button>
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  return (
+    <div className="grid gap-7" data-approvals={waiting.length === 0 ? "empty" : "pending"}>
+      <section className="pc-agent-group" aria-label="Waiting requests" data-approvals-section="waiting">
+        <div className="pc-approvals-bar pb-3">
+          <p className="pc-approvals-lead max-w-prose">
+            {waiting.length === 0
+              ? "Nothing is waiting for you."
+              : `${waiting.length} ${waiting.length === 1 ? "request is" : "requests are"} waiting for you.`}
+          </p>
+          <button
+            type="button"
+            className="ghost inline-flex items-center gap-2"
+            onClick={() => router.refresh()}
+            data-action="refresh-approvals"
+          >
+            <RefreshCw aria-hidden="true" className="size-4" /> Refresh
+          </button>
+        </div>
+
+        {waiting.length === 0 ? (
+          <p className="pc-approvals-note max-w-prose">
+            Questions also go to your alert destination in{" "}
+            <a href="/dashboard/settings#settings-alerts">Settings</a> (on Telegram, with Approve and Deny buttons).
+          </p>
+        ) : (
+          <ul className="pc-approval-list" aria-label="Requests waiting for approval">
+            {waiting.map((item) => renderRow(item, false))}
+          </ul>
+        )}
+      </section>
+
+      {answered.length > 0 ? (
+        <section className="pc-agent-group" aria-label="Answered requests" data-approvals-section="history">
+          <details className="pc-section pc-disclosure pc-disclosure--inline pc-disclosure--help" open>
+            <summary className="pc-disclosure__summary">
+              <span className="pc-disclosure__text">
+                <strong>Answered ({answered.length})</strong>
+              </span>
+              <ChevronDown aria-hidden="true" className="pc-disclosure__chevron" />
+            </summary>
+            <div className="pc-section__body">
+              <ul className="pc-approval-list" aria-label="Answered requests">
+                {answered.map((item) => renderRow(item, true))}
+              </ul>
+            </div>
+          </details>
+        </section>
+      ) : null}
+
+      <details className="pc-section pc-disclosure pc-disclosure--inline pc-disclosure--help" data-approvals-help>
+        <summary className="pc-disclosure__summary">
+          <span className="pc-disclosure__text">
+            <strong>How it works</strong>
+          </span>
+          <ChevronDown aria-hidden="true" className="pc-disclosure__chevron" />
+        </summary>
+        <div className="pc-section__body grid gap-3 text-sm leading-6 text-muted-foreground">
+          <p className="max-w-prose">
+            Requests held by a rule set to “Ask me first” or by the injection guard wait here for
+            your answer. Approving sends that exact request once; denying refuses it every time the
+            agent retries.
+          </p>
+          <p className="max-w-prose">
+            To be asked before an agent acts, open the agent, find its service access (GitHub,
+            Discord, Notion, Telegram…) and tick <strong>Ask me first before each write</strong>, or
+            tick “Ask me first” on one custom rule. Questions also go to your alert destination in
+            Settings: on Telegram with Approve and Deny buttons.
+          </p>
+        </div>
+      </details>
     </div>
   );
 }

@@ -23,8 +23,8 @@ const enc = new TextEncoder();
 // ── Driving the stream ──────────────────────────────────────────────────────
 
 /** Everything the stream emits, as one string. */
-async function pipe(chunks: readonly (string | Uint8Array)[], secrets = SECRETS, onRedact?: () => void): Promise<string> {
-  const t = redactingStream(secrets, onRedact);
+async function pipe(chunks: readonly (string | Uint8Array)[], secrets = SECRETS, onRedact?: () => void, contentType?: string): Promise<string> {
+  const t = redactingStream(secrets, onRedact, contentType);
   const writer = t.writable.getWriter();
   const reader = t.readable.getReader();
   const decoder = new TextDecoder();
@@ -737,7 +737,7 @@ describe("holding is bounded", () => {
   });
 });
 
-describe("a stream it does not recognize gets exactly the byte-level masking it had", () => {
+describe("recognized framing and byte-level fallbacks", () => {
   /** The byte-only stream is the reference: same output after every single write. */
   const sameAsBytesOnly = async (chunks: readonly (string | Uint8Array)[]) => {
     const steps = await stepPipe(chunks);
@@ -785,16 +785,62 @@ describe("a stream it does not recognize gets exactly the byte-level masking it 
     await sameAsBytesOnly(chatContent(cut("An ordinary answer, nothing to see.", 4)));
   });
 
-  // Ollama's native stream is newline-delimited JSON, not SSE: byte-level only, as before.
-  it("NDJSON is not followed: a split key there is a documented limit", async () => {
-    const lines = cut(ANT, 7).map((p) => `${JSON.stringify({ model: "llama3", message: { role: "assistant", content: p }, done: false })}\n`);
-    expect((await sameAsBytesOnly(lines)).slice(0, -1)).toEqual(lines);
+  it.each(["chat", "generate", "thinking"])("joins Ollama %s text across five NDJSON lines", async (shape) => {
+    const pieces = cut("ab/CD9xYzQ", 2);
+    const lines = pieces.map((p) => JSON.stringify(shape === "generate" ? { response: p } : { message: { [shape === "thinking" ? "thinking" : "content"]: p } }) + "\n");
+    const raw = await pipe(recut(lines.join(""), rng(77), 7), secretsToRedact("ab/CD9xYzQ"), undefined, "application/x-ndjson");
+    const joined = raw.trim().split("\n").map((l) => {
+      const e = JSON.parse(l);
+      return shape === "generate" ? e.response : e.message[shape === "thinking" ? "thinking" : "content"];
+    }).join("");
+    // A two-character trickle may release the first two chars before HOLD_FROM=4.
+    expect(joined).not.toContain("ab/CD9xYzQ");
+    expect(joined).toContain(MARK);
   });
 
-  // SSE, but no `delta`: nothing here says which strings a client joins.
-  it("SSE without a delta is not followed: a split key there is a documented limit", async () => {
-    const lines = cut(ANT, 7).map((p) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: p }] } }] })}\n\n`);
-    expect((await sameAsBytesOnly(lines)).slice(0, -1)).toEqual(lines);
+  // Automated security review of the merge (2026-11-25): /api/generate with thinking on
+  // streams a TOP-LEVEL `thinking` beside `response`, not message.thinking.
+  it("joins Ollama generate's top-level thinking across five NDJSON lines", async () => {
+    const lines = cut("ab/CD9xYzQ", 2).map((p) => JSON.stringify({ model: "qwen3", thinking: p, response: "", done: false }) + "\n");
+    const raw = await pipe(recut(lines.join(""), rng(78), 7), secretsToRedact("ab/CD9xYzQ"), undefined, "application/x-ndjson");
+    const joined = raw.trim().split("\n").map((l) => JSON.parse(l).thinking).join("");
+    expect(joined).not.toContain("ab/CD9xYzQ");
+    expect(joined).toContain(MARK);
+  });
+
+  it("redacts keys in alternating Gemini thought and answer lanes per candidate", async () => {
+    const key = "Ab9Cd8Ef7Gh6Ij5Kl4Mn3Op2";
+    const pieces = cut(key, 5);
+    const lines = pieces.map((text, i) => {
+      const candidates = [0, 1].map(index => ({ index, content: { parts: [
+        { text: index === 0 ? text : `other${i}`, thought: true },
+        { text: index === 0 ? text : `other${i}` },
+      ] } }));
+      return `data: ${JSON.stringify({ candidates: i % 2 ? candidates.reverse() : candidates })}\n\n`;
+    });
+    const out = events(await pipe(lines, secretsToRedact(key)));
+    for (const thought of [true, false]) {
+      const lane = (index: number) => out.flatMap(e => e.candidates
+        .filter((c: any) => c.index === index).flatMap((c: any) => c.content.parts
+          .filter((p: any) => (p.thought === true) === thought).map((p: any) => p.text))).join("");
+      expect(lane(0)).not.toContain(key);
+      expect(lane(0)).toContain(MARK);
+      expect(lane(1)).toBe(pieces.map((_, i) => `other${i}`).join(""));
+    }
+  });
+
+  it("joins Gemini text across events, per candidate index even when array order changes", async () => {
+    const pieces = cut(ANT, 7);
+    const lines = pieces.map((text, i) => {
+      const candidates = [{ index: 0, content: { parts: [{ text }] } }, { index: 1, content: { parts: [{ text: `other${i}` }] } }];
+      return `data: ${JSON.stringify({ candidates: i % 2 ? candidates.reverse() : candidates })}\n\n`;
+    });
+    const out = events(await pipe(lines));
+    const joined = (index: number) => out.flatMap((e) => e.candidates.filter((c: any) => c.index === index).flatMap((c: any) => c.content.parts.map((p: any) => p.text))).join("");
+    expect(joined(0)).toBe(MARK);
+    expect(joined(1)).toBe(pieces.map((_, i) => `other${i}`).join(""));
+    const dealt = pieces.map((text, i) => `data: ${JSON.stringify({ candidates: [{ index: i % 2, content: { parts: [{ text }] } }] })}\n\n`);
+    expect(await pipe(dealt)).toBe(dealt.join("")); // Separate candidates are separate client strings.
   });
 
   // SSE clients join data lines with a newline before parsing JSON.
@@ -892,6 +938,140 @@ describe("fuzz", () => {
       // No needle in the text: not one byte changes. A needle: it was replaced.
       if (SECRETS.some((needle) => text.includes(needle))) expect(joined, context).toContain(MARK);
       else expect(raw, context).toBe(input.join(""));
+    }
+  });
+});
+
+// Escapes must be inspected even where the joiner does not parse JSON, including
+// oversized lines. Every network cut below lands inside an escape sequence.
+describe("escaped spellings in every streamed body", () => {
+  const key = "ab/CD9xYzQ";
+  const secrets = secretsToRedact(key);
+  const shapes = [
+    ["Anthropic start", (value: string) => `event: content_block_start\ndata: {"content_block":{"text":"${value}"}}\n\n`],
+    ["Responses completed", (value: string) => `data: {"type":"response.completed","response":{"output":[{"content":[{"text":"${value}"}]}]}}\n\n`],
+    ["SSE error", (value: string) => `event: error\ndata: {"error":{"message":"${value}"}}\n\n`],
+    ["embeddings", (value: string) => `{"data":[{"embedding":[0.1]}],"note":"${value}"}`],
+    ["Ollama", (value: string) => `{"message":{"content":"${value}"}}\n`],
+    ["svc SSE", (value: string) => `data: {"token":"${value}"}\n\n`],
+    ["non-JSON content type", (value: string) => `upstream echo ${value} end`],
+    ["oversized SSE", (value: string) => `data: {"padding":"${"!".repeat(1_050_000)}","token":"${value}"}\n\n`],
+  ] as const;
+  const unicode = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  const spellings = [
+    [...key].map(unicode).join(""),
+    [...key].map((c, i) => i % 2 ? c : unicode(c)).join(""),
+    unicode(key[0]!) + key.slice(1).replaceAll("/", "\\/"),
+  ];
+  const cases = shapes.flatMap(([name, shape]) => spellings.map((spelling, i) => ({
+    name, encoding: ["full Unicode", "partial Unicode", "Unicode and escaped slash"][i]!, shape, spelling,
+  })));
+  it.each(cases)("catches $encoding in $name", async ({ shape, spelling }) => {
+    let reports = 0;
+    const body = shape(spelling);
+    const chunks = body.split(/(?<=\\u[0-9a-f]{2})|(?<=\\)(?=\/)/i);
+    const raw = await pipe(chunks, secrets, () => reports++);
+    expect(raw === shape(MARK), "only the matched original span changes").toBe(true);
+    expect(reports).toBe(1);
+    if (body.startsWith("data:") || body.startsWith("event:")) events(raw);
+    else if (body.startsWith("{")) JSON.parse(raw);
+  });
+  it.each(shapes)("keeps no-key %s bytes, including literal backslash-u and unrelated escapes", async (name, shape) => {
+    const body = shape("ordinary \\u0068ello \\/ \\\\u0061 \\u0022 \\u005c");
+    expect(await pipe(recut(body, rng(66), 8192), secrets, undefined, name === "Ollama" ? "application/x-ndjson" : undefined)).toBe(body);
+  });
+
+  it("ordinary Gemini and NDJSON frames leave on the same write as byte-only output", async () => {
+    for (const contentType of [undefined, "application/x-ndjson"]) {
+      const lines = contentType ? ["{\"message\":{\"content\":\"hello\"}}\n", "{\"response\":\" world\"}\n"] : ['data: {"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}\n\n'];
+      const make: typeof redactingStream = (secrets, report) => redactingStream(secrets, report, contentType);
+      expect(await stepPipe(lines, secrets, undefined, make)).toEqual(await stepPipe(lines, secrets, undefined, redactingByteStream));
+    }
+  });
+
+  it.each(["escapes", "NDJSON", "Gemini"])("%s inspection grows linearly through a 2 MB stream", async (shape) => {
+    const ordinary = "plain \\u0068ello \\/ \\\\u0061";
+    const frame = shape === "NDJSON" ? `{"message":{"content":"${ordinary}"}}\n`
+      : shape === "Gemini" ? `data: {"candidates":[{"content":{"parts":[{"text":"${ordinary}"}]}}]}\n\n`
+      : ordinary + "\n";
+    const unit = frame.repeat(256);
+    const contentType = shape === "NDJSON" ? "application/x-ndjson" : undefined;
+    const measure = async (count: number) => {
+      const times: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const start = performance.now();
+        const out = await pipe(Array(count).fill(unit), secrets, undefined, contentType);
+        expect(out.length).toBe(count * unit.length);
+        times.push(performance.now() - start);
+      }
+      return times.sort((a, b) => a - b)[1]!;
+    };
+    const smallCount = Math.ceil(262_144 / unit.length);
+    await pipe([unit], secrets, undefined, contentType);
+    const small = await measure(smallCount);
+    const large = await measure(smallCount * 8);
+    console.info(`${shape} stream linearity: ${smallCount * unit.length} bytes ${small.toFixed(1)} ms; ${smallCount * 8 * unit.length} bytes ${large.toFixed(1)} ms; ratio ${(large / small).toFixed(2)}`);
+    expect(large / Math.max(small, 1)).toBeLessThan(14);
+  });
+});
+
+it("never replaces only the interior of a JSON escape when its raw bytes resemble a key", async () => {
+  const input = '{"text":"\\u0061x"}';
+  const raw = await pipe([input], secretsToRedact("u0061x"));
+  expect(() => JSON.parse(raw)).not.toThrow();
+  expect(JSON.parse(raw).text).toBe(MARK);
+});
+
+it.each(['ab"CD9', 'ab\\CD9', 'ab🔑CD9', 'ab日本CD9'])("handles escaped key characters in %j with one-byte chunks", async (key) => {
+  let spelling = "";
+  for (let i = 0; i < key.length; i++) spelling += `\\u${key.charCodeAt(i).toString(16).padStart(4, "0")}`;
+  const input = `{"text":"${spelling}"}`;
+  const out = await pipe(cut(input, 1), secretsToRedact(key));
+  expect(JSON.parse(out).text).toBe(MARK);
+});
+
+it("does not retain an unbounded run of escaped, already-masked key copies", async () => {
+  const escaped = [...ANT].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+  const chunk = escaped.repeat(100);
+  const steps = await stepPipe(Array(6).fill(chunk));
+  // Once 256 KiB is reached, even a continuous masked run must begin leaving.
+  expect(steps.slice(0, 5).join("")).toContain(MARK);
+  expect(steps.join("")).toBe(MARK);
+});
+
+it.each(["application/x-ndjson", "text/event-stream"])("uses the existing stale-event and 256 KiB release bounds for %s", async (contentType) => {
+  const frame = (text: string) => contentType === "application/x-ndjson"
+    ? JSON.stringify({ response: text }) + "\n"
+    : `data: ${JSON.stringify({ candidates: [{ index: 0, content: { parts: [{ text }] } }] })}\n\n`;
+  const other = (padding: string) => contentType === "application/x-ndjson"
+    ? JSON.stringify({ note: padding }) + "\n" : `data: ${JSON.stringify({ note: padding })}\n\n`;
+  const make: typeof redactingStream = (secrets, report) => redactingStream(secrets, report, contentType);
+  for (const padding of ["", "!".repeat(40_000)]) {
+    const input = [frame("see sk-ant-"), ...Array(40).fill(other(padding))];
+    const steps = await stepPipe(input, SECRETS, undefined, make);
+    const releasedAt = steps.findIndex((part) => part.includes("see sk-ant-"));
+    expect(releasedAt).toBeGreaterThan(0);
+    expect(releasedAt).toBeLessThanOrEqual(padding ? 7 : 33);
+    expect(steps.join("")).toBe(input.join(""));
+  }
+});
+
+// Claude's review (2026-11-25): every single network cut, not chosen ones. The key is
+// fully \u-escaped inside SSE, NDJSON and plain JSON; for each cut
+// position the body is split in two, and what a client decodes must hold no key.
+describe("an escaped key survives no cut position", () => {
+  const escaped = [...ANT].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+  const bodies: Array<[string, string, string | undefined]> = [
+    ["SSE error event", `event: error\ndata: {"type":"error","error":{"message":"bad key ${escaped} given"}}\n\n`, undefined],
+    ["plain JSON byte stage", `{"error":"bad key ${escaped} given"}`, "application/json"],
+    ["Ollama NDJSON line", `{"model":"llama3","message":{"role":"assistant","content":"key ${escaped} here"},"done":false}\n`, "application/x-ndjson"],
+  ];
+  it.each(bodies)("%s", async (_name, body, contentType) => {
+    for (let p = 1; p < body.length; p++) {
+      const out = await pipe([body.slice(0, p), body.slice(p)], SECRETS, undefined, contentType);
+      const json = out.replace(/^event: error\ndata: /, "").trim();
+      const decoded = JSON.stringify(JSON.parse(json));
+      expect(leak(decoded) ?? leak(out), `cut at ${p}`).toBeNull();
     }
   });
 });

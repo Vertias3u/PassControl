@@ -10,7 +10,6 @@ import { notFound } from "next/navigation";
 // Rendered per request, notFound() here draws the same app/not-found.tsx with this
 // request's nonce. Making not-found.tsx itself dynamic would make every page in the
 // app dynamic, the homepage and the guides included.
-export const runtime = "edge";
 export const dynamic = "force-dynamic";
 
 // After hydration the browser shows the title of the route that called notFound(), not

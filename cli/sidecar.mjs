@@ -324,7 +324,7 @@ export function createSidecar({
         continue;
       }
       const answered = await response.json().catch(() => ({}));
-      if (response.status === 409) return { state: "refused" };
+      if (response.status === 409) return { state: "refused", effect: answered?.effect };
       if (response.status === 413) return { state: "too_large" };
       if (response.status !== 200) return { state: "unavailable" };
       if (["approved", "denied", "full"].includes(answered?.state)) return { state: answered.state };
@@ -668,7 +668,8 @@ export function createSidecar({
           // just failed) puts a held tool to the gateway's own taint, whatever the cached
           // "clear" says: an agent that floods /self straight after reading an injection
           // must not outrun its taint (cloud review 2026-11-03, SC-B). The gateway then
-          // decides: no taint there answers `not_ask_owner`, and the tool goes.
+          // decides: no taint there answers `not_ask_owner`; the tool gate also
+          // confirms its rule verdict agrees before letting the tool go.
           const unconfirmed = stopGate.injectionHoldMode() && heldUnderTaint(input.tool_name) && highVersion > readHighVersion;
           tool = await toolGate.decide(input, stopGate.toolRules(), hookTimeoutS(req.url), unconfirmed ? "tainted" : stopGate.injection(), memoryCustody.state(input.session_id));
         } catch {
@@ -936,22 +937,43 @@ export function createSidecar({
   // sees the gateway's real answer, including a refusal where `local` is off.
   const ollamaServer = http.createServer(async (req, res) => {
     if (refuseBrowserCaller(req, res, ollamaServer.address()?.port)) return;
-    if (!String(req.url ?? "").startsWith("/")) {
+    const target = String(req.url ?? "");
+    if (!target.startsWith("/") || target.startsWith("//") || target.startsWith("/\\")) {
       req.resume();
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "ollama_listener_absolute_form", message: "This port serves Ollama's API for the local provider only; it is not a proxy." }));
       return;
     }
-    const url = new URL(req.url, "http://ollama.invalid");
+    let url;
+    try {
+      url = new URL(target, "http://ollama.invalid");
+    } catch {
+      req.resume();
+      answer(res, 400, "bad_request_target", "PassControl could not parse that request target.");
+      return;
+    }
     const probe = url.pathname === "/";
     const mapped = `/api/v1/local${probe ? "/api/version" : url.pathname}${probe ? "" : url.search}`;
     const method = probe ? "GET" : req.method;
     const startedAt = Date.now();
     let watch = null;
     try {
-      const body = probe ? null : await readBody(req);
+      // The same two checks the main listener runs (whole-repo review 2026-11-25, Gemini
+      // b1): a planted decoy presented here trips the wire instead of being stripped, and
+      // in withhold mode pending memory is cut from a local model call too.
+      const decoy = tripwires ? decoyInHeaders(req.headers, tripwireDigests, isStripped) : null;
+      if (decoy) {
+        req.resume();
+        await tripwires.used(decoy, recentTools());
+        feed.record({ outcome: "denied", code: "invalid_credential", status: 401, lineage: lineageOf(req.headers), startedAt });
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_credential" }));
+        return;
+      }
+      const read = probe ? null : await readBody(req);
       if (probe) req.resume();
-      watch = watchCall(req, mapped, body, startedAt);
+      watch = watchCall(req, mapped, read, startedAt);
+      const body = read === null ? null : (await memoryCustodyOfRequest(req, read)) ?? read;
       const upstream = await visas.fetchWithVisa((visa) => fetchUpstream({ method, headers: req.headers }, mapped, body, visa));
       if (req.method === "HEAD") {
         watch?.call.settle({ outcome: upstream.status < 400 ? "boarded" : "error", status: upstream.status, ttfb: Date.now() - startedAt });

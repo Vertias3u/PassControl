@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { retryOnDeadlock } from "./db-deadlock-retry";
  * transaction that is always rolled back, with 0078 applied INSIDE it.
  * SKIPS only when the database is unreachable.
  */
-const CONTAINER = process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
+const CONTAINER = process.env.TEST_DB_CONTAINER ?? process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
 const MIGRATION_PATH = new URL("../db/migrations/0078_workspace_alerts.sql", import.meta.url);
 const MIGRATION = existsSync(MIGRATION_PATH) ? readFileSync(MIGRATION_PATH, "utf8") : "select 'migration 0078 missing'::int;";
 
@@ -33,7 +34,7 @@ function tryPsql(sql: string): { ok: boolean; out: string } {
   return retryOnDeadlock(() => tryPsqlOnce(sql));
 }
 
-const up = tryPsql("select 1 from public.users limit 1;").ok;
+const up = databaseGate({ reachable: tryPsql("select 1 from public.users limit 1;").ok, target: `${CONTAINER}/postgres` });
 const when = up ? it : it.skip;
 
 // Fake, and split so secret scanners do not block a push over it.

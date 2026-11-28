@@ -13,11 +13,13 @@ import { PolicyShadowPanel } from "@/components/PolicyShadowPanel";
 import { SenderProofPanel } from "@/components/SenderProofPanel";
 import { PassportLifecycle } from "@/components/PassportLifecycle";
 import { BreakGlassPanel } from "@/components/BreakGlassPanel";
+import { ChevronDown } from "lucide-react";
 import { DashboardShell } from "@/components/dashboard/DashboardShell";
-import { StatusPill, type StatusType } from "@/components/StatusPill";
 import { DirectAgentKeyPanel } from "@/components/DirectAgentKeyPanel";
 import { AgentSetupPanel } from "@/components/AgentSetupPanel";
 import { AgentRevokeControl } from "@/components/AgentRevokeControl";
+import { AgentBudgetEdit } from "@/components/AgentBudgetEdit";
+import { readBudgetEditorAgent } from "./budget-editor-data";
 import { AgentOperatingHeader } from "@/components/AgentOperatingHeader";
 import { serviceClient } from "@/lib/supabase";
 import { SectionHeader } from "@/components/dashboard/SectionHeader";
@@ -97,10 +99,7 @@ function AgentPolicySummary({ policy }: { policy: AgentPolicyView }) {
     <section className="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-            Capability controls
-          </p>
-          <h2 className="mt-2 text-lg font-bold text-foreground">Policy rules</h2>
+          <h2 className="m-0 text-lg font-semibold text-foreground">Policy rules</h2>
         </div>
         <span className="rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-semibold text-muted-foreground">
           Read-only
@@ -232,6 +231,7 @@ export default async function AgentPassportPage({
   const keyCustodyExpectation = passport.agent.passportId
     ? await readKeyCustodyExpectation(db, user.id)
     : null;
+  const budgetEditorAgent = await readBudgetEditorAgent(db, user.id, id);
   const passportWithSourceSignals = { ...passport, sourceSignals };
   // Where "Ask me first" questions also go, for what the access editor says.
   // RLS scopes the read; a database without 0078 errors, which reads as unknown.
@@ -283,48 +283,97 @@ export default async function AgentPassportPage({
     injectionGuardOn || (injectionFindings.state === "ok" && injectionFindings.rows.length > 0);
   const hasToolDecisions = toolDecisions.state === "ok" && toolDecisions.rows.length > 0;
 
-  // The section nav's three groups. Operate is the identity's live status, and
-  // break glass is temporary access, so neither needs a group of its own.
+  const activeDirectKeys = passport.directKeys.filter(
+    (key) => !key.revokedAt && !(key.expiresAt && Date.parse(key.expiresAt) <= Date.now())
+  ).length;
+  const latestAuthAt = latestActivityAt(
+    passport.agent.lastEntryAt,
+    passport.lastRecordedAuthentication?.recordedAt
+  );
+  const hasAnyAccess =
+    passport.visas.length > 0 ||
+    serviceAccess.some(({ access }) => access.state === "ok" && access.allow.length > 0);
+  // Show setup panels in full only while setup is still incomplete based on
+  // facts already loaded for this agent; otherwise fold them into a disclosure.
+  const setupIncomplete =
+    passport.agent.status !== "revoked" &&
+    (!latestAuthAt || (!passport.agent.passportId && activeDirectKeys === 0) || !hasAnyAccess);
+
+  const setupPanels = (
+    <>
+      {/* With the key's own lifecycle, not with policy: this is a fact about
+          where the private half lives, and — unlike everything around it —
+          one this server can only ever repeat, never check. */}
+      {passport.agent.passportId ? (
+        <KeyStoragePanel
+          expectation={keyCustodyExpectation?.expectation ?? null}
+          view={toDeclaredKeyStorageView(declaredKeyStorage, latestAuthAt)}
+        />
+      ) : null}
+      {passport.agent.passportId || passport.directKeys.length > 0 ? (
+        <AgentSetupPanel
+          passportId={passport.agent.passportId}
+          agentId={passport.agent.id}
+          agentName={passport.agent.name}
+          status={passport.agent.status}
+          scopes={passport.visas}
+          keys={passport.directKeys}
+        />
+      ) : null}
+      <DirectAgentKeyPanel
+        agentId={passport.agent.id}
+        agentName={passport.agent.name}
+        status={passport.agent.status}
+        keys={passport.directKeys}
+      />
+    </>
+  );
+
+  // The section nav's three 2.0 verb groups: Hold, Watch, Prove.
+  // Every section id is unchanged so refusal messages, the fleet table, and
+  // the services page deep-link cleanly.
   const navGroups: AgentNavGroup[] = [
     {
-      id: "identity",
-      label: "Identity",
+      id: "hold",
+      label: "Hold",
       links: [
         { href: "#agent-operate", label: "Status" },
-        { href: "#agent-overview", label: "Overview" },
-        { href: "#agent-identity", label: "Credentials" },
-        ...(passport.directKeys.length > 0 ? [{ href: "#agent-setup" as const, label: "Setup" }] : []),
-        ...(passport.agent.passportId ? [{ href: "#agent-workers" as const, label: "Workers", ariaLabel: "Delegated workers" }] : []),
-      ],
-    },
-    {
-      id: "access",
-      label: "Access",
-      links: [
+        { href: "#agent-access", label: "Scopes" },
         { href: "#agent-policy", label: "Policy" },
+        { href: "#agent-tool-rules", label: "Tool rules", ariaLabel: "Claude Code tool rules" },
         ...serviceAccess.map(({ label, display }) => ({
           href: `#${display.sectionId}` as const,
           label,
           ariaLabel: `${label} access`,
         })),
-        { href: "#agent-tool-rules", label: "Tool rules", ariaLabel: "Claude Code tool rules" },
-        { href: "#agent-policy-lab", label: "Lab", ariaLabel: "Policy lab" },
+        { href: "#agent-policy-lab", label: "Policy lab", ariaLabel: "Policy lab" },
         { href: "#agent-emergency", label: "Break glass", ariaLabel: "Temporary access (break glass)" },
+        ...(passport.agent.passportId || passport.directKeys.length > 0 ? [{ href: "#agent-setup" as const, label: "Setup" }] : []),
       ],
     },
     {
-      id: "record",
-      label: "Record",
+      id: "watch",
+      label: "Watch",
       links: [
         { href: "#agent-activity", label: "Activity" },
         ...(hasReported ? [{ href: "#agent-reported" as const, label: "Reported", ariaLabel: "Calls reported by Claude Code" }] : []),
         ...(hasToolDecisions
           ? [{ href: "#agent-tool-decisions" as const, label: "Tool log", ariaLabel: "What the tool rules decided" }]
           : []),
+        ...(passport.agent.passportId ? [{ href: "#agent-workers" as const, label: "Workers", ariaLabel: "Delegated workers" }] : []),
         ...(hasInjectionSection
           ? [{ href: "#agent-injection" as const, label: "Injection", ariaLabel: "Possible injection tells in tool output" }]
           : []),
         { href: "#agent-trace", label: "Trace", ariaLabel: "Decision trace" },
+      ],
+    },
+    {
+      id: "prove",
+      label: "Prove",
+      links: [
+        { href: "#agent-overview", label: "Passport" },
+        { href: "#agent-identity", label: "Identity" },
+        { href: "#agent-sender-proof", label: "Sender proof" },
       ],
     },
   ];
@@ -334,19 +383,8 @@ export default async function AgentPassportPage({
       userId={user.id}
       showBetaOperator={operatorEmails().has(user.email?.trim().toLowerCase() ?? "")}
       active="fleet"
-      eyebrow="Agent workspace"
+      eyebrow=""
       title={passport.agent.name || "Unnamed agent"}
-      description={
-        <span className="pc-agent-header-meta">
-          <StatusPill status={passport.agent.status as StatusType} />
-          {passport.agent.passportId ? (
-            <code title={passport.agent.passportId}>{passport.agent.passportId.slice(0, 18)}…</code>
-          ) : (
-            <code>Direct Agent Key identity</code>
-          )}
-          {passport.breakGlass ? <strong>Temporary elevation active</strong> : null}
-        </span>
-      }
       actions={
         <Link href="/dashboard#fleet" className="pc-back-link">
           ← Back to fleet
@@ -354,12 +392,9 @@ export default async function AgentPassportPage({
       }
       contentClassName="pc-agent-content"
     >
-        {/* Three fixed groups with one sub-row (components/dashboard/AgentSectionNav).
-            Every section id is unchanged: refusal messages, the fleet table and
-            the services page deep-link to them. */}
-        <AgentSectionNav groups={navGroups} />
         <HashLanding />
 
+        {/* First screen: one calm header block answering "is this agent OK, and what can I change?" */}
         <AgentOperatingHeader
           serviceAccess={serviceAccess.map(({ label, access }) => ({
             label,
@@ -369,171 +404,269 @@ export default async function AgentPassportPage({
           agentName={passport.agent.name}
           status={passport.agent.status}
           hasPassport={Boolean(passport.agent.passportId)}
-          activeDirectKeys={passport.directKeys.filter((key) => !key.revokedAt && !(key.expiresAt && Date.parse(key.expiresAt) <= Date.now())).length}
+          passportId={passport.agent.passportId}
+          breakGlassActive={Boolean(passport.breakGlass)}
+          activeDirectKeys={activeDirectKeys}
           scopes={passport.visas}
+          budgetEdit={budgetEditorAgent ? <AgentBudgetEdit agent={budgetEditorAgent} /> : <span className="text-xs text-muted-foreground">Budget editor unavailable</span>}
           budgets={passport.budgets}
           visaTtlSeconds={visaTtlSeconds()}
           passportSecretExposedAt={passportSecretExposedAt}
         />
-        <AgentRevokeControl agentId={passport.agent.id} status={passport.agent.status} />
-        {pauseState ? (
-          <AgentPauseControl
-            agentId={passport.agent.id}
-            percent={pauseState.percent}
-            reached={pauseState.line ? pauseReached(pauseState.line) : null}
-            liftedUntil={pauseState.liftedUntil}
-            liftUnknown={pauseState.liftUnknown}
-            switchTo={pauseState.switchTo}
-          />
-        ) : null}
-        <section id="agent-overview" className="scroll-mt-40">
-        <div id="agent-identity" className="scroll-mt-40">
-        <AgentPassport
-          passport={passportWithSourceSignals}
-          services={serviceAccess
-            .filter(({ access }) => access.state === "ok" && access.allow.length > 0)
-            .map(({ label }) => label)}
-          visaTtlSeconds={visaTtlSeconds()}
-        />
-        </div>
-        </section>
-        {/* Directly under the passport itself: expiry and rotation are facts
-            about this key, not about what it is allowed to reach. */}
-        {passport.agent.passportId ? <div id="agent-lifecycle" className="scroll-mt-40">
-        <PassportLifecycle
-          agentId={passport.agent.id}
-          status={passport.agent.status}
-          expiresAt={passport.agent.expiresAt}
-          previousPassportId={passport.agent.previousPassportId}
-          previousValidUntil={passport.agent.previousValidUntil}
-          currentPassportId={passport.agent.passportId}
-          visaTtlSeconds={visaTtlSeconds()}
-        />
-        </div> : null}
-        {/* With the key's own lifecycle, not with policy: this is a fact about
-            where the private half lives, and — unlike everything around it —
-            one this server can only ever repeat, never check. */}
-        {passport.agent.passportId ? (
-          <KeyStoragePanel
-            expectation={keyCustodyExpectation?.expectation ?? null}
-            view={toDeclaredKeyStorageView(
-              declaredKeyStorage,
-              latestActivityAt(
-                passport.agent.lastEntryAt,
-                passport.lastRecordedAuthentication?.recordedAt
-              )
-            )}
-          />
-        ) : null}
-        {/* Direct Agent Key agents only: a passport worker connects through the
-            SDK or sidecar configured at issuance, which this view does not
-            rebuild. Above the key list because reconnecting is the common
-            visit and replacing a lost key is the exception. */}
-        {passport.directKeys.length > 0 ? (
-          <AgentSetupPanel
-            agentId={passport.agent.id}
-            agentName={passport.agent.name}
-            status={passport.agent.status}
-            scopes={passport.visas}
-            keys={passport.directKeys}
-          />
-        ) : null}
-        <DirectAgentKeyPanel
-          agentId={passport.agent.id}
-          agentName={passport.agent.name}
-          status={passport.agent.status}
-          keys={passport.directKeys}
-        />
-        {/* With identity: a worker acts under a narrower slice of this agent's passport. */}
-        {passport.agent.passportId ? (
-          <div id="agent-workers" className="scroll-mt-40">
-            <WorkersPanel agentId={passport.agent.id} delegations={delegations} />
-          </div>
-        ) : null}
-        <div id="agent-policy" className="scroll-mt-40">
-        <AgentPolicySummary policy={passport.policy} />
-        </div>
-        {/* Beside the live policy, but not part of it: these rules ARE the scope
-            of a service call, and nothing in the policy above applies to one. */}
-        {serviceAccess.map(({ service, label, display, access }) => (
-          <section key={service} id={display.sectionId} className="pc-section scroll-mt-40">
-            <SectionHeader
-              eyebrow="Service access"
-              title={`${label} access`}
-              icon={<ServiceLogo service={service} />}
-              description={display.accessDescription}
-            />
-            <div className="pc-section__body">
-              <AgentServiceAccess
+
+        {/* Three real tabs (Hold / Watch / Prove) with one sub-row (components/dashboard/AgentSectionNav).
+            Every section id is unchanged and all panels stay mounted in the DOM so refusal messages,
+            the fleet table and the services page deep-link cleanly. */}
+        <AgentSectionNav
+          groups={navGroups}
+          panels={{
+            hold: (
+        <section className="pc-agent-group" aria-labelledby="agent-group-hold">
+          <header className="pc-agent-group__header">
+            <h2 id="agent-group-hold" className="pc-agent-group__title">Hold</h2>
+            <p className="pc-agent-group__subtitle">
+              Limits, scopes, tool rules, stop controls, and setup.
+            </p>
+          </header>
+          <div className="pc-agent-group__rows">
+            {pauseState ? (
+              <AgentPauseControl
                 agentId={passport.agent.id}
-                service={service}
-                serviceLabel={label}
-                ruleShape={ruleShapeFor(service)}
-                initialAllow={access.state === "ok" ? access.allow : []}
-                initialCap={access.state === "ok" ? access.maxRequestsPerHour : null}
-                state={access.state}
-                tokenStored={access.state === "unavailable" ? null : access.tokenStored}
-                alertDestination={alertDestination}
+                percent={pauseState.percent}
+                reached={pauseState.line ? pauseReached(pauseState.line) : null}
+                liftedUntil={pauseState.liftedUntil}
+                liftUnknown={pauseState.liftUnknown}
+                switchTo={pauseState.switchTo}
+              />
+            ) : null}
+            <AgentPassport
+              userId={user.id}
+              part="hold"
+              passport={passportWithSourceSignals}
+              services={serviceAccess
+                .filter(({ access }) => access.state === "ok" && access.allow.length > 0)
+                .map(({ label }) => label)}
+              visaTtlSeconds={visaTtlSeconds()}
+            />
+            <div id="agent-policy" className="scroll-mt-40">
+              <AgentPolicySummary policy={passport.policy} />
+            </div>
+            {/* Not part of the policy either: what the sidecar lets Claude Code's tools do
+                on a Pro/Max login, where the gateway never sees them (0085). */}
+            <section id="agent-tool-rules" className="pc-section scroll-mt-40">
+              <SectionHeader
+                title="Claude Code tool rules"
+                description="Which tools this agent may run on your machine when Claude Code is signed in with a Claude Pro or Max plan."
+              />
+              <div className="pc-section__body">
+                <AgentToolRules agentId={passport.agent.id} read={toolRules} alertDestination={alertDestination} />
+              </div>
+            </section>
+            {/* Beside the live policy, but not part of it: these rules ARE the scope
+                of a service call, and nothing in the policy above applies to one.
+                Services with no rules fold into a disclosure so Hold stays compact;
+                deep links (#agent-services-*) open them automatically. */}
+            {serviceAccess.map(({ service, label, display, access }) => {
+              const serviceBody = (
+                <div className="pc-section__body">
+                  <AgentServiceAccess
+                    agentId={passport.agent.id}
+                    service={service}
+                    serviceLabel={label}
+                    ruleShape={ruleShapeFor(service)}
+                    initialAllow={access.state === "ok" ? access.allow : []}
+                    initialCap={access.state === "ok" ? access.maxRequestsPerHour : null}
+                    state={access.state}
+                    tokenStored={access.state === "unavailable" ? null : access.tokenStored}
+                    alertDestination={alertDestination}
+                  />
+                </div>
+              );
+              const folded = access.state === "ok" && access.allow.length === 0;
+              if (folded) {
+                const tokenMissing = access.tokenStored === false;
+                return (
+                  <details key={service} id={display.sectionId} className="pc-section pc-disclosure scroll-mt-40">
+                    <summary className="pc-disclosure__summary">
+                      <span className="pc-disclosure__text">
+                        <strong className="pc-disclosure__title-row">
+                          <ServiceLogo service={service} />
+                          <span>{label} access</span>
+                        </strong>
+                        <small>{tokenMissing ? "No token stored · Set up" : `No rules configured · ${display.accessDescription}`}</small>
+                      </span>
+                      <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+                    </summary>
+                    {serviceBody}
+                  </details>
+                );
+              }
+              return (
+                <section key={service} id={display.sectionId} className="pc-section scroll-mt-40">
+                  <SectionHeader
+                    title={`${label} access`}
+                    icon={<ServiceLogo service={service} />}
+                    description={display.accessDescription}
+                  />
+                  {serviceBody}
+                </section>
+              );
+            })}
+            {/* Idea 14: what this agent created that outlives the call and its stop cascade controls. */}
+            <StandingThingsSection
+              db={db}
+              userId={user.id}
+              agentId={passport.agent.id}
+              agentName={passport.agent.name || "This agent"}
+              agentActive={passport.agent.status === "active"}
+            />
+            <details id="agent-advanced" className="pc-section pc-disclosure scroll-mt-40">
+              <summary className="pc-disclosure__summary">
+                <span className="pc-disclosure__text">
+                  <strong>Advanced</strong>
+                  <small>Shadow policy lab, temporary break-glass access, and provider failover.</small>
+                </span>
+                <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+              </summary>
+              <div className="pc-section__body pc-agent-group__rows">
+                <div id="agent-policy-lab" className="scroll-mt-40">
+                  <PolicyShadowPanel
+                    agentId={passport.agent.id}
+                    shadow={passport.shadow}
+                    liveConfigured={passport.policy.configured}
+                    liveReadable={passport.policy.valid}
+                    livePolicy={passport.policyDocument}
+                  />
+                </div>
+                <div id="agent-emergency" className="scroll-mt-40">
+                  <BreakGlassPanel
+                    agentId={passport.agent.id}
+                    status={passport.agent.status}
+                    grant={passport.breakGlass}
+                    visaTtlSeconds={visaTtlSeconds()}
+                  />
+                </div>
+                <div id="agent-failover" className="scroll-mt-40">
+                  <AgentPassport
+                    userId={user.id}
+                    part="failover"
+                    passport={passportWithSourceSignals}
+                    visaTtlSeconds={visaTtlSeconds()}
+                  />
+                </div>
+              </div>
+            </details>
+            {setupIncomplete ? (
+              setupPanels
+            ) : (
+              <details className="pc-section pc-disclosure scroll-mt-40">
+                <summary className="pc-disclosure__summary">
+                  <span className="pc-disclosure__text">
+                    <strong>Setup and keys</strong>
+                    <small>Connection snippets, installation keys, and declared passport key custody.</small>
+                  </span>
+                  <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+                </summary>
+                <div className="pc-section__body pc-agent-group__rows">
+                  {setupPanels}
+                </div>
+              </details>
+            )}
+            <div id="agent-revoke" className="pc-agent-revoke-row scroll-mt-40">
+              <AgentRevokeControl agentId={passport.agent.id} status={passport.agent.status} />
+            </div>
+          </div>
+        </section>
+            ),
+            watch: (
+        <section className="pc-agent-group" aria-labelledby="agent-group-watch">
+          <header className="pc-agent-group__header">
+            <h2 id="agent-group-watch" className="pc-agent-group__title">Watch</h2>
+            <p className="pc-agent-group__subtitle">
+              Live activity, coding sessions, reported calls, findings, and decision trace.
+            </p>
+          </header>
+          <div className="pc-agent-group__rows">
+            <AgentPassport
+              userId={user.id}
+              part="watch"
+              passport={passportWithSourceSignals}
+              visaTtlSeconds={visaTtlSeconds()}
+            />
+            {/* What Claude Code reported from a Pro/Max login: beside the record, never
+                part of it (no receipt, not proxied, cost API-equivalent). */}
+            <ReportedCallsPanel read={reported} />
+            <ToolDecisionsPanel read={toolDecisions} />
+            {passport.agent.passportId ? (
+              <div id="agent-workers" className="scroll-mt-40">
+                <WorkersPanel agentId={passport.agent.id} delegations={delegations} />
+              </div>
+            ) : null}
+            <InjectionFindingsPanel read={injectionFindings} enabled={injectionGuardOn} hold={injectionHold} />
+            <div id="agent-trace" className="scroll-mt-40">
+              <DecisionTracePanel
+                agentId={passport.agent.id}
+                initialProvider={firstVisa?.provider}
+                initialModel={firstVisa?.models[0]}
               />
             </div>
-          </section>
-        ))}
-        {/* Not part of the policy either: what the sidecar lets Claude Code's tools do
-            on a Pro/Max login, where the gateway never sees them (0085). */}
-        <section id="agent-tool-rules" className="pc-section scroll-mt-40">
-          <SectionHeader
-            eyebrow="Subscription mode"
-            title="Claude Code tool rules"
-            description="Which tools this agent may run on your machine when Claude Code is signed in with a Claude Pro or Max plan."
-          />
-          <div className="pc-section__body">
-            <AgentToolRules agentId={passport.agent.id} read={toolRules} alertDestination={alertDestination} />
           </div>
         </section>
-        {/* Directly below the live policy, because the pair is the point: what
-            decides now, and what would decide if you promoted the draft. */}
-        <div id="agent-policy-lab" className="scroll-mt-40">
-        <PolicyShadowPanel
-          agentId={passport.agent.id}
-          shadow={passport.shadow}
-          liveConfigured={passport.policy.configured}
-          liveReadable={passport.policy.valid}
-          livePolicy={passport.policyDocument}
+            ),
+            prove: (
+        <section className="pc-agent-group" aria-labelledby="agent-group-prove">
+          <header className="pc-agent-group__header">
+            <h2 id="agent-group-prove" className="pc-agent-group__title">Prove</h2>
+            <p className="pc-agent-group__subtitle">
+              Passport identity, sender proof, receipts and records, and public listing.
+            </p>
+          </header>
+          <div className="pc-agent-group__rows">
+            <section id="agent-overview" className="scroll-mt-40">
+              <div id="agent-identity" className="pc-agent-group__rows scroll-mt-40">
+                <AgentPassport
+                  userId={user.id}
+                  part="identity"
+                  passport={passportWithSourceSignals}
+                  visaTtlSeconds={visaTtlSeconds()}
+                />
+              </div>
+            </section>
+            {/* Directly under the passport itself: expiry and rotation are facts
+                about this key, not about what it is allowed to reach. */}
+            {passport.agent.passportId ? (
+              <div id="agent-lifecycle" className="scroll-mt-40">
+                <PassportLifecycle
+                  userId={user.id}
+                  agentId={passport.agent.id}
+                  status={passport.agent.status}
+                  expiresAt={passport.agent.expiresAt}
+                  previousPassportId={passport.agent.previousPassportId}
+                  previousValidUntil={passport.agent.previousValidUntil}
+                  currentPassportId={passport.agent.passportId}
+                  visaTtlSeconds={visaTtlSeconds()}
+                />
+              </div>
+            ) : null}
+            <div id="agent-sender-proof" className="scroll-mt-40">
+              <SenderProofPanel
+                agentId={passport.agent.id}
+                mode={passport.agent.senderConstraintMode}
+                summary={passport.senderProof}
+                hasPassport={Boolean(passport.agent.passportId)}
+              />
+            </div>
+            <AgentPassport
+              userId={user.id}
+              part="records"
+              passport={passportWithSourceSignals}
+              visaTtlSeconds={visaTtlSeconds()}
+            />
+          </div>
+        </section>
+            ),
+          }}
         />
-        {/* Beside the shadow panel because they are the same idea one boundary
-            apart: both check something for real and let the call through, so an
-            operator can decide from their own traffic instead of from a guess. */}
-        <SenderProofPanel
-          agentId={passport.agent.id}
-          mode={passport.agent.senderConstraintMode}
-          summary={passport.senderProof}
-          hasPassport={Boolean(passport.agent.passportId)}
-        />
-        </div>
-        {/* Below the policy it cannot widen, and above the trace that now
-            accounts for it. */}
-        <div id="agent-emergency" className="scroll-mt-40">
-        <BreakGlassPanel
-          agentId={passport.agent.id}
-          status={passport.agent.status}
-          grant={passport.breakGlass}
-          visaTtlSeconds={visaTtlSeconds()}
-        />
-        </div>
-        {/* Idea 14: what this agent created that outlives the call (shadow). */}
-        <StandingThingsSection db={db} userId={user.id} agentId={passport.agent.id} agentName={passport.agent.name || "This agent"} agentActive={passport.agent.status === "active"} />
-        {/* What Claude Code reported from a Pro/Max login: beside the record, never
-            part of it (no receipt, not proxied, cost API-equivalent). */}
-        <ReportedCallsPanel read={reported} />
-        <ToolDecisionsPanel read={toolDecisions} />
-        <InjectionFindingsPanel read={injectionFindings} enabled={injectionGuardOn} hold={injectionHold} />
-        <div id="agent-trace" className="scroll-mt-40">
-        <DecisionTracePanel
-          agentId={passport.agent.id}
-          initialProvider={firstVisa?.provider}
-          initialModel={firstVisa?.models[0]}
-        />
-        </div>
     </DashboardShell>
   );
 }

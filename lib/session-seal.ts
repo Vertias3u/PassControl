@@ -34,6 +34,7 @@ export interface SessionRow {
   receipt: string | null;
   cost_microcents: number | null;
   unpriced: boolean | null;
+  status?: string | null;
 }
 
 export interface SessionTreeNode {
@@ -140,8 +141,12 @@ export function buildSessionClaims(input: SessionInput): { claims: SessionClaims
       nr: input.rows.length,
       cost,
       unp,
-      // Covered (it has a receipt) but no cost recorded and not known-unpriceable.
-      unk: input.rows.filter((r) => r.receipt && r.cost_microcents == null && !r.unpriced).length,
+      // Covered but usage never arrived, or no cost/reason was recorded. A
+      // usage_unknown row's stored zero/estimate does not make its cost known.
+      // Money totals above still come from the signed receipts, never log costs.
+      unk: input.rows.filter((r) => r.receipt && (
+        r.status === "usage_unknown" || (r.cost_microcents == null && !r.unpriced)
+      )).length,
       root: root ? bytesToBase64url(root) : null,
       tree: [...tree.values()],
       mdl: [...models.values()],

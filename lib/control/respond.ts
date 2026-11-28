@@ -16,6 +16,11 @@ const MESSAGES: Record<string, string> = {
   invalid_delegation_revoke: "Send either { \"jti\": \"...\" } to revoke one delegation, or { \"all\": true } to revoke every delegation issued before now.",
   agent_not_found: "No agent with this id in this workspace.",
   revoke_failed: "The revocation could not be recorded. Nothing was changed; try again.",
+  passport_proof_required: "Sign the passport ownership proof with this passport’s private key.",
+  passport_key_in_use: "This passport key is already registered, or was retired. Use a different key.",
+  no_passport: "This agent has no passport. Attach one with a signed proof.",
+  passport_audience_unset: "This gateway has no PASSCONTROL_ISSUER set, so it cannot check a passport proof. Set it to the gateway's public address.",
+  passport_proof_invalid: "The passport ownership proof is invalid for this account and key.",
   invalid_request: "The request body is invalid.",
   // Used by every control route that parses a body. It had no entry here, so
   // a malformed body answered the generic "Request failed." — which reads as a
@@ -35,6 +40,7 @@ const MESSAGES: Record<string, string> = {
   unsupported_media_type: "Request body must be application/json.",
   payload_too_large: "Request body is too large.",
   not_found: "Resource not found.",
+  incomplete_coverage: "The complete requested set could not be read. No new signed evidence was issued. Please try again.",
   query_failed: "The request could not be completed. Please try again.",
   too_many_open_holds: "This agent has too many open holds to rebuild its budget. Resolve open holds and retry.",
   export_unavailable: "The workspace export could not be built. Please try again.",

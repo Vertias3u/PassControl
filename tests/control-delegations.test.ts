@@ -25,7 +25,7 @@ const AGENT = "11111111-1111-4111-8111-111111111111";
 const JTI = "jti-0000000000000001";
 const params = (id = AGENT) => ({ params: Promise.resolve({ id }) });
 const revoke = (body: unknown, id = AGENT) =>
-  POST(new Request(`https://gw.example/api/control/v1/agents/${id}/delegations/revoke`, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) }), params(id));
+  POST(new Request(`https://gw.example/api/control/v1/agents/${id}/delegations/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) }), params(id));
 
 beforeEach(() => {
   for (const f of Object.values(m)) f.mockReset();

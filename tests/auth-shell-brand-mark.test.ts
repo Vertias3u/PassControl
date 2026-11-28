@@ -1,15 +1,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// The PassControl card in the sign-in/sign-up trust diagram carries the
-// Vertias petal mark, not a stock shield icon (owner, 2026-10-04). Agent and
-// Vault keep their generic icons: they are not ours.
-describe("auth trust diagram", () => {
+// AuthShell carries the PassControl brand mark through SiteLogo (Vertias petal
+// on Cloud, plain shield on Core via SiteBrand), never a stock ShieldCheck icon
+// imported directly here (owner, 2026-10-04; updated for the 2.0 single-frame
+// AuthShell layout).
+describe("auth shell brand mark", () => {
   const shell = readFileSync("components/auth/AuthShell.tsx", "utf8");
 
-  it("marks the PassControl card with the Vertias logo", () => {
-    const card = shell.slice(shell.indexOf('className="is-control"'), shell.indexOf("policy boundary"));
-    expect(card).toMatch(/<SiteLogo size=\{16\} decorative \/>/);
-    expect(card).not.toContain("ShieldCheck");
+  it("marks PassControl with SiteLogo rather than a stock ShieldCheck icon", () => {
+    const header = shell.slice(shell.indexOf('className="pc-auth__bar"'), shell.indexOf("</header>"));
+    expect(header).toMatch(/<SiteLogo size=\{22\} decorative \/>/);
+    expect(shell).not.toContain("ShieldCheck");
   });
 });

@@ -115,7 +115,11 @@ export function createDelegationLink(opts) {
     if (!isInt(opts.capMicrocents) || opts.capMicrocents < 0) throw new Error("delegation: capMicrocents must be a non-negative integer");
     if (!(opts.ttlSeconds > 0) || exp - now > DELEGATION_MAX_LIFETIME_S) throw new Error("delegation: the lifetime must be between 1 second and 24 hours");
   }
-  const jti = opts.jti ?? b64url(crypto.getRandomValues(new Uint8Array(18)));
+  // `ses_` and `msn_` are ledger ids the gateway mints itself and refuses in a link.
+  const reserved = (v) => /^(?:ses|msn)_/.test(v);
+  if (opts.jti !== undefined && reserved(opts.jti)) throw new Error("delegation: a jti may not start with ses_ or msn_");
+  let jti = opts.jti;
+  while (jti === undefined || reserved(jti)) jti = b64url(crypto.getRandomValues(new Uint8Array(18)));
   const payload = {
     iss,
     sub: opts.workerPublicKey,

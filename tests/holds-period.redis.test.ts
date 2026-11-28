@@ -215,6 +215,26 @@ describe.skipIf(!live)("N4 — no snapshot is never zero usage", () => {
     expect([-300, -700]).toContain(bc);
   });
 
+  // Whole-repo review 2026-11-25 (Codex b3 #2, HIGH): the seed was applied against the
+  // spend counter AT THE RETRY, so a call that settled between the ledger read and the
+  // retry was counted as before the period: 1.2 cents admitted under a 1 cent day.
+  it("a seed never absorbs a settle that landed between the ledger read and the retry", async () => {
+    const agentId = agent();
+    const epoch = await establish(agentId, 1_000_000);
+    expect((await open(agentId, epoch, 800_000, { attemptId: "B", period: perDay(1_000_000) })).ok).toBe(true);
+    await redis().del(`pbase:${agentId}`);
+    const first = await open(agentId, epoch, 400_000, { attemptId: "A", period: perDay(1_000_000) });
+    expect(first).toMatchObject({ ok: false, needsPeriodSeed: true });
+    // The ledger is read now: B has not been logged yet, so it says 0.
+    await settleKnown({ agentId, attemptId: "B", tokens: 1, microcents: 800_000, nowMs: D });
+    const retry = await openHold({
+      agentId, attemptId: "A", estimate: 1, estimateMicrocents: 400_000, capTokens: null, capMicrocents: null,
+      budgetState: { epoch, established: true }, periodLimit: perDay(1_000_000),
+      periodSeedMicrocents: 0, periodSeedObservedMicrocents: first.periodSeedObservedMicrocents, nowMs: D,
+    });
+    expect(retry).toMatchObject({ ok: false, reason: "period" });
+  });
+
   it("treats a snapshot from another generation as absent", async () => {
     const agentId = agent();
     const epoch = await establish(agentId, 1000);

@@ -210,6 +210,24 @@ describe("a demo call produces a receipt like any other governed call", () => {
     expect(Number(signed.outputTokens)).toBeGreaterThan(0);
   });
 
+  it("passes the settlement attempt id to the demo mirror, unique across calls on one visa", async () => {
+    for (let i = 0; i < 2; i++) {
+      expect((await demoCall()).status).toBe(200);
+    }
+    expect(mirrorSpendMock).toHaveBeenCalledTimes(2);
+    const ids = openHoldMock.mock.calls.map(([p]) => p.attemptId);
+    expect(ids[0]).toMatch(UUID_RE);
+    expect(ids[1]).not.toBe(ids[0]);
+    for (let i = 0; i < 2; i++) {
+      const settlement = settleHoldMock.mock.calls[i]?.[0];
+      expect(settlement.attemptId).toBe(ids[i]);
+      expect(writeLogMock.mock.calls[i]?.[0]?.attemptId).toBe(ids[i]);
+      expect(mirrorSpendMock.mock.calls[i]).toEqual([
+        "agent-id", settlement.tokens, settlement.microcents, ids[i],
+      ]);
+    }
+  });
+
   it("issues a distinct id per call", async () => {
     const a = await demoCall();
     const b = await demoCall();

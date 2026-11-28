@@ -57,7 +57,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => ({
   readKillState: (...args: unknown[]) => readKillStateMock(...args),
 }));
 // Per test: which provider's credential has a stored address. Default: none.
-let endpointFor: (agentId: string, provider: string) => Promise<string | null> = async () => "|";
+let endpointFor: (agentId: string, provider: string) => Promise<string | null> = async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|";
 
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
@@ -422,12 +422,12 @@ describe("a fallback is re-checked, never trusted", () => {
 // its key is never read.
 describe("a fallback with a stored address the gate refuses (A1)", () => {
   afterEach(() => {
-    endpointFor = async () => "|";
+    endpointFor = async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|";
   });
 
   it("is skipped, and the client gets the primary's answer", async () => {
     endpointFor = async (_agent, provider) =>
-      provider === "groq" ? "cccccccc-cccc-4ccc-8ccc-cccccccccccc|http://10.1.2.3:8000/v1" : "|";
+      provider === "groq" ? "cccccccc-cccc-4ccc-8ccc-cccccccccccc|http://10.1.2.3:8000/v1" : "dddddddd-dddd-4ddd-8ddd-dddddddddddd|";
     const rpc = vi.fn(async () => ({ data: "provider-key", error: null }));
     serviceClientMock.mockReturnValue({ rpc });
     fetchMock.mockResolvedValue(upstream(QUOTA, 429));

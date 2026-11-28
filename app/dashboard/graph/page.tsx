@@ -78,23 +78,59 @@ export default async function ControlGraphPage() {
     agentNames: Object.fromEntries((agentsResult.data ?? []).map((agent) => [agent.id, String(agent.name ?? "")])),
   };
 
+  const agentCount = snapshot.nodes.filter((node) => node.kind === "agent").length;
+  const providerCount = snapshot.nodes.filter((node) => node.kind === "provider").length;
+  const routeCount = snapshot.edges.filter(
+    (edge) => edge.kind === "scope" || edge.kind === "elevation" || edge.kind === "fallback"
+  ).length;
+
   return (
     <DashboardShell
       userId={user.id}
       showBetaOperator={operatorEmails().has(user.email?.trim().toLowerCase() ?? "")}
       active="graph"
-      eyebrow="Live capability topology"
+      eyebrow=""
       title="Control graph"
-      description="Current capability and newly recorded calls. The graph never reconstructs history with today's policy."
-      contentClassName="pc-control-graph-page"
+      description="What is connected to what, right now."
+      contentClassName="pc-agent-content pc-control-graph-page"
     >
       {unavailable ? (
-        <section className="pc-control-graph-unavailable" role="status">
+        <section className="pc-control-graph-unavailable max-w-prose" role="status">
           <strong>Control graph unavailable</strong>
           <span>One or more read-only topology sources could not be loaded. No empty-state claim is being made.</span>
         </section>
       ) : (
-        <ControlGraph userId={user.id} initialSnapshot={snapshot} callContext={callContext} />
+        <section className="pc-agent-group pc-graph-section" aria-label="Capability topology">
+          <p className="pc-graph-lead max-w-prose" data-graph-lead>
+            {agentCount} {agentCount === 1 ? "agent" : "agents"} · {providerCount}{" "}
+            {providerCount === 1 ? "provider" : "providers"} · {routeCount}{" "}
+            {routeCount === 1 ? "allowed route" : "allowed routes"}
+            {snapshot.killArmed ? (
+              <>
+                {" "}·{" "}
+                <span className="pc-graph-lead__signal" data-signal="danger">
+                  Kill switch armed
+                </span>
+              </>
+            ) : null}
+            {snapshot.emergencyBlockedCount > 0 ? (
+              <>
+                {" "}·{" "}
+                <span className="pc-graph-lead__signal" data-signal="danger">
+                  {snapshot.emergencyBlockedCount}{" "}
+                  {snapshot.emergencyBlockedCount === 1 ? "agent" : "agents"} emergency-blocked
+                </span>
+              </>
+            ) : null}
+            .
+          </p>
+          <ControlGraph
+            userId={user.id}
+            initialSnapshot={snapshot}
+            callContext={callContext}
+            historyNote="The graph never reconstructs history with today's policy."
+          />
+        </section>
       )}
     </DashboardShell>
   );

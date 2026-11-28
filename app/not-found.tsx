@@ -28,57 +28,36 @@ export const metadata: Metadata = {
 
 export default function NotFound() {
   return (
-    <main className="mx-auto grid min-h-screen w-full max-w-xl content-center gap-8 px-4 py-16 sm:px-6">
-      <header className="flex items-center gap-3">
-        <SiteLogo size={32} />
-        <p className="m-0 text-xs font-semibold uppercase tracking-[0.18em] text-primary">
-          {SITE_BRAND_LABEL}
-        </p>
-      </header>
+    <div className="min-h-screen bg-[#0c0b10] font-sans text-[#edecf1] antialiased">
+      <main className="mx-auto grid min-h-screen w-full max-w-[65ch] content-center gap-6 px-4 py-16 sm:px-6">
+        <header className="flex items-center gap-2.5">
+          <SiteLogo size={22} decorative />
+          <p className="m-0 text-sm font-medium text-[#9a999e]">
+            {/* {SITE_BRAND_LABEL} */}
+          </p>
+        </header>
 
-      <section className="grid gap-4">
-        <span
-          className="inline-flex w-fit rounded-full border border-border bg-secondary px-2.5 py-1 font-mono text-xs font-bold uppercase tracking-[0.1em] text-muted-foreground"
-          aria-hidden="true"
-        >
-          404
-        </span>
-        <h1 className="m-0 text-2xl font-bold text-foreground sm:text-3xl">
-          There is nothing at this address.
-        </h1>
-        <p className="m-0 text-sm leading-6 text-muted-foreground">
-          The page you asked for does not exist. If you followed a link from somewhere in
-          PassControl, that link is wrong and we would like to know about it.
-        </p>
-      </section>
+        <section className="grid gap-3">
+          <p className="m-0 font-mono text-xs text-[#9a999e]" aria-hidden="true">
+            404
+          </p>
+          <h1 className="m-0 font-heading text-2xl font-semibold tracking-[-0.025em] text-[#edecf1] sm:text-3xl">
+            Page not found.
+          </h1>
+          <p className="m-0 text-sm leading-6 text-[#b9b8bd]">
+            The page you asked for does not exist.
+          </p>
+        </section>
 
-      <nav aria-label="Where to go next" className="flex flex-wrap gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground no-underline transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        >
-          PassControl home
-        </Link>
-        <Link
-          href="/dashboard"
-          className="inline-flex items-center rounded-lg border border-border bg-secondary px-4 py-2 text-sm font-semibold text-foreground no-underline transition-colors hover:bg-secondary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        >
-          Control Tower
-        </Link>
-        <Link
-          href="/verify"
-          className="inline-flex items-center rounded-lg border border-border bg-transparent px-4 py-2 text-sm font-semibold text-foreground no-underline transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        >
-          Verify a passport
-        </Link>
-      </nav>
-
-      <footer className="border-t border-border pt-6 text-sm leading-6 text-muted-foreground">
-        <p className="m-0">
-          PassControl gives an AI agent a cryptographic passport, so the credentials it uses
-          are never the credentials it holds.
-        </p>
-      </footer>
-    </main>
+        <div className="pt-1">
+          <Link
+            href="/"
+            className="inline-flex min-h-[42px] items-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-[#0c0b10] no-underline transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            Back to PassControl
+          </Link>
+        </div>
+      </main>
+    </div>
   );
 }

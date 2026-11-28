@@ -77,7 +77,8 @@ async function actingUser(): Promise<{ userId: string } | { error: string }> {
 export async function rotateAgentPassport(
   agentId: string,
   newPassportPubkey: string,
-  graceSeconds: number
+  graceSeconds: number,
+  passportProof?: string
 ): Promise<PassportActionState> {
   const acting = await actingUser();
   if ("error" in acting) return { error: acting.error };
@@ -88,7 +89,9 @@ export async function rotateAgentPassport(
     acting.userId,
     agentId,
     newPassportPubkey,
-    graceSeconds
+    graceSeconds,
+    undefined,
+    passportProof
   );
   if (!result.ok) {
     return { error: result.message ?? "This passport could not be rotated. Please try again." };

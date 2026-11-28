@@ -28,6 +28,7 @@ beforeEach(async () => {
     req.on("data", (d) => (body += d));
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
+      if (req.url === "/api/control/v1/account") return res.end(JSON.stringify({ data: { user_id: "00000000-0000-4000-8000-00000000000a" } }));
       if (req.method === "POST" && req.url === "/api/control/v1/agents") {
         const parsed = JSON.parse(body);
         created.push(parsed);

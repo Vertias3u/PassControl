@@ -12,6 +12,41 @@ export const WORKSPACE_EXPORT_FORMAT = "passcontrol-export";
 
 const PAGE_SIZE = 1_000;
 
+// What an agent row carries, by the migration that added each group, oldest first.
+// Every column here is an agent SETTING the import must restore (P5): the proof
+// mode (0049), the delegation watermark (0081 — every link issued before it is
+// dead), the soft pause line and its switch (0087, 0088), mission-only (0094) and
+// memory custody (0095). A restore that dropped any of them would hand back an
+// agent with less restriction than the one exported.
+const AGENT_BASE_COLUMNS =
+  "id,name,status,budget_tokens,budget_cents,allowed_scopes,policy,policy_shadow,fallbacks,expires_at,published,public_label,passport_pubkey,created_at";
+const AGENT_COLUMN_GROUPS = [
+  "sender_constraint_mode",
+  "budget_period,budget_period_cents",
+  "service_rules",
+  "delegations_valid_after",
+  "tool_rules",
+  "pause_percent",
+  "pause_action,pause_switch_provider,pause_switch_model",
+  // A restored agent's passport, kept as a note until re-attached with a proof (0107), so
+  // exporting a freshly restored workspace still names every agent's key.
+  "restored_passport_pubkey",
+] as const;
+const agentColumns = (groups: readonly string[]) => [AGENT_BASE_COLUMNS, ...groups].join(",");
+const AGENT_COLUMNS = agentColumns(AGENT_COLUMN_GROUPS);
+// The first three steps are the step-down this export has always had (tests pin
+// them): without tool_rules, then also without service_rules, then also without
+// the periodic pair. They keep the newer groups, so on a real database that lacks
+// a newer migration they fail with 42703 and the ladder below is what answers:
+// drop the newest group first, one migration at a time, so a database with 0087
+// but not 0095 still exports its pause line.
+const AGENT_FALLBACK_COLUMNS = [
+  agentColumns(AGENT_COLUMN_GROUPS.filter((g) => g !== "tool_rules")),
+  agentColumns(AGENT_COLUMN_GROUPS.filter((g) => g !== "tool_rules" && g !== "service_rules")),
+  agentColumns(AGENT_COLUMN_GROUPS.filter((g) => g !== "tool_rules" && g !== "service_rules" && g !== "budget_period,budget_period_cents")),
+  ...AGENT_COLUMN_GROUPS.map((_, i) => agentColumns(AGENT_COLUMN_GROUPS.slice(0, AGENT_COLUMN_GROUPS.length - 1 - i))),
+];
+
 // This is CONFIGURATION, not the account. The account export
 // (lib/account-lifecycle.ts) answers "what do you hold about me" and carries
 // traffic history; this answers "what would I have to rebuild", and the
@@ -36,19 +71,13 @@ export const WORKSPACE_CONFIG_TABLES = [
     // `service_rules` (0074) is an agent's access to non-LLM APIs such as
     // GitHub: methods and paths, no secret. The token it uses is not here.
     // `tool_rules` (0085): which Claude Code tools it may run on a Pro/Max login.
-    columns:
-      "id,name,status,budget_tokens,budget_cents,budget_period,budget_period_cents,allowed_scopes,policy,policy_shadow,fallbacks,expires_at,published,public_label,passport_pubkey,created_at,service_rules,tool_rules",
+    columns: AGENT_COLUMNS,
     // A database missing a migration refuses the whole select (42703), so each
-    // fallback drops one migration's columns, newest first. Without 0074 an
-    // agent HAS no service rules, and without 0073 no periodic limit, so the
-    // export is still complete — unlike one that failed outright, which leaves
-    // the operator nothing. One step at a time: a database with 0073 but not
-    // 0074 must keep its periodic limits.
-    fallbackColumns: [
-      "id,name,status,budget_tokens,budget_cents,budget_period,budget_period_cents,allowed_scopes,policy,policy_shadow,fallbacks,expires_at,published,public_label,passport_pubkey,created_at,service_rules",
-      "id,name,status,budget_tokens,budget_cents,budget_period,budget_period_cents,allowed_scopes,policy,policy_shadow,fallbacks,expires_at,published,public_label,passport_pubkey,created_at",
-      "id,name,status,budget_tokens,budget_cents,allowed_scopes,policy,policy_shadow,fallbacks,expires_at,published,public_label,passport_pubkey,created_at",
-    ],
+    // fallback drops one migration's columns. Without 0074 an agent HAS no
+    // service rules, and without 0073 no periodic limit, so the export is still
+    // complete — unlike one that failed outright, which leaves the operator
+    // nothing. See AGENT_FALLBACK_COLUMNS for the order.
+    fallbackColumns: AGENT_FALLBACK_COLUMNS,
   },
   {
     key: "providerMappings",
@@ -113,9 +142,47 @@ async function readWorkspaceRows(db: SupabaseClient, userId: string, spec: Works
 
 export type WorkspaceExport = Awaited<ReturnType<typeof loadWorkspaceExport>>;
 
+// The delegation links each agent's owner revoked (0081). They are not a column
+// of `agents`, so no agent select can carry them, and they matter more than any
+// setting: an owner killed those links, and a restore that forgot them would
+// make a revoked credential work again. Migration 0101 re-seeds them on the SAME
+// instance, from tombstones; a different instance has none, so they travel in
+// the file. A database before 0081 has no table, and so nothing was revoked.
+// Rows whose agent is gone (agent_id is SET NULL on delete) name nothing to
+// restore them onto and are left out.
+async function readDelegationRevocations(
+  db: SupabaseClient,
+  userId: string
+): Promise<Map<string, { jti: string; revoked_at: string }[]>> {
+  const byAgent = new Map<string, { jti: string; revoked_at: string }[]>();
+  for (let start = 0; ; start += PAGE_SIZE) {
+    const { data, error } = await db
+      .from("delegation_revocations")
+      .select("agent_id,jti,revoked_at")
+      .eq("user_id", userId)
+      .order("revoked_at", { ascending: true })
+      .range(start, start + PAGE_SIZE - 1);
+    if ((error as { code?: string } | null)?.code === "42P01") return byAgent;
+    if (error) throw new Error("workspace_export_delegation_revocations_unavailable");
+    const page = (data ?? []) as unknown as { agent_id: string | null; jti: string; revoked_at: string }[];
+    for (const row of page) {
+      if (!row.agent_id) continue;
+      const list = byAgent.get(row.agent_id) ?? [];
+      list.push({ jti: row.jti, revoked_at: row.revoked_at });
+      byAgent.set(row.agent_id, list);
+    }
+    if (page.length < PAGE_SIZE) return byAgent;
+  }
+}
+
 export async function loadWorkspaceExport(db: SupabaseClient, userId: string) {
-  const [agents = [], providerMappings = [], ownership = [], breakGlassGrants = []] =
+  const [rawAgents = [], providerMappings = [], ownership = [], breakGlassGrants = []] =
     await Promise.all(WORKSPACE_CONFIG_TABLES.map((spec) => readWorkspaceRows(db, userId, spec)));
+  const revocations = await readDelegationRevocations(db, userId);
+  const agents = rawAgents.map((agent) => ({
+    ...(agent as Record<string, unknown>),
+    delegation_revocations: revocations.get((agent as { id: string }).id) ?? [],
+  }));
 
   // Display preferences an operator would otherwise retype. `avatar_key` is not
   // selected and must never be: it is an unguessable but LIVE capability token

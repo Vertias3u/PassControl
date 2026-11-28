@@ -4,7 +4,7 @@ This reference describes the current implementation. Start with [README](./READM
 or the [tutorial](./TUTORIAL.md). The public self-host tree contains the gateway,
 dashboard, authentication, control API, and artifact verifiers. Cloud's statement
 operation and hosted beta machinery are separate; see the statement section below.
-This documents the implemented workspace control API; a public developer API has not shipped.
+This documents the implemented workspace control API. The public identity API for services that agents visit is documented separately in [docs/public-api-v1.md](./docs/public-api-v1.md).
 
 | Surface | Authentication |
 |---|---|
@@ -118,8 +118,8 @@ A revocation is permanent and is published on the signed revocation list
 
 ## Data plane — proxy a model call
 
-`POST /api/v1/:provider/*path`  ·  `provider` ∈
-`openai | anthropic | groq | mistral | together | deepseek | gemini`
+`POST /api/v1/:provider/*path` · provider IDs are defined in
+[`lib/providers.ts`](./lib/providers.ts) and [`cli/config.mjs`](./cli/config.mjs).
 
 It supports the allowlisted inference and model-listing endpoints below: point your existing SDK's
 `baseURL` at `…/api/v1/<provider>` and pass the visa as the API key. PassControl accepts the
@@ -144,7 +144,8 @@ its own servers and bills per use is accepted when it has a published price, and
 provider bills it on top of the call's tokens:
 - **Anthropic:** web search 1¢ per search; web fetch at the tokens it brings in; code execution at
   $0.05 an hour with a 5-minute minimum (free alongside `web_search_20260209`/`web_fetch_20260209`
-  or later). Exact tool versions only.
+  or later). The advisor is priced when its named model has a price row and passes scope
+  and policy checks. Exact tool versions only.
 - **OpenAI:** web search $10 per 1,000 calls (the preview tools $25); file search $2.50 per 1,000;
   code interpreter and hosted shell per minute by container memory size, 5-minute minimum.
 - **xAI:** web search and code execution $5 per 1,000; collections search $2.50 per 1,000; X search
@@ -156,10 +157,10 @@ plus room for the results, which come back as input tokens). For an agent with a
 tool with no cap gets one: Anthropic `max_uses: 5` (and web fetch `max_content_tokens: 20000`),
 OpenAI `max_tool_calls: 5`. A cap the agent set is never changed. xAI has no per-call cap field, so
 its hold assumes five calls per tool. Under a dollar limit, reusing an existing OpenAI container is
-refused with 409 `unpriced_option` (`container`), because the request does not show its size.
+refused with 402 `unpriced_option` (`container`), because the request does not show its size.
 
 Still refused with 400 `server_side_tools_unsupported`, before anything is reserved or sent: tools
-with no published per-use price or that reach servers the agent names (Anthropic's advisor, tool
+with no published per-use price or that reach servers the agent names (Anthropic's tool
 search, MCP toolsets and `mcp_servers`; OpenAI's image generation, MCP and server-side tool search;
 xAI's remote MCP and image generation), any tool type or version PassControl has not priced, Chat
 Completions' `web_search_options`, and a stored Responses `prompt`. Azure's hosted tools are refused
@@ -167,8 +168,7 @@ as before.
 
 The search models, `gpt-4o-search-preview` and `gpt-4o-mini-search-preview`, search on every call
 and are refused as `blocked_endpoint`, including in the decision trace. A failover into OpenAI is
-skipped for any such request. The refusal is answered, not logged, like any other malformed
-request, so it does not appear in the activity feed.
+skipped for any such request. Search-model and hosted-tool refusals are logged in the activity feed.
 
 OpenAI Responses supports buffered and streaming POST requests. It uses `input` and
 `max_output_tokens`; terminal completion and valid usage determine whether accounting
@@ -264,7 +264,7 @@ address**, and the key is only ever sent there.
   periodic) is refused with 402 `unpriced_endpoint` before anything is reserved. Token limits
   apply as usual.
 - **Scope matches the deployment name** the request sends as `model`. The default is `gpt-*`.
-- **Hosted tools are refused** exactly as for OpenAI. The key is injected as `api-key`, redirects
+- **All hosted tools are refused** (none are priced for Azure). The key is injected as `api-key`, redirects
   are refused, and a key echoed back is scrubbed.
 - **Client.** Use the plain OpenAI client with the base URL `…/api/v1/azure/v1`, not
   `AzureOpenAI`: that class sends the credential as `api-key`, which the gateway does not read an
@@ -383,7 +383,8 @@ The `token` scheme is read on this route only; the model routes accept `Bearer` 
 forwarded: the gateway sends GitHub only the workspace's stored token.
 
 Through the local sidecar, `passcontrol env github` prints `GITHUB_API_URL` for the bridge;
-there the client sends no credential at all, because the sidecar adds the visa.
+it also exports `PASSCONTROL_SIDECAR_KEY`, the derived `pcs_` sidecar key. The client sends
+that local key to the sidecar, which checks it and adds the visa.
 
 **Setup, in the dashboard:**
 1. **Settings → Services:** add a GitHub token. Use a fine-grained token limited to the
@@ -496,7 +497,8 @@ Parameters go where Telegram accepts them: the query string, a JSON body, or a f
 (`application/x-www-form-urlencoded`).
 
 Through the local sidecar, `passcontrol env telegram` prints `TELEGRAM_API_URL` for the bridge;
-the client then calls `$TELEGRAM_API_URL/<method>` with no credential at all.
+it also exports `PASSCONTROL_SIDECAR_KEY`, the derived `pcs_` sidecar key. The client calls
+`$TELEGRAM_API_URL/<method>` with `-H "x-api-key: $PASSCONTROL_SIDECAR_KEY"`.
 
 **Setup, in the dashboard:**
 1. **Settings → Services:** add the bot token BotFather gave you. It must have Telegram's
@@ -645,7 +647,8 @@ const rest = new REST({ api: process.env.DISCORD_API_URL, version: "10", authPre
 ```
 
 Through the local sidecar, `passcontrol env discord` prints `DISCORD_API_URL`; the sidecar
-replaces whatever token the client sends, so `setToken("sidecar")` with the default prefix works.
+checks the derived `pcs_` key it prints as `PASSCONTROL_SIDECAR_KEY`, so use
+`setToken(process.env.PASSCONTROL_SIDECAR_KEY)` with the default prefix.
 
 **What the token reaches is decided in Discord:** the servers the bot was invited to, with the
 permissions it was given there.
@@ -803,24 +806,26 @@ passcontrol env open-webui
 passcontrol env librechat
 ```
 
-These print configuration fields for the client; check the emitted provider-native URL. The placeholder API key is replaced by the sidecar.
+These print configuration fields for the client; check the emitted provider-native URL. Use the derived `pcs_` sidecar key printed by `passcontrol env <client>`; the sidecar checks it.
 
 ### Claude Code
 
 `passcontrol configure claude-code --write` routes Claude Code's own model calls through the
-sidecar. It merges two keys into this project's `.claude/settings.local.json` (the file Claude
+sidecar. It merges two env keys and a `PreToolUse` hook into this project's `.claude/settings.local.json` (the file Claude
 Code keeps out of git), or with `--global` into your user settings for every session:
 
+The env values are shown below; `--write` also installs the `PreToolUse` hook.
+
 ```json
-{ "env": { "ANTHROPIC_BASE_URL": "http://127.0.0.1:8788/api/v1/anthropic", "ANTHROPIC_AUTH_TOKEN": "passcontrol-sidecar" } }
+{ "env": { "ANTHROPIC_BASE_URL": "http://127.0.0.1:8788/api/v1/anthropic", "ANTHROPIC_AUTH_TOKEN": "pcs_<derived-sidecar-key>" } }
 ```
 
-The token is a placeholder the sidecar discards; the gateway injects the real key, so Claude
-Code never holds one. The previous file is backed up to `.bak`, nothing else in it changes, and
+The token is the derived local `pcs_` sidecar key printed by `passcontrol env claude-code`,
+checked by the sidecar. It is not an Anthropic key; the gateway injects that key. The previous file is backed up to `.bak`, nothing else in it changes, and
 a different gateway already set there is not replaced without `--force`. Start
 `passcontrol sidecar` first, and give the agent's Anthropic scope the models Claude Code uses
 (its main model, and Haiku for small tasks). `passcontrol configure claude-code --remove` takes
-the two keys back out (add `--global` for the user settings). `passcontrol env claude-code`
+the two env keys and the tool hook back out (add `--global` for the user settings). `passcontrol env claude-code`
 prints the same two variables as `export` lines. Claude Code's beta features, prompt caching and
 thinking are passed through and billed; Anthropic's hosted tools are priced (see above).
 
@@ -843,12 +848,14 @@ model_provider = "passcontrol"
 name = "PassControl"
 base_url = "http://127.0.0.1:8788/api/v1/openai"
 wire_api = "responses"
+experimental_bearer_token = "pcs_<derived-sidecar-key>"
 ```
 
-There is no key in it: Codex then sends no `Authorization` header at all, even with
-`OPENAI_API_KEY` exported or a key stored by `codex login --api-key`. The sidecar adds the
-agent's credential, and the gateway injects the real OpenAI key. If Codex has a key stored,
-`--write` says so (it checks only that one is there), because plain `codex` still uses it. `--model gpt-5-mini`
+The profile carries the derived local `pcs_` sidecar key printed by `passcontrol env codex`,
+not an OpenAI key. Codex sends it as a bearer token; the sidecar checks it and adds the
+agent's credential, and the gateway injects the real OpenAI key. PassControl does not inspect
+Codex login files. It reminds you that plain `codex`, without `--profile passcontrol`, may
+keep using any key Codex has stored. `--model gpt-5-mini`
 also writes the model; otherwise Codex keeps the model its own config names, and the agent's
 OpenAI scope must allow it. A file at that path that PassControl did not write is not
 replaced without `--force` (a backup is kept), and `passcontrol configure codex --remove`
@@ -893,7 +900,7 @@ Responses support.
 
 ## MCP integration
 
-The CLI exposes a local stdio MCP server with governed `chat` and `list_models` tools. Keep
+The CLI exposes a local stdio MCP server with governed `chat`, `list_models` and `budget` tools (plus `sign_door_request` for Cloud mandates). Keep
 the passport in the global PassControl profile; generated client configs contain only the
 absolute Node executable and CLI path:
 
@@ -932,7 +939,7 @@ includes tenant-scoped agent lifecycle, logs, audit, spend, and kill-switch endp
 | Method | Path | Scope | Description |
 |---|---|---|---|
 | GET | `/agents` | read | List agents (filter `?status=`). |
-| POST | `/agents` | write | Create. Body: `name`, `passportPubkey`, `scopes`, `budget_tokens?`, `budget_cents?`, `expiresAt?`. **You generate the Ed25519 keypair and send only the public key.** |
+| POST | `/agents` | write | Create. Body: `name`, `passportPubkey`, `passportProof`, `scopes`, `budget_tokens?`, `budget_cents?`, `expiresAt?`. **You generate the Ed25519 keypair and send the public key with its proof of possession.** |
 | GET | `/agents/{id}` | read | Fetch one. |
 | PATCH | `/agents/{id}` | write | Update name / scopes / budgets. A periodic limit is `budget_period` (`"day"`/`"month"`) with `budget_period_cents`, sent together; both null removes it. Write-only for now: GET does not return it. |
 | POST | `/agents/{id}/suspend` · `/resume` | write | Per-agent kill toggle. |
@@ -1046,7 +1053,7 @@ Names are abbreviated deliberately — a receipt travels in URLs and QR codes.
 | `jti` | uuid | Receipt id — the same id as the call's log row. |
 | `iat` | int | Signed at (Unix seconds). |
 | `agid` | uuid | Agent id. |
-| `auth` | object | DAK: `{kind:"direct_key",kid,use}`; enforced proof: `{kind:"passport_proof_per_request"}`. Omitted for bearer Passport receipts. |
+| `auth` | object | DAK: `{kind:"direct_key",kid,use}`; enforced proof: `{kind:"passport_proof_per_request"}`; delegated: `{kind:"delegated",act,dlg,dep,ch,prf?}`; gateway ending: `{kind:"gateway_ending"}`; door act: `{kind:"door_act"}`. Omitted for bearer Passport receipts. |
 | `vjti` | uuid | Visa ID on Passport receipts; not a DAK claim. |
 | `prov` | string | Provider (`anthropic`, `openai`, …). |
 | `mdl` | string \| null | Model, when one was named. |
@@ -1054,7 +1061,7 @@ Names are abbreviated deliberately — a receipt travels in URLs and QR codes.
 | `path` | string | Upstream path called. |
 | `use` | `{in,out}` | Input / output tokens. |
 | `unp` | boolean | True means unpriced. A numeric zero in `cost` then does not mean free. |
-| `cls` | string | `svc` on a call to a non-LLM service (GitHub) through `/api/v1/svc/…`. Omitted on model calls. |
+| `cls` | string | `svc` on a call to a non-LLM service (see the service catalog in [`lib/services`](./lib/services)) through `/api/v1/svc/…`. Omitted on model calls. |
 | `cost` | int | **Micro-cents.** $ = `cost` / 100,000,000. `61` is $0.00000061, not $61. |
 | `res` | `{status,http}` | The gateway's verdict and the HTTP status. |
 | `t0` | int | Call start (Unix **milliseconds**). |
@@ -1062,6 +1069,11 @@ Names are abbreviated deliberately — a receipt travels in URLs and QR codes.
 | `ver` | int | Receipt schema version. |
 | `req` | `{alg,dig,len}` | SHA-256 over the exact request bytes, and their length. **Omitted** when the gateway refused before reading the body — absent means "never read", whereas a digest of `""` would mean "the client sent nothing". |
 | `own` | `{kind,sub,tier,vat}` | The workspace owner claim, if published. **Per tenant, not per agent.** Read `tier`, not `kind`. Omitted when none is bound. |
+
+Optional additive claims include `pol` (policy revision), `prev` and `why` (failover),
+`ctx` (declared lineage), and `inj` (injection findings). Delegated, gateway-ending
+and door-act receipts have distinct schema versions; see `RECEIPT_PROTOCOL` in
+[`cli/protocols.mjs`](./cli/protocols.mjs).
 
 Versioning is additive: a verifier refuses a receipt **newer** than it understands, but
 ignores unknown claims within a supported version. That's what lets you add a field without
@@ -1228,10 +1240,16 @@ Unlike receipts, agent tokens **do** carry `exp` and are checked for expiry and 
 
 ## Passport lifecycle and sender proof
 
+Create and rotate both require `passportProof`, a base64url Ed25519 signature made
+with the new passport private key over the exact UTF-8 message
+`passcontrol:passport-proof:v2\n${gatewayOrigin}\n${account.user_id}\n${passportPubkey}`
+(no trailing newline). The CLI computes it with `signPassportProof`; SDK callers
+compute it locally and pass it to `ControlClient`, as shown in [sdk/README.md](./sdk/README.md#control-plane-sdk-manage-your-fleet).
+
 Newly issued/rotated Passports default to 365 days; an explicit null expiry means no
 expiry, including legacy rows. Expiry is checked at challenge and agent-token mint.
 Dashboard lifecycle controls manage expiry and sender-proof mode.
-`POST /api/control/v1/agents/{id}/rotate` takes `{passportPubkey, graceSeconds?, expiresAt?}`
+`POST /api/control/v1/agents/{id}/rotate` takes `{passportPubkey, passportProof, graceSeconds?, expiresAt?}`
 (write scope); default grace is 3600 seconds. Rotation takes a new public key and a grace period from zero through seven days; the
 previous key can mint until its grace deadline, subject to agent status and expiry.
 A second rotation during an open grace window is refused. Neither expiry nor grace
@@ -1289,7 +1307,8 @@ Delegated workers (signed delegation) appear in two more arrays in the same sign
 payload; `entries` is unchanged and `covers.includes` names all four kinds:
 - `delegations`: `{ id, jti, notValidAfter }` for each delegation link its owner revoked,
   under the root passport `id` it belongs to. A worker receipt's `sub` is that passport
-  and it lists every link it ran under in `dc[].dlg`; match **both** `id` = `sub` and the
+  and its `auth.dlg` names the leaf link; parent links come from the verified delegation
+  chain bound by `auth.ch`. Match **both** `id` = `sub` and the
   jti. A call under a revoked link, or any link below it, is not valid after that instant.
   A jti alone is not an identifier: the delegating agent chooses it.
 - `delegationWatermarks`: `{ id, issuedAtOrBefore, notValidAfter }` for each time an
@@ -1386,8 +1405,7 @@ Under a dollar limit, a request option that bills above the model's row is refus
 way, `402 {"error":"unpriced_option","field":…}`, before anything is reserved: a `service_tier`
 other than `auto`, `default`, `standard`, `standard_only` or `flex` (OpenAI Fast/`priority`,
 Gemini and Mistral Priority), and Anthropic `speed` (fast mode) or a non-global
-`inference_geo`. That refusal is not written to the activity feed, like the hosted-tools
-refusal. All three unpriced refusals are `402`, like a spent budget, and not `409`: the OpenAI
+`inference_geo`. That refusal is not written to the activity feed. All three unpriced refusals are `402`, like a spent budget, and not `409`: the OpenAI
 and Anthropic SDKs retry `409` on their own, which would send (and log) each refused call up
 to three times, and a retry cannot price anything. Read the `error` field to tell them apart
 from `blocked_budget`: raising the budget fixes none of them. Not covered: an OpenAI project whose *default* tier is set to Fast in OpenAI's

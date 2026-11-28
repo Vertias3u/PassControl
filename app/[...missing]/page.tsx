@@ -10,7 +10,6 @@ import { notFound } from "next/navigation";
 // The title is set here as well as in not-found.tsx: after hydration the browser shows
 // the title of the route that called notFound(), and with none it falls back to the
 // site's default title.
-export const runtime = "edge";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {

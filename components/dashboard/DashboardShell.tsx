@@ -39,31 +39,80 @@ import type { SystemHealthSnapshot } from "@/lib/system-health";
 
 export type DashboardArea = "overview" | "graph" | "fleet" | "activity" | "spend" | "statements" | "services" | "approvals" | "settings" | "beta" | "operator" | "system" | "report";
 
-const NAV: Array<{
+type NavItem = {
   id: DashboardArea;
   label: string;
   href: string;
   Icon: typeof Gauge;
-}> = [
+};
+
+const PRIMARY_NAV: NavItem[] = [
   { id: "overview", label: "Overview", href: "/dashboard#overview", Icon: Gauge },
-  { id: "graph", label: "Control graph", href: "/dashboard/graph", Icon: Network },
-  { id: "fleet", label: "Fleet", href: "/dashboard#fleet", Icon: Bot },
-  { id: "activity", label: "Activity", href: "/dashboard#activity", Icon: Activity },
-  { id: "spend", label: "Spend", href: "/dashboard#spend", Icon: BarChart3 },
-  // Any-API: the non-LLM services agents reach, and the stop for each.
-  { id: "services", label: "Services", href: "/dashboard/services", Icon: Plug },
-  // "Ask me first": the service calls waiting for the owner's yes or no.
-  { id: "approvals", label: "Approvals", href: "/dashboard/approvals", Icon: UserCheck },
-  { id: "settings", label: "Settings", href: "/dashboard/settings", Icon: Settings },
+  { id: "fleet", label: "Agents", href: "/dashboard#fleet", Icon: Bot },
 ];
 
-function Navigation({ active, mobile = false, showBetaOperator = false, showSystemHealth = false }: { active: DashboardArea; mobile?: boolean; showBetaOperator?: boolean; showSystemHealth?: boolean }) {
+const NAV_GROUPS: Array<{
+  id: string;
+  label: string;
+  hint: string;
+  items: NavItem[];
+}> = [
+  {
+    id: "hold",
+    label: "Hold",
+    hint: "limits, approvals, stop",
+    items: [
+      // "Ask me first": the service calls waiting for the owner's yes or no.
+      { id: "approvals", label: "Approvals", href: "/dashboard/approvals", Icon: UserCheck },
+      // Any-API: the non-LLM services agents reach, and the stop for each.
+      { id: "services", label: "Services", href: "/dashboard/services", Icon: Plug },
+    ],
+  },
+  {
+    id: "watch",
+    label: "Watch",
+    hint: "live, spend, activity",
+    items: [
+      { id: "activity", label: "Activity", href: "/dashboard#activity", Icon: Activity },
+      { id: "spend", label: "Spend", href: "/dashboard#spend", Icon: BarChart3 },
+      { id: "graph", label: "Control graph", href: "/dashboard/graph", Icon: Network },
+    ],
+  },
+  {
+    id: "prove",
+    label: "Prove",
+    hint: "passports and receipts",
+    items: [
+    ],
+  },
+];
+
+const SETTINGS_NAV: NavItem = {
+  id: "settings",
+  label: "Settings",
+  href: "/dashboard/settings",
+  Icon: Settings,
+};
+
+function Navigation({
+  active,
+  mobile = false,
+  showBetaOperator = false,
+  showSystemHealth = false,
+  firstRun = false,
+}: {
+  active: DashboardArea;
+  mobile?: boolean;
+  showBetaOperator?: boolean;
+  showSystemHealth?: boolean;
+  firstRun?: boolean;
+}) {
   // Operator-only links sit in their own labelled group, so an operator's
   // sidebar reads as a tenant's sidebar plus one clearly separate section.
-  const operatorEntries = [
+  const operatorEntries: NavItem[] = [
     ...(showSystemHealth ? [{ id: "system" as const, label: "System health", href: "/dashboard/system", Icon: Stethoscope }] : []),
   ];
-  const link = ({ id, label, href, Icon }: (typeof NAV)[number] | (typeof operatorEntries)[number]) => (
+  const link = ({ id, label, href, Icon }: NavItem) => (
     <Link
       key={id}
       href={href}
@@ -74,14 +123,52 @@ function Navigation({ active, mobile = false, showBetaOperator = false, showSyst
       <span>{label}</span>
     </Link>
   );
+  const hiddenFirstRunGroups = firstRun
+    ? NAV_GROUPS.filter(
+        (group) =>
+          group.items.length > 0 &&
+          group.id !== "hold" &&
+          !group.items.some((item) => item.id === active)
+      )
+    : [];
+  const firstRunHint =
+    hiddenFirstRunGroups.length > 1
+      ? `${hiddenFirstRunGroups.map((group) => group.label).join(" and ")} appear once you add your first agent.`
+      : hiddenFirstRunGroups.length === 1
+        ? `${hiddenFirstRunGroups[0]!.label} appears once you add your first agent.`
+        : null;
+  const groupPrefix = mobile ? "pc-mobile-nav-group" : "pc-desktop-nav-group";
   return (
     <nav aria-label="Control Tower" className={mobile ? "pc-mobile-nav__links" : "pc-sidebar__nav"}>
-      {NAV.map(link)}
+      {PRIMARY_NAV.map((item) => link(item))}
+      {NAV_GROUPS.map((group) => {
+        if (group.items.length === 0) return null;
+        if (firstRun && group.id !== "hold" && !group.items.some((item) => item.id === active)) {
+          return null;
+        }
+        const labelId = `${groupPrefix}-${group.id}`;
+        return (
+          <div key={group.id} className="pc-nav-group" role="group" aria-labelledby={labelId}>
+            <div className="pc-nav-group__header">
+              <p id={labelId} className="pc-nav-group__label" title={group.hint}>{group.label}</p>
+            </div>
+            {group.items.map((item) => link(item))}
+            {group.id === "hold" && firstRunHint ? (
+              <p className="pc-nav-first-run-hint">{firstRunHint}</p>
+            ) : null}
+          </div>
+        );
+      })}
+      <div className="pc-nav-footer">
+        {link(SETTINGS_NAV)}
+      </div>
       {operatorEntries.length ? (
-        <>
-          <p className="pc-nav-group__label">Operator</p>
-          {operatorEntries.map(link)}
-        </>
+        <div className="pc-nav-group" role="group" aria-labelledby={`${groupPrefix}-operator`}>
+          <div className="pc-nav-group__header">
+            <p id={`${groupPrefix}-operator`} className="pc-nav-group__label">Operator</p>
+          </div>
+          {operatorEntries.map((item) => link(item))}
+        </div>
       ) : null}
     </nav>
   );
@@ -169,6 +256,7 @@ export async function DashboardShell({
       mfaAuthorizedUser(db),
     ]);
   const profileRecord = profile.ok ? profile.data : null;
+  const firstRun = !agentError && Array.isArray(commandAgents) && commandAgents.length === 0;
   const agentNames = new Map((commandAgents ?? []).map((agent) => [agent.id, agent.name]));
   const elevations: ActiveElevation[] = (grants ?? []).map((grant) => ({
     id: grant.id,
@@ -250,24 +338,26 @@ export async function DashboardShell({
         <details className="pc-mobile-nav">
           <summary aria-label="Open navigation">Menu</summary>
           <div className="pc-mobile-nav__panel">
-            <Navigation active={active} mobile showBetaOperator={showOperatorNav} showSystemHealth={showSystemHealth} />
-            {REPORT_PROBLEM_LINK.external ? (
-              <a href={REPORT_PROBLEM_LINK.href} target="_blank" rel="noreferrer noopener" className="pc-nav-link">
-                <MessageSquareWarning aria-hidden="true" />
-                <span>Report a problem</span>
-              </a>
-            ) : (
-              <Link href={REPORT_PROBLEM_LINK.href} className="pc-nav-link">
-                <MessageSquareWarning aria-hidden="true" />
-                <span>Report a problem</span>
-              </Link>
-            )}
-            <form action={signOut}>
-              <button type="submit" className="pc-nav-link w-full">
-                <LogOut aria-hidden="true" />
-                <span>Sign out</span>
-              </button>
-            </form>
+            <Navigation active={active} mobile showBetaOperator={showOperatorNav} showSystemHealth={showSystemHealth} firstRun={firstRun} />
+            <div className="pc-nav-footer">
+              {REPORT_PROBLEM_LINK.external ? (
+                <a href={REPORT_PROBLEM_LINK.href} target="_blank" rel="noreferrer noopener" className="pc-nav-link">
+                  <MessageSquareWarning aria-hidden="true" />
+                  <span>Report a problem</span>
+                </a>
+              ) : (
+                <Link href={REPORT_PROBLEM_LINK.href} className="pc-nav-link">
+                  <MessageSquareWarning aria-hidden="true" />
+                  <span>Report a problem</span>
+                </Link>
+              )}
+              <form action={signOut}>
+                <button type="submit" className="pc-nav-link w-full">
+                  <LogOut aria-hidden="true" />
+                  <span>Sign out</span>
+                </button>
+              </form>
+            </div>
           </div>
         </details>
       </header>
@@ -278,7 +368,7 @@ export async function DashboardShell({
             <DashboardBrand markSize={27} wordmarkSize={17} />
           </Link>
 
-          <Navigation active={active} showBetaOperator={showOperatorNav} showSystemHealth={showSystemHealth} />
+          <Navigation active={active} showBetaOperator={showOperatorNav} showSystemHealth={showSystemHealth} firstRun={firstRun} />
 
           {/* Pinned below a nav that scrolls, so Sign out can never be pushed
               off a short screen again (it was, for an owner with the operator
@@ -291,7 +381,7 @@ export async function DashboardShell({
           <DashboardStickyOffsets />
           <header className="pc-page-header">
             <div className="min-w-0">
-              <p className="pc-kicker">{eyebrow}</p>
+              {eyebrow ? <p className="pc-kicker">{eyebrow}</p> : null}
               <h1>{title}</h1>
               {description ? <div className="pc-page-header__description">{description}</div> : null}
             </div>

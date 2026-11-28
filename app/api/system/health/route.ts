@@ -8,7 +8,6 @@
 //
 // This route deliberately performs no dependency probe. A degraded dependency
 // is a warning, never a reason for the health route itself to refuse service.
-export const runtime = "edge";
 
 export function GET(): Response {
   return Response.json(

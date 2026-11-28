@@ -76,7 +76,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
   // A warm "no stored address" answer keeps this file on the plain key path.
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   // The proxy reads this before the endpoint row and again before dispatch.
   // Omitted, it is undefined, the call throws, and the route 500s.
@@ -296,7 +296,7 @@ describe.each(Object.entries(UPSTREAMS))("a cached OpenAI call (%s)", (_label, u
     const row = writeLogMock.mock.calls[0]?.[0];
     expect(row.costMicrocents).toBe(EXPECTED_COST);
     expect(row.costMicrocents).toBeLessThan(FULL_RATE_COST / 4);
-    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", CALL.input + CALL.output, EXPECTED_COST);
+    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", CALL.input + CALL.output, EXPECTED_COST, expect.any(String));
   });
 
   it("still counts every input token against the token budget and in the audit row", async () => {

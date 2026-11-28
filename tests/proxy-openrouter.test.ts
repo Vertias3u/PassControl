@@ -73,7 +73,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
   // A warm "no stored address" answer keeps this file on the plain key path.
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   // OpenRouter's price cache (lib/providers/openrouter-price.ts), as a Map.
   redis: () => ({
     get: async (key: string) => priceCache.get(key) ?? null,
@@ -257,7 +257,7 @@ beforeEach(() => {
   serviceClientMock.mockReturnValue({ rpc: vi.fn(async () => ({ data: "provider-key" })) });
   openHoldMock.mockResolvedValue({ ok: true, reserved: 1, reservedMicrocents: 0 });
   settleHoldMock.mockResolvedValue(undefined);
-  getCachedKeyMock.mockResolvedValue("sk-or-v1-provider-key");
+  getCachedKeyMock.mockResolvedValue(JSON.stringify({ c: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", k: "sk-or-v1-provider-key" }));
   readKillStateMock.mockResolvedValue({ platformKill: false, userKill: false, denylist: [] });
   isSuspendedMock.mockResolvedValue(false);
   readPolicyMock.mockResolvedValue({ policy: {}, shadow: null, budget: { known: false } });

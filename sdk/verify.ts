@@ -1,3 +1,5 @@
+import { validDoorActClaims } from "../cli/door-act.mjs";
+import { DEFAULT_AGENT_ISSUER, AGENT_NOT_PERMISSION, doorOrigin, doorDocument } from "./door.js";
 // Verifying what PassControl signs — from outside PassControl.
 //
 // This is the half of the system that runs on someone ELSE'S machine. A party
@@ -9,7 +11,7 @@
 // edge runtimes, and the browser.
 import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
-import { RECEIPT_PROTOCOL, SESSION_PROTOCOL, STATEMENT_PROTOCOL } from "../cli/protocols.mjs";
+import { DOOR_ACT_RECEIPT_VERSION, AGENT_TOKEN_PROTOCOL, RECEIPT_PROTOCOL, SESSION_PROTOCOL, STATEMENT_PROTOCOL } from "../cli/protocols.mjs";
 
 export const RECEIPT_TYP = "passcontrol-receipt+jwt";
 export const AGENT_TOKEN_TYP = "passcontrol-agent+jwt";
@@ -65,6 +67,7 @@ export interface ReceiptClaims {
   vjti?: string;
   auth?:
     | { kind: "gateway_ending" }
+    | { kind: "door_act" }
     | { kind: "direct_key"; kid: string; use: string }
     | { kind: "passport_proof_per_request" }
     // ver 3: a WORKER acting under a signed delegation from the agent. `sub` is the
@@ -141,11 +144,16 @@ export interface ReceiptClaims {
    * Treat `f` as open-ended strings: a newer detector may add kinds.
    */
   inj?: { d: string; n: number; f: string[] };
+  msn?: {id:string;h:string;d:string};
+  door?: {kind:"special";act:string;amount?:{value:number;currency:string};clause:number|null;where:string;reason?:string;signature_hash:string;at:number;claimed:string;current:string};
   ver: number;
   [claim: string]: unknown;
 }
 
+export interface MandateReference { id: string; hash: string }
 export interface AgentTokenClaims {
+  sandbox?: { approval: string };
+  mnd?: MandateReference;
   iss: string;
   sub: string;
   aud: string;
@@ -409,6 +417,8 @@ export async function verifyReceipt(
   if (result.ok && result.claims.ver === 4 && !validGatewayEndingClaims(result.claims)) {
     return { ok: false, reason: "claims" };
   }
+  if (result.ok && ((result.claims.ver === DOOR_ACT_RECEIPT_VERSION && !validDoorActClaims(result.claims)) ||
+    (result.claims.ver !== DOOR_ACT_RECEIPT_VERSION && result.claims.auth?.kind === "door_act"))) return {ok:false,reason:"claims"};
   return result;
 }
 
@@ -902,4 +912,282 @@ async function passportStatus(
   } catch {
     return null;
   }
+}
+
+export { DEFAULT_AGENT_ISSUER } from "./door.js";
+const JWKS_BYTES = 65_536;
+const REVOCATION_BYTES = 1_048_576;
+
+/**
+ * The SDK signature verifier's transport for a door decision: bounded, pinned to
+ * this issuer's JWKS URL, and keeping only keys with an exact, published kid.
+ * The older receipt verifier's keyless fallback must never apply to a door's
+ * identity or mandate decision. Shared by verifyAgent and evaluateMandateCredential.
+ */
+function pinnedJwksFetch(issuer: string, transport: typeof fetch): typeof fetch {
+  return async (input) => {
+    const url = String(input);
+    if (url !== `${issuer}/.well-known/jwks.json`) throw new Error("untrusted key URL");
+    const document = JSON.parse(await doorDocument(url, transport, JWKS_BYTES));
+    if (!Array.isArray(document?.keys)) throw new Error("invalid JWKS");
+    const keys = document.keys.filter((key: PublicJwk) => key && typeof key.kid === "string" && key.kid &&
+      (!key.alg || key.alg === "EdDSA") && (!key.use || key.use === "sig"));
+    return new Response(JSON.stringify({ keys }));
+  };
+}
+
+type DoorOwner = NonNullable<AgentTokenClaims["own"]>;
+export interface VerifyAgentOptions {
+  audience: string;
+  /** Replaces the default trust set. Only bare HTTPS ASCII origins are accepted. */
+  trustedIssuers?: string[];
+  /** Maximum time since issuance, in seconds. Default: 300. */
+  maxAgeSeconds?: number;
+  fetch?: typeof fetch;
+  /** Fail closed unless the issuer's signed list is this fresh. Off by default. */
+  revocation?: { maxAgeSeconds: number };
+}
+export type VerifyAgentResult =
+  | { ok: true; sandbox?: { approval: string }; passport: string; mnd?: MandateReference; owner: DoorOwner | null; tier: string; issuer: string; notPermission: string }
+  | { ok: false; reason: VerifyFailure | "not_yet_valid" | "too_old" | "invalid_options" | "stale_revocations" | "revocation_unavailable" };
+
+/**
+ * Check a short-lived identity assertion addressed to this door. This is not
+ * permission: the receiving service must apply its own access rules afterwards.
+ * No live passport lookup is performed. Revocation checking is opt-in.
+ */
+export async function verifyAgent(token: string, options: VerifyAgentOptions): Promise<VerifyAgentResult> {
+  const maxAge = options.maxAgeSeconds ?? 300;
+  const freshness = options.revocation?.maxAgeSeconds;
+  if (!options.audience || !Number.isFinite(maxAge) || maxAge <= 0 ||
+    (options.revocation && (!Number.isFinite(freshness) || freshness! <= 0))) return { ok: false, reason: "invalid_options" };
+  if (typeof token !== "string" || token.length > JWKS_BYTES) return { ok: false, reason: "malformed" };
+  const parts = token.split(".");
+  let header: Record<string, unknown>;
+  let unsigned: Record<string, unknown>;
+  try {
+    if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))) throw new Error("compact JWS required");
+    if (b64urlToBytes(parts[2]!).length !== 64) throw new Error("Ed25519 signature required");
+    header = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0]!)));
+    unsigned = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1]!)));
+    if (!header || typeof header !== "object" || Array.isArray(header) || !unsigned || typeof unsigned !== "object" || Array.isArray(unsigned)) throw new Error("object required");
+  } catch { return { ok: false, reason: "malformed" }; }
+  const issuer = doorOrigin(unsigned.iss);
+  const trusted = (options.trustedIssuers ?? [DEFAULT_AGENT_ISSUER]).map(doorOrigin);
+  if (!issuer || !trusted.includes(issuer)) return { ok: false, reason: "untrusted_issuer" };
+  if (header.alg !== "EdDSA" || header.crit !== undefined || header.b64 !== undefined) return { ok: false, reason: "bad_signature" };
+  if (typeof header.kid !== "string" || !header.kid) return { ok: false, reason: "unknown_key" };
+  const transport = options.fetch ?? fetch;
+  const verifyOptions: VerifyOptions = { trustedIssuers: [unsigned.iss as string], fetch: pinnedJwksFetch(issuer, transport) };
+  const verified = await verifySigned<AgentTokenClaims>(token, AGENT_TOKEN_TYP, verifyOptions, { claim: "ver", max: AGENT_TOKEN_PROTOCOL.maximum });
+  if (!verified.ok) return verified;
+  const c = verified.claims;
+  const now = Math.floor(Date.now() / 1000);
+  if (c.aud !== options.audience) return { ok: false, reason: "wrong_audience" };
+  if (!Number.isSafeInteger(c.iat) || !Number.isSafeInteger(c.exp) || c.exp <= c.iat ||
+    typeof c.sub !== "string" || !c.sub || typeof c.agid !== "string" || !c.agid || typeof c.jti !== "string" || !c.jti ||
+    c.ver !== AGENT_TOKEN_PROTOCOL.maximum || (c.nbf !== undefined && !Number.isSafeInteger(c.nbf))) return { ok: false, reason: "claims" };
+  if (c.exp <= now) return { ok: false, reason: "expired" };
+  if (c.iat > now || (typeof c.nbf === "number" && c.nbf > now)) return { ok: false, reason: "not_yet_valid" };
+  if (now - c.iat > maxAge) return { ok: false, reason: "too_old" };
+  let owner: DoorOwner | null = null;
+  if (c.own !== null && c.own !== undefined) {
+    const own = c.own;
+    if (!own || typeof own !== "object" || Array.isArray(own) ||
+      !["self_attested", "domain", "github", "idv"].includes(own.kind) || typeof own.sub !== "string" || !own.sub ||
+      !["unverified", "domain", "github", "idv"].includes(own.tier) || (own.vat !== null && typeof own.vat !== "string")) return { ok: false, reason: "claims" };
+    owner = { kind: own.kind, sub: own.sub, tier: own.tier, vat: own.vat };
+  }
+  if (c.mnd !== undefined && (!c.mnd || typeof c.mnd !== "object" || Array.isArray(c.mnd) ||
+    Object.keys(c.mnd).sort().join(",") !== "hash,id" || !/^[a-f0-9-]{36}$/.test(c.mnd.id) || !/^[a-f0-9]{64}$/.test(c.mnd.hash))) return { ok: false, reason: "claims" };
+  if (options.revocation) {
+    let list: string;
+    try { list = await doorDocument(`${issuer}/.well-known/passport-revocations`, transport, REVOCATION_BYTES); }
+    catch { return { ok: false, reason: "revocation_unavailable" }; }
+    try {
+      const parts = list.split(".");
+      if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))) throw new Error("malformed list");
+      if (b64urlToBytes(parts[2]!).length !== 64) throw new Error("Ed25519 signature required");
+      const head = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0]!)));
+      const body = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1]!)));
+      if (!head || typeof head.kid !== "string" || !head.kid || head.crit !== undefined || head.b64 !== undefined ||
+        !body || typeof body !== "object" || Array.isArray(body)) throw new Error("malformed list");
+    } catch { return { ok: false, reason: "revocation_unavailable" }; }
+    // Same signature checks and key cache as the token, with a separate type
+    // and version gate. An agent token can never masquerade as a list.
+    const result = await verifySigned<{ iss: string; iat: number; fmt: string; v: number; entries: { id: string; notValidAfter: string }[] }>(
+      list, "passcontrol-crl+jws", verifyOptions, { claim: "v", max: 1 });
+    if (!result.ok) return { ok: false, reason: "revocation_unavailable" };
+    const crl = result.claims;
+    if (doorOrigin(crl.iss) !== issuer || crl.fmt !== "passcontrol.revocations" || crl.v !== 1 ||
+      !Number.isSafeInteger(crl.iat) || !Array.isArray(crl.entries) || crl.entries.some((e) =>
+        !e || typeof e.id !== "string" || typeof e.notValidAfter !== "string" || !Number.isFinite(Date.parse(e.notValidAfter)))) return { ok: false, reason: "revocation_unavailable" };
+    const listNow = Math.floor(Date.now() / 1000);
+    if (crl.iat > listNow || listNow - crl.iat > freshness!) return { ok: false, reason: "stale_revocations" };
+    if (crl.entries.some((e) => e.id === c.sub && Date.parse(e.notValidAfter) < Date.now())) return { ok: false, reason: "revoked" };
+  }
+  return { ok: true, ...(c.sandbox ? { sandbox: c.sandbox } : {}), passport: c.sub, ...(c.mnd ? { mnd: c.mnd } : {}), owner, tier: owner?.tier ?? "unverified", issuer, notPermission: AGENT_NOT_PERMISSION };
+}
+
+export { verifyAgentRequest, MemorySeenNonce, mandateIntentValue, MANDATE_INTENT_HEADER } from "./agent-request.js";
+export type { VerifyAgentRequestOptions, VerifyAgentRequestResult, SeenNonce, MandateIntent } from "./agent-request.js";
+export { checkMandate } from './check-mandate.mjs';
+export type { CheckMandateOptions, CheckMandateResult, MandateAnswer } from './check-mandate.mjs';
+
+// ─── Stamp v1: offline evaluation of a presented mandate credential ───────────
+//
+// A PRECHECK, never the final word. A credential is a signed snapshot: it cannot
+// see the running total, the count, revocation or the owner's stop. A passing
+// answer therefore always lists what it did not check, and the live check
+// (sdk/check-mandate.mjs) stays authoritative for "inside". The rules below copy
+// lib/mandate/check.ts branch for branch on what a credential can see; the tie
+// test compares the two on generated cases so they cannot drift apart.
+
+export const MANDATE_CREDENTIAL_TYP = "dc+sd-jwt";
+export const MANDATE_CREDENTIAL_VCT = "eu.vertias.passcontrol.mandate.act.1";
+export const MANDATE_SPECIAL_CONSTRAINT = "eu.vertias.passcontrol.constraints.special.1";
+const MANDATE_ACTS = ["read", "create", "buy", "send_message", "sign_up"] as const;
+export type MandateCredentialAct = (typeof MANDATE_ACTS)[number];
+
+export interface EvaluateMandateOptions {
+  /** This door's own origin; a clause applies only where `where` equals it. */
+  audience: string;
+  /** The passport from a successful verifyAgent; the credential must be bound to it. */
+  passport: string;
+  /** The `mnd` reference from the same verifyAgent result. */
+  mnd: MandateReference;
+  act: MandateCredentialAct;
+  /** Integer minor units, no conversion. Required exactly when the clause names a currency. */
+  amount?: { value: number; currency: string };
+  /** Replaces the default trust set. Only bare HTTPS ASCII origins are accepted. */
+  trustedIssuers?: string[];
+  fetch?: typeof fetch;
+  /** Milliseconds since the epoch. Default: Date.now(). */
+  now?: number;
+}
+/** What a credential cannot show. Always includes revocation and stop. */
+export type MandateUnchecked = "total" | "count" | "revocation" | "stop";
+export type EvaluateMandateResult =
+  | { ok: true; sandbox?: { approval: string }; clause: number; unchecked: MandateUnchecked[]; liveCheckRequired: true; notPermission: string }
+  | { ok: false; reason: VerifyFailure | "invalid_options" | "claims" | "wrong_passport" | "unknown_constraint" |
+      "mandate_changed" | "expired" | "not_started" | "clause" | "currency" | "per_act" | "total" | "count" };
+
+/** Same bytes as lib/mission/document.ts canonicalJson: UTF-16 key sort, safe integers only. */
+function mandateCanonicalJson(value: unknown): string {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new Error("non-integer number");
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(mandateCanonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((k) => `${JSON.stringify(k)}:${mandateCanonicalJson(record[k])}`).join(",")}}`;
+  }
+  throw new Error("non-JSON value");
+}
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const isNonNegativeSafe = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+
+interface CredentialClause {
+  kind: "special"; where: string; what: MandateCredentialAct; until: string;
+  howMuch?: { perAct?: number; total?: number; count?: number; currency?: string };
+}
+/** Structure only; the issuer already enforced the full mission grammar, and the hash pins the bytes. */
+function credentialClause(raw: unknown): CredentialClause | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const c = raw as Record<string, unknown>;
+  if (Object.keys(c).some((k) => !["kind", "where", "what", "until", "howMuch"].includes(k))) return null;
+  if (typeof c.where !== "string" || !MANDATE_ACTS.includes(c.what as MandateCredentialAct) ||
+    typeof c.until !== "string" || !Number.isFinite(Date.parse(c.until))) return null;
+  if (c.howMuch !== undefined) {
+    const h = c.howMuch as Record<string, unknown>;
+    if (!h || typeof h !== "object" || Array.isArray(h) || Object.keys(h).length === 0 ||
+      Object.keys(h).some((k) => !["perAct", "total", "count", "currency"].includes(k))) return null;
+    for (const k of ["perAct", "total", "count"]) if (h[k] !== undefined && !isNonNegativeSafe(h[k])) return null;
+    const money = h.perAct !== undefined || h.total !== undefined;
+    if (money !== (h.currency !== undefined) || (h.currency !== undefined && (typeof h.currency !== "string" || !/^[A-Z]{3}$/.test(h.currency)))) return null;
+  }
+  return c as unknown as CredentialClause;
+}
+
+/**
+ * Check a presented mandate credential against one act at this door, offline.
+ * This is not permission and not the final decision: on success it names the
+ * live state it could not see, and the door must run the live check (or accept
+ * that risk explicitly) before acting. Unknown constraint types fail (AP2 rule).
+ */
+export async function evaluateMandateCredential(credential: string, options: EvaluateMandateOptions): Promise<EvaluateMandateResult> {
+  const now = options.now ?? Date.now();
+  const audience = doorOrigin(options.audience);
+  const amount = options.amount;
+  if (!audience || !Number.isFinite(now) || typeof options.passport !== "string" || !options.passport ||
+    !options.mnd || typeof options.mnd.id !== "string" || typeof options.mnd.hash !== "string" ||
+    !MANDATE_ACTS.includes(options.act) ||
+    (amount !== undefined && (!amount || !isNonNegativeSafe(amount.value) || typeof amount.currency !== "string" || !/^[A-Z]{3}$/.test(amount.currency))))
+    return { ok: false, reason: "invalid_options" };
+
+  // Wire form: `<compact JWS>~`, zero disclosures, no key-binding JWT.
+  if (typeof credential !== "string" || credential.length > JWKS_BYTES || !credential.endsWith("~") ||
+    credential.indexOf("~") !== credential.length - 1) return { ok: false, reason: "malformed" };
+  const token = credential.slice(0, -1);
+  const parts = token.split(".");
+  let header: Record<string, unknown>, unsigned: Record<string, unknown>;
+  try {
+    if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))) throw new Error("compact JWS required");
+    if (b64urlToBytes(parts[2]!).length !== 64) throw new Error("Ed25519 signature required");
+    header = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0]!)));
+    unsigned = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1]!)));
+    if (!header || typeof header !== "object" || Array.isArray(header) || !unsigned || typeof unsigned !== "object" || Array.isArray(unsigned)) throw new Error("object required");
+  } catch { return { ok: false, reason: "malformed" }; }
+  const issuer = doorOrigin(unsigned.iss);
+  const trusted = (options.trustedIssuers ?? [DEFAULT_AGENT_ISSUER]).map(doorOrigin);
+  if (!issuer || !trusted.includes(issuer)) return { ok: false, reason: "untrusted_issuer" };
+  if (header.alg !== "EdDSA" || header.crit !== undefined || header.b64 !== undefined) return { ok: false, reason: "bad_signature" };
+  if (typeof header.kid !== "string" || !header.kid) return { ok: false, reason: "unknown_key" };
+  const verified = await verifySigned<Record<string, any>>(token, MANDATE_CREDENTIAL_TYP,
+    { trustedIssuers: [unsigned.iss as string], fetch: pinnedJwksFetch(issuer, options.fetch ?? fetch) }, { claim: "ver", max: 0 });
+  if (!verified.ok) return verified;
+  const c = verified.claims;
+
+  // Envelope and bindings. Signed, so a mismatch is the issuer's or the presenter's, never ours to repair.
+  if (c.vct !== MANDATE_CREDENTIAL_VCT || typeof c.jti !== "string" || !Number.isSafeInteger(c.iat) ||
+    !Number.isSafeInteger(c.nbf) || !Number.isSafeInteger(c.exp) || c.exp <= c.nbf ||
+    typeof c.public_hash !== "string" || !/^[a-f0-9]{64}$/.test(c.public_hash) ||
+    typeof c.private_hash !== "string" || !/^[a-f0-9]{64}$/.test(c.private_hash) || !Array.isArray(c.constraints))
+    return { ok: false, reason: "claims" };
+  const jwk = c.cnf?.jwk;
+  if (!jwk || typeof jwk !== "object" || Object.keys(c.cnf).join(",") !== "jwk" || jwk.kty !== "OKP" || jwk.crv !== "Ed25519" ||
+    jwk.x !== options.passport) return { ok: false, reason: "wrong_passport" };
+  if (c.jti !== options.mnd.id) return { ok: false, reason: "claims" };
+  // AP2: an evaluator MUST fail any constraint it does not implement. v1 issues exactly one.
+  if (c.constraints.length !== 1 || c.constraints[0]?.type !== MANDATE_SPECIAL_CONSTRAINT ||
+    !Array.isArray(c.constraints[0]?.clauses) || Object.keys(c.constraints[0]).sort().join(",") !== "clauses,type")
+    return { ok: false, reason: "unknown_constraint" };
+  const rawClauses: unknown[] = c.constraints[0].clauses;
+  if (rawClauses.some((x) => !x || typeof x !== "object" || (x as Record<string, unknown>).kind !== "special"))
+    return { ok: false, reason: "unknown_constraint" };
+  const clauses = rawClauses.map(credentialClause);
+  if (clauses.length === 0 || clauses.some((x) => x === null)) return { ok: false, reason: "claims" };
+  let publicHash: string;
+  try { publicHash = hex(sha256(new TextEncoder().encode(mandateCanonicalJson(rawClauses)))); }
+  catch { return { ok: false, reason: "claims" }; }
+  if (publicHash !== c.public_hash) return { ok: false, reason: "claims" };
+
+  // From here, the live check's order (lib/mandate/check.ts).
+  if (now >= c.exp * 1000) return { ok: false, reason: "expired" };
+  if (now < c.nbf * 1000) return { ok: false, reason: "not_started" };
+  if (c.public_hash !== options.mnd.hash) return { ok: false, reason: "mandate_changed" };
+  const index = clauses.findIndex((x) => x!.where === audience && x!.what === options.act);
+  if (index < 0) return { ok: false, reason: "clause" };
+  const clause = clauses[index]!, h = clause.howMuch;
+  if (now >= Date.parse(clause.until)) return { ok: false, reason: "expired" };
+  if ((h?.currency && (!amount || amount.currency !== h.currency)) || (!h?.currency && amount)) return { ok: false, reason: "currency" };
+  if (h?.perAct !== undefined && amount!.value > h.perAct) return { ok: false, reason: "per_act" };
+  // A single act must fit on fresh counters; earlier acts are invisible here.
+  if (h?.total !== undefined && (amount?.value ?? 0) > h.total) return { ok: false, reason: "total" };
+  if (h?.count !== undefined && 1 > h.count) return { ok: false, reason: "count" };
+  const unchecked: MandateUnchecked[] = [
+    ...(h?.total !== undefined ? ["total" as const] : []), ...(h?.count !== undefined ? ["count" as const] : []), "revocation", "stop"];
+  return { ok: true, ...(c.sandbox ? { sandbox: c.sandbox } : {}), clause: index, unchecked, liveCheckRequired: true, notPermission: AGENT_NOT_PERMISSION };
 }

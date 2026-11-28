@@ -72,7 +72,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
   // A warm "no stored address" answer keeps this file on the plain key path.
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   // The proxy reads this before the endpoint row and again before dispatch.
   // Omitted, it is undefined, the call throws, and the route 500s.
@@ -223,7 +223,7 @@ beforeEach(() => {
   serviceClientMock.mockReturnValue({ rpc: vi.fn(async () => ({ data: "provider-key" })) });
   openHoldMock.mockResolvedValue({ ok: true, reserved: 1, reservedMicrocents: 0 });
   settleHoldMock.mockResolvedValue(undefined);
-  getCachedKeyMock.mockResolvedValue("provider-key");
+  getCachedKeyMock.mockResolvedValue(JSON.stringify({ c: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", k: "provider-key" }));
   readKillStateMock.mockResolvedValue({ platformKill: false, userKill: false, denylist: [] });
   isSuspendedMock.mockResolvedValue(false);
   readPolicyMock.mockResolvedValue({
@@ -438,7 +438,7 @@ describe("governed OpenAI embeddings", () => {
 
   it("redacts the provider key when the provider echoes it, even split across chunks", async () => {
     const key = "sk-proj-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z-EMBED_ECHO";
-    getCachedKeyMock.mockResolvedValue(key);
+    getCachedKeyMock.mockResolvedValue(JSON.stringify({ c: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", k: key }));
     const encoder = new TextEncoder();
     const body = `{"object":"list","data":[],"note":"${key}","usage":{"prompt_tokens":3}}`;
     const splitAt = body.indexOf(key) + 10;

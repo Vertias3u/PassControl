@@ -9,7 +9,6 @@
 // anyone who guessed or scraped an id, which is exactly what migration 0015
 // refused to do for the public passport page ("traffic history is private,
 // always"). Bearer artifact, private retrieval — the same posture as PAVP.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

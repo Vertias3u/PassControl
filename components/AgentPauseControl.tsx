@@ -48,11 +48,15 @@ export function AgentPauseControl({ agentId, percent, reached, liftedUntil, lift
     <section
       id="agent-pause"
       data-pause-state={state}
-      className="scroll-mt-40 rounded-xl border p-4 text-sm"
-      style={{
-        borderColor: showLift ? "var(--pc-calm, var(--border))" : "var(--border)",
-        background: showLift ? "color-mix(in srgb, var(--pc-calm, transparent) 8%, var(--card))" : "var(--card)",
-      }}
+      className="scroll-mt-40 rounded-xl border border-border bg-card p-4 text-sm"
+      style={
+        showLift
+          ? {
+              borderColor: "var(--pc-calm, var(--border))",
+              background: "color-mix(in srgb, var(--pc-calm, transparent) 8%, var(--card))",
+            }
+          : undefined
+      }
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="grid gap-1">

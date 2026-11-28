@@ -16,7 +16,6 @@
 // Under /api/, so next.config.mjs already applies no-store and the middleware
 // matcher already excludes it — no cookie round trip on a document meant to be
 // cheap to fetch.
-export const runtime = "edge";
 
 import { RELEASE_VERSION } from "@/lib/version";
 

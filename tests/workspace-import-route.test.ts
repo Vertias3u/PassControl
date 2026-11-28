@@ -8,6 +8,9 @@ const {
   auditMock,
   inserts,
   heldPubkeys,
+  heldNotes,
+  heldNoteStatus,
+  noteAfterConflict,
   ownerRow,
   insertError,
   insertErrors,
@@ -25,6 +28,10 @@ const {
   auditMock: vi.fn(),
   inserts: [] as { table: string; row: Record<string, unknown> }[],
   heldPubkeys: { value: [] as string[] },
+  // Keys the workspace holds only as a restored agent's note (0107).
+  heldNotes: { value: [] as string[] },
+  heldNoteStatus: { value: "active" as string },
+  noteAfterConflict: { value: null as unknown },
   ownerRow: { value: null as unknown },
   insertError: { value: null as unknown },
   insertErrors: { value: [] as unknown[] },
@@ -68,6 +75,10 @@ vi.mock("@/lib/supabase", () => ({
             },
             async maybeSingle() {
               if (table === "agent_owners") return { data: ownerRow.value, error: null };
+              if (table === "agents" && filters.some(([column]) => column === "restored_passport_pubkey")) {
+                conflictFilters.push([...filters]);
+                return { data: rereadError.value ? null : noteAfterConflict.value, error: rereadError.value };
+              }
               if (table === "agents" && filters.some(([column]) => column === "passport_pubkey")) {
                 conflictFilters.push([...filters]);
                 return { data: ownedAfterConflict.value, error: rereadError.value };
@@ -79,7 +90,9 @@ vi.mock("@/lib/supabase", () => ({
                 unavailableOwnershipFilters.push([...filters]);
                 return Promise.resolve({ data: unavailableOwnershipRows.value, error: unavailableOwnershipError.value }).then(resolve);
               }
-              const data = table === "agents" ? heldPubkeys.value.map((k) => ({ passport_pubkey: k })) : [];
+              const data = table === "agents"
+                ? [...heldPubkeys.value.map((k) => ({ passport_pubkey: k })), ...heldNotes.value.map((k) => ({ id: "held-note-agent", status: heldNoteStatus.value, passport_pubkey: null, restored_passport_pubkey: k }))]
+                : [];
               return Promise.resolve({ data, error: null }).then(resolve);
             },
           };
@@ -137,6 +150,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   inserts.length = 0;
   heldPubkeys.value = [];
+  heldNotes.value = [];
+  heldNoteStatus.value = "active";
+  noteAfterConflict.value = null;
   ownerRow.value = null;
   insertError.value = null;
   insertErrors.value = [];
@@ -287,51 +303,29 @@ describe("POST /workspace/import", () => {
 
   // agents.passport_pubkey is UNIQUE GLOBALLY, not per tenant, so a unique
   // violation has two meanings and the report must not conflate them.
-  it("reports a raced create by the same tenant as skipped", async () => {
+  // A restored agent carries no passport (0107), so the only conflict an import can meet is
+  // its own workspace's note index (round 4). The re-read is scoped to the caller.
+  it("reads a raced note back scoped to the caller", async () => {
     insertError.value = { code: "23505" };
-    ownedAfterConflict.value = { id: "a1" }; // the caller does hold it now
-    const res = await post({ agents: [agent()] });
-    const body = await res.json();
-    expect(res.status).toBe(200);
+    noteAfterConflict.value = { id: "a1", status: "active" };
+    const body = await (await post({ agents: [agent()] })).json();
     expect(body.data.agents.skipped).toEqual(["billing-bot"]);
     expect(body.data.agents.create).toBe(0);
-    // This is not a source-text check: the fake only reports ownership after
-    // both filters arrive, so a missing tenant filter cannot make this pass.
-    expect(conflictFilters).toEqual([[ ["user_id", "u1"], ["passport_pubkey", PUBKEY_A] ]]);
+    expect(conflictFilters).toEqual([[ ["user_id", "u1"], ["restored_passport_pubkey", PUBKEY_A] ]]);
   });
 
-  it("fails closed when the tenant-scoped conflict re-read fails", async () => {
+  it("never reports a conflict it cannot read back as restored", async () => {
     insertError.value = { code: "23505" };
-    rereadError.value = { code: "XX000" };
-    const res = await post({ agents: [agent()] });
-    expect(res.status).toBe(500);
-    expect((await res.json()).error.code).toBe("query_failed");
-    expect(conflictFilters).toEqual([[ ["user_id", "u1"], ["passport_pubkey", PUBKEY_A] ]]);
-  });
-
-  // The bug this replaced: reporting "skipped (already exists)" for a workspace
-  // that holds nothing would tell an operator their fleet was restored while it
-  // is in fact empty.
-  it("does not call a passport held by another workspace 'already exists'", async () => {
-    insertError.value = { code: "23505" };
-    ownedAfterConflict.value = null; // nothing of the caller's collided
+    noteAfterConflict.value = null;
     const body = await (await post({ agents: [agent()] })).json();
     expect(body.data.agents.skipped).toEqual([]);
-    expect(body.data.agents.rejected).toEqual([
-      { name: "billing-bot", reason: "passport_registered_elsewhere" },
-    ]);
-    expect(body.data.agents.create).toBe(0);
-    expect(body.data.agents.reject).toBe(1);
-  });
-
-  it("handles a 0035 namespace-race conflict with the same tenant-scoped re-read", async () => {
-    insertError.value = { code: "P0001", message: "passport_key_in_use" };
-    ownedAfterConflict.value = null;
-    const body = await (await post({ agents: [agent()] })).json();
-    expect(body.data.agents.rejected).toEqual([
-      { name: "billing-bot", reason: "passport_registered_elsewhere" },
-    ]);
-    expect(conflictFilters).toEqual([[ ["user_id", "u1"], ["passport_pubkey", PUBKEY_A] ]]);
+    expect(body.data.agents.rejected).toEqual([{ name: "billing-bot", reason: "write_failed" }]);
+    expect(body.data.complete).toBe(false);
+    insertError.value = { code: "23505" };
+    rereadError.value = { code: "XX000" };
+    noteAfterConflict.value = { id: "a1", status: "active" };
+    const failed = await (await post({ agents: [agent()] })).json();
+    expect(failed.data.agents.rejected).toEqual([{ name: "billing-bot", reason: "write_failed" }]);
   });
 
   // Counts come from what happened, not from what was planned.
@@ -447,5 +441,85 @@ describe("POST /workspace/import", () => {
     const body = await (await post({ agents: [], ownership: { kind: "domain", subject: "other.com" } })).json();
     expect(body.data.ownership).toBe("skip");
     expect(inserts).toHaveLength(0);
+  });
+});
+
+describe("keyless restore (owner decision 2026-11-24, 0107)", () => {
+  it("writes every agent keyless with its key as a note, and names each one to re-attach by id", async () => {
+    const res = await POST(new Request("https://x/api/control/v1/workspace/import", {
+      method: "POST",
+      headers: { authorization: "Bearer pc_" + "a".repeat(40), "content-type": "application/json" },
+      body: JSON.stringify({ agents: [agent({ status: "active" }), agent({ name: "b2", passport_pubkey: PUBKEY_B, status: "revoked" })] }),
+    }));
+    const body = await res.json();
+    const rows = inserts.filter((i) => i.table === "agents").map((i) => i.row);
+    expect(rows.map((r) => [r.passport_pubkey, r.restored_passport_pubkey])).toEqual([[null, PUBKEY_A], [null, PUBKEY_B]]);
+    // The revoked one is restored but never named for re-attach: attach refuses a revoked agent.
+    expect(body.data.passports_to_reattach).toEqual([
+      { name: "billing-bot", id: rows[0]!.id, passport_pubkey: PUBKEY_A },
+    ]);
+  });
+  it("skips an agent the workspace already holds only as a restored note, so a retry adds no duplicate", async () => {
+    heldNotes.value = [PUBKEY_A];
+    const res = await POST(new Request("https://x/api/control/v1/workspace/import", {
+      method: "POST",
+      headers: { authorization: "Bearer pc_" + "a".repeat(40), "content-type": "application/json" },
+      body: JSON.stringify({ agents: [agent()] }),
+    }));
+    const data = (await res.json()).data;
+    expect(data.agents.skipped).toEqual(["billing-bot"]);
+    expect(inserts.filter((i) => i.table === "agents")).toEqual([]);
+    // An agent held only as a note (converted by 0107 on an existing instance) is named for
+    // re-attach too, so `passcontrol export` + `passcontrol import` on the machine holding the
+    // key puts its passport back.
+    expect(data.passports_to_reattach).toEqual([{ name: "billing-bot", id: "held-note-agent", passport_pubkey: PUBKEY_A }]);
+  });
+});
+
+// Round 4 (Gemini 3, 6).
+describe("re-attach list and racing imports", () => {
+  it("never names a revoked agent for re-attach, created or held", async () => {
+    const created = await (await post({ agents: [agent({ status: "revoked" })] })).json();
+    expect(created.data.agents.created).toEqual(["billing-bot"]);
+    expect(created.data.passports_to_reattach).toEqual([]);
+    heldNotes.value = [PUBKEY_A]; heldNoteStatus.value = "revoked";
+    const held = await (await post({ agents: [agent({ status: "revoked" })] })).json();
+    expect(held.data.agents.skipped).toEqual(["billing-bot"]);
+    expect(held.data.passports_to_reattach).toEqual([]);
+  });
+
+  it("a second import racing the first reads back the first one's agent and skips", async () => {
+    insertErrors.value = [{ code: "23505", message: 'duplicate key value violates unique constraint "agents_user_passport_or_note_unique"' }];
+    noteAfterConflict.value = { id: "raced-agent", status: "active" };
+    const data = (await (await post({ agents: [agent()] })).json()).data;
+    expect(data.agents.skipped).toEqual(["billing-bot"]);
+    expect(data.agents.rejected).toEqual([]);
+    expect(data.complete).toBe(true);
+    expect(data.passports_to_reattach).toEqual([{ name: "billing-bot", id: "raced-agent", passport_pubkey: PUBKEY_A }]);
+  });
+  // Round 4c: re-attach entries are told apart by agent, not by display name.
+  it("names two raced agents that share a name, one per key", async () => {
+    insertErrors.value = [
+      { code: "23505", message: "agents_user_passport_or_note_unique" },
+      { code: "23505", message: "agents_user_passport_or_note_unique" },
+    ];
+    noteAfterConflict.value = { id: "raced-agent", status: "active" };
+    const data = (await (await post({ agents: [agent({ name: "worker" }), agent({ name: "worker", passport_pubkey: PUBKEY_B })] })).json()).data;
+    expect(data.passports_to_reattach.map((p: { passport_pubkey: string }) => p.passport_pubkey)).toEqual([PUBKEY_A, PUBKEY_B]);
+  });
+
+  // Round 4b: the first import may already have re-attached the key. The stale one finds the
+  // agent by its key, skips, and names nothing: the passport is already back.
+  it("a stale import whose winner already re-attached the key skips without naming it", async () => {
+    insertErrors.value = [{ code: "23505", message: 'duplicate key value violates unique constraint "agents_user_passport_or_note_unique"' }];
+    ownedAfterConflict.value = { id: "attached-agent", status: "active" };
+    const data = (await (await post({ agents: [agent()] })).json()).data;
+    expect(conflictFilters).toEqual([
+      [["user_id", "u1"], ["restored_passport_pubkey", PUBKEY_A]],
+      [["user_id", "u1"], ["passport_pubkey", PUBKEY_A]],
+    ]);
+    expect(data.agents.skipped).toEqual(["billing-bot"]);
+    expect(data.complete).toBe(true);
+    expect(data.passports_to_reattach).toEqual([]);
   });
 });

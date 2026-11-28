@@ -8,7 +8,7 @@ export default function ForgotPasswordPage() {
     <AuthShell
       eyebrow="Account recovery"
       title="Reset your password"
-      description="Enter your operator email. If an account exists, PassControl will send a time-limited recovery link."
+      description="Enter your email. If an account exists, PassControl sends a time-limited reset link."
     >
       <ForgotPasswordForm />
     </AuthShell>

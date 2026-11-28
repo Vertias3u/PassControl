@@ -34,6 +34,8 @@ const IP = "203.0.113.7";
 /** A row exactly as the verify_passport function returns it. */
 function row(overrides: Record<string, unknown> = {}) {
   return {
+    agent_id: "11111111-1111-4111-8111-111111111111",
+    user_id: "22222222-2222-4222-8222-222222222222",
     passport_pubkey: PASSPORT_ID,
     status: "active",
     created_at: "2026-07-01T09:30:00.000Z",
@@ -191,7 +193,8 @@ describe("the public lookup", () => {
     expect(h.rateLimitMock).toHaveBeenCalledWith(
       `verify:${IP}`,
       PUBLIC_VERIFY_LIMIT,
-      PUBLIC_VERIFY_WINDOW_SECONDS
+      PUBLIC_VERIFY_WINDOW_SECONDS,
+      { failClosed: true }
     );
   });
 
@@ -469,3 +472,9 @@ describe("a key that answers to two different agents", () => {
     expect(JSON.stringify(result)).not.toMatch(/agent|uuid|[0-9a-f]{8}-/i);
   });
 });
+
+// These fixtures have no live stops; stopped/error cases exercise the real
+// readers in public-passport-stopped.test.ts.
+vi.mock('@upstash/redis', () => ({ Redis: { fromEnv: () => ({
+  mget: async () => [null, null, 'loaded'], smembers: async () => [], exists: async () => 0,
+}) } }));

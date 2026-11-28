@@ -266,3 +266,25 @@ describe("transformed echoes", () => {
     expect(out.split("\n\n").filter(Boolean)).toHaveLength(events.length);
   });
 });
+
+describe('buffered JSON escape parity', () => {
+  it.each(['ab"CD9', 'abéCD9', 'ab\\CD9', 'ab"éD9', 'ab😀D9'])('redacts a short escaped key %s without changing unrelated escapes', key => {
+    const escaped = [...key].map(c => {
+      let out = '';
+      for (let i = 0; i < c.length; i++) out += `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`;
+      return out;
+    }).join('');
+    const body = `{"error":"${escaped}","other":"\\u00e9\\u0022\\u005c"}`;
+    const result = redactSecretsInText(body, secretsToRedact(key));
+    expect(result.redacted).toBe(true);
+    expect(result.text).toBe(`{"error":"${PROVIDER_KEY_REDACTION}","other":"\\u00e9\\u0022\\u005c"}`);
+    expect(JSON.parse(result.text).error).toBe(PROVIDER_KEY_REDACTION);
+  });
+
+  it('aligns a raw match inside an escape to the whole token', () => {
+    const body = '{"error":"\\u0061x","other":"\\u0062"}';
+    const result = redactSecretsInText(body, ['u0061x']);
+    expect(result).toEqual({ text: `{"error":"${PROVIDER_KEY_REDACTION}","other":"\\u0062"}`, redacted: true });
+    expect(() => JSON.parse(result.text)).not.toThrow();
+  });
+});

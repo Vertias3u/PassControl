@@ -28,6 +28,7 @@ import { mfaAuthorizedUser } from "@/lib/mfa";
 import { serviceClient } from "@/lib/supabase";
 import { userClient } from "@/lib/supabase/server";
 import { LIMITS } from "@/lib/validate";
+import { MIN_SECRET_LENGTH } from "@/lib/providers/secret-redaction";
 import { SERVICE_CATALOG, isServiceId, serviceRefusal } from "@/lib/services/catalog";
 import { parseServiceRules } from "@/lib/services/rules";
 import { observeServiceKill, setServiceKillDurably } from "@/lib/state/killswitch";
@@ -76,7 +77,9 @@ export async function addServiceToken(input: {
   const label = String(input?.label ?? "").trim();
   if (label.length > LIMITS.label) return { error: "That nickname is too long." };
   const token = String(input?.token ?? "").trim();
-  if (token.length < 1 || token.length > LIMITS.providerKey) {
+  // The echo redactor protects nothing shorter than MIN_SECRET_LENGTH, as for provider
+  // keys (Gemini re-review of b1, 2026-11-25, #3: GitHub has no token shape to catch it).
+  if (token.length < MIN_SECRET_LENGTH || token.length > LIMITS.providerKey) {
     return { error: `Paste the ${entry.label} token.` };
   }
   // Where the token is put into a URL (Telegram), its shape is the boundary

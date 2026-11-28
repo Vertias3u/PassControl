@@ -68,31 +68,43 @@ const copy: Record<RestrictedReason, {
 
 export function SystemHealthRestricted({ reason }: { reason: RestrictedReason }) {
   const { state, Icon, title, body, next, href } = copy[reason];
+  const signal = state === "degraded" ? "danger" : "warning";
 
   return (
-    <>
-      <section className="pc-system-health-banner" data-state={state} role="status">
-        <div>
-          <p className="pc-kicker">Restricted surface</p>
-          <strong>Not available to this account</strong>
-          <span>No diagnostic data was read.</span>
-        </div>
-        <p>Access is refused before any instance state is collected, so nothing below reflects this deployment&rsquo;s health.</p>
-      </section>
-      <section className="pc-system-health-card" data-state={state} aria-labelledby="system-restricted-title">
-        <div className="pc-system-health-card__heading">
-          <span className="pc-system-health-card__icon"><Icon aria-hidden="true" /></span>
-          <div>
-            <h2 id="system-restricted-title">{title}</h2>
-            <p>{body}</p>
+    <section
+      className="pc-agent-group"
+      data-state={state}
+      role="status"
+      aria-labelledby="system-restricted-title"
+    >
+      <p className="pc-page-lead max-w-prose" data-page-lead data-signal={signal}>
+        Not available to this account · no diagnostic data was read.
+      </p>
+
+      <div className="grid gap-4">
+        <h2 id="system-restricted-title" className="pc-small-heading pc-small-heading--icon">
+          <Icon className="h-4 w-4" aria-hidden="true" />
+          <span>{title}</span>
+        </h2>
+
+        <dl className="pc-summary-list">
+          <div className="pc-summary-list__row">
+            <dt className="pc-summary-list__label">Why</dt>
+            <dd className="pc-summary-list__value">{body}</dd>
           </div>
-        </div>
-        <div className="pc-system-health-card__migration" data-state={state}>
-          <strong>What to do next</strong>
-          <p className="pc-system-health-card__action">{next}</p>
-          {href ? <p><a href={href.url}>{href.label}</a></p> : null}
-        </div>
-      </section>
-    </>
+          <div className="pc-summary-list__row">
+            <dt className="pc-summary-list__label">What to do next</dt>
+            <dd className="pc-summary-list__value grid gap-2">
+              <span>{next}</span>
+              {href ? (
+                <a href={href.url} className="pc-service-row__link inline-flex min-h-6 items-center justify-self-start">
+                  {href.label}
+                </a>
+              ) : null}
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </section>
   );
 }

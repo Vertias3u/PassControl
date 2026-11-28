@@ -37,6 +37,7 @@ export {
   verifyAgentToken,
   verifyStatement,
   verifyInclusion,
+  evaluateMandateCredential,
   matchesIssuer,
   RECEIPT_TYP,
   AGENT_TOKEN_TYP,
@@ -55,4 +56,10 @@ export type {
   VerifyResult,
   VerifyFailure,
   PublicJwk,
+  EvaluateMandateOptions,
+  EvaluateMandateResult,
+  MandateUnchecked,
 } from "./verify.js";
+
+export { signAgentRequest, MemorySeenNonce, MANDATE_REQUEST_TAG, MANDATE_INTENT_HEADER, mandateIntentValue } from "./agent-request.js";
+export type { SignAgentRequestOptions, SeenNonce, MandateIntent } from "./agent-request.js";

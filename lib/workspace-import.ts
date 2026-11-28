@@ -9,11 +9,17 @@
 // The governing rule is that an import may never leave a workspace holding an
 // agent with MORE reach than the file described. Everything that looks like a
 // lenient default below is that rule applied.
-import { validateAgentInput, validateFallbacks, validatePeriodBudget } from "@/lib/validate";
+import { validateAgentInput, validateAgentUpdate, validateFallbacks, validatePeriodBudget } from "@/lib/validate";
 import { policyIsWellFormed } from "@/lib/scope";
 import { isServiceId } from "@/lib/services/catalog";
 import { parseServiceRules } from "@/lib/services/rules";
 import { parseToolRules } from "@/cli/tool-rules.mjs";
+import { SENDER_CONSTRAINT_MODES, type SenderConstraintMode } from "@/lib/sender-constraint";
+import { switchModelProblem } from "@/lib/cheaper-model";
+
+const PAUSE_FIELDS = ["pause_percent", "pause_action", "pause_switch_provider", "pause_switch_model"] as const;
+// lib/delegation/manage.ts JTI and delegation_revocations.jti's check (0081).
+const DELEGATION_JTI_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 // `agents.status` is an enum in 0001_init.sql:12. An unknown value must not
 // fall through to the column default, which is 'active'.
@@ -60,8 +66,23 @@ export function readImportEnvelope(body: unknown): ImportEnvelope {
 }
 
 export type AgentImportPlan =
-  | { action: "create"; name: string; passportPubkey: string; row: Record<string, unknown> }
-  | { action: "skip"; name: string; passportPubkey: string; reason: "already_exists" }
+  | {
+      action: "create";
+      name: string;
+      passportPubkey: string;
+      row: Record<string, unknown>;
+      delegationRevocations?: { jti: string; revoked_at: string }[];
+    }
+  | {
+      action: "skip";
+      name: string;
+      passportPubkey: string;
+      reason: "already_exists" | "revoked_passport_retired";
+      // The file's revoked links, so a retry can finish writing them (round 4).
+      delegationRevocations?: { jti: string; revoked_at: string }[];
+      // The status the file records, so an agent this workspace holds stopped is named.
+      fileStatus?: string;
+    }
   | { action: "reject"; name: string; reason: string };
 
 export type OwnershipImportPlan =
@@ -129,7 +150,11 @@ export function planAgentImports(agents: unknown, existingPubkeys: Iterable<stri
     try {
       base = validateAgentInput({
         name: entry.name,
-        passportPubkey: entry.passport_pubkey,
+        // An agent restored keyless (0107) exports its key as a note; read it back so an
+        // export/import round trip still knows which passport the agent had.
+        passportPubkey: entry.passport_pubkey == null && typeof entry.restored_passport_pubkey === "string"
+          ? entry.restored_passport_pubkey
+          : entry.passport_pubkey,
         scopes: entry.allowed_scopes,
         budget_tokens: entry.budget_tokens,
         budget_cents: entry.budget_cents,
@@ -141,11 +166,23 @@ export function planAgentImports(agents: unknown, existingPubkeys: Iterable<stri
     // A passport repeated inside one file is a collision with itself: the first
     // occurrence would create the row and the second would hit the unique index.
     // Deciding it here keeps the preview's count honest.
-    if (existing.has(base.passportPubkey)) {
-      return { action: "skip", name: base.name, passportPubkey: base.passportPubkey, reason: "already_exists" };
-    }
+    // Checked before the held-key skip (round 4c): two entries for one held key were both
+    // skips, so a failed link write on one still left the other naming the agent for re-attach.
     if (seen.has(base.passportPubkey)) {
       return { action: "reject", name: base.name, reason: "duplicate_passport_in_file" };
+    }
+    if (existing.has(base.passportPubkey)) {
+      seen.add(base.passportPubkey);
+      // The skip carries the file's links (a retry finishes them) and its status (to name an
+      // agent left stopped). Malformed links refuse the skip as they would the create: a skip
+      // reported as done with the owner's revocations dropped is a restore that only looks whole.
+      const links = parseDelegationRevocations(entry);
+      if (links === null) return { action: "reject", name: base.name, reason: "invalid_delegation_revocations" };
+      return {
+        action: "skip", name: base.name, passportPubkey: base.passportPubkey, reason: "already_exists",
+        ...(links.length ? { delegationRevocations: links } : {}),
+        ...(typeof entry.status === "string" ? { fileStatus: entry.status } : {}),
+      };
     }
 
     // Policy is the reason this function rejects whole agents instead of
@@ -225,6 +262,73 @@ export function planAgentImports(agents: unknown, existingPubkeys: Iterable<stri
       toolRules = raw;
     }
 
+    // The agent's other settings. Each is OPTIONAL in a file — an export written
+    // before the setting existed is complete without it, and means "not set" —
+    // but a value that IS there goes through the validator the dashboard or the
+    // control API uses to write that field, and an invalid one refuses the agent.
+    // Dropping it would restore an agent that is quietly less restricted than the
+    // one that was exported. Each is written to the row only when it differs from
+    // the column default, for a database that has not applied that migration.
+    const settings: Record<string, unknown> = {};
+
+    // Proof of possession (0049): lib/fleet.ts setSenderConstraintMode. A passport
+    // is always present here (REQUIRED_AGENT_FIELDS), which is what it asks of
+    // every mode but "off".
+    if (Object.hasOwn(entry, "sender_constraint_mode")) {
+      const mode = entry.sender_constraint_mode;
+      if (typeof mode !== "string" || !SENDER_CONSTRAINT_MODES.includes(mode as SenderConstraintMode)) {
+        return { action: "reject", name, reason: "invalid_sender_constraint_mode" };
+      }
+      if (mode !== "off") settings.sender_constraint_mode = mode;
+    }
+
+    // The soft pause line and what happens at it (0087, 0088): validateAgentUpdate
+    // and then lib/fleet.ts's scope check for a cheaper model, the dashboard's path.
+    if (PAUSE_FIELDS.some((field) => Object.hasOwn(entry, field))) {
+      const action = Object.hasOwn(entry, "pause_action") ? entry.pause_action : "pause";
+      if (action !== "pause" && action !== "switch") return { action: "reject", name, reason: "invalid_pause_action" };
+      if (action === "pause" && (entry.pause_switch_provider != null || entry.pause_switch_model != null)) {
+        return { action: "reject", name, reason: "invalid_pause_switch" };
+      }
+      let patch: ReturnType<typeof validateAgentUpdate>;
+      try {
+        patch = validateAgentUpdate({
+          pause_percent: entry.pause_percent ?? null,
+          pause_switch: action === "switch" ? { provider: entry.pause_switch_provider, model: entry.pause_switch_model } : null,
+        });
+      } catch {
+        return { action: "reject", name, reason: "invalid_pause" };
+      }
+      if (patch.pause_action === "switch" && patch.pause_switch_provider && patch.pause_switch_model) {
+        const problem = switchModelProblem(base.scopes, { provider: patch.pause_switch_provider, model: patch.pause_switch_model });
+        if (problem) return { action: "reject", name, reason: "invalid_pause_switch" };
+      }
+      if (patch.pause_percent != null) settings.pause_percent = patch.pause_percent;
+      if (patch.pause_action === "switch") {
+        settings.pause_action = "switch";
+        settings.pause_switch_provider = patch.pause_switch_provider;
+        settings.pause_switch_model = patch.pause_switch_model;
+      }
+    }
+
+
+    // The delegation watermark (0081): every link issued before it is refused. A
+    // lower or missing value would revive links the owner killed, so a value that
+    // does not parse refuses the agent. The string is passed on as it came, not
+    // re-rendered, so no sub-millisecond precision is rounded away.
+    if (Object.hasOwn(entry, "delegations_valid_after") && entry.delegations_valid_after !== null) {
+      const at = entry.delegations_valid_after;
+      if (typeof at !== "string" || Number.isNaN(Date.parse(at))) {
+        return { action: "reject", name, reason: "invalid_delegations_valid_after" };
+      }
+      settings.delegations_valid_after = at;
+    }
+
+    // The links the owner revoked, one by one (jti, revoked_at), validated as the
+    // table's own check and lib/delegation/manage.ts's JTI pattern would.
+    const delegationRevocations = parseDelegationRevocations(entry);
+    if (delegationRevocations === null) return { action: "reject", name, reason: "invalid_delegation_revocations" };
+
     let expiresAt: string | null;
     if (entry.expires_at !== null) {
       if (typeof entry.expires_at !== "string" || Number.isNaN(Date.parse(entry.expires_at))) {
@@ -242,13 +346,20 @@ export function planAgentImports(agents: unknown, existingPubkeys: Iterable<stri
     //                    be the same object in a different database
     //   user_id          supplied by the ROUTE from the authenticated caller. A
     //                    planner that emitted it would let a file name a tenant
+    //   passport_owned_at, previous_owned: signing evidence is never restored
+    //                    from a file; the first verified challenge establishes it
     //   published,       publishing is an outward-facing act. An import must not
     //   public_label     put agents on a public page because a file said so
     //                    (0032_user_profile_grants.sql:50-53 revokes these from
     //                    the browser role for the same reason)
     const row: Record<string, unknown> = {
       name: base.name,
-      passport_pubkey: base.passportPubkey,
+      // Owner decision 2026-11-24 (round-3 review): a file proves nothing about who holds
+      // the key, so no restored agent goes into the login lookup. The key comes back as a
+      // note (0107: logs nothing in, reserves nothing) and the owner re-attaches it with a
+      // signed proof, which clears the note.
+      passport_pubkey: null,
+      restored_passport_pubkey: base.passportPubkey,
       allowed_scopes: base.scopes,
       budget_tokens: base.budget_tokens,
       budget_cents: base.budget_cents,
@@ -259,6 +370,8 @@ export function planAgentImports(agents: unknown, existingPubkeys: Iterable<stri
       ...(serviceRules !== null ? { service_rules: serviceRules } : {}),
       // Written only when set, for a database without 0085.
       ...(toolRules !== null ? { tool_rules: toolRules } : {}),
+      // The settings above, each written only when not at its column default.
+      ...settings,
       // All config fields are emitted explicitly. A database default is not a
       // restore value, even where today's default happens to agree with null.
       policy: entry.policy,
@@ -269,7 +382,14 @@ export function planAgentImports(agents: unknown, existingPubkeys: Iterable<stri
     };
 
     seen.add(base.passportPubkey);
-    return { action: "create", name: base.name, passportPubkey: base.passportPubkey, row };
+    return {
+      action: "create",
+      name: base.name,
+      passportPubkey: base.passportPubkey,
+      row,
+      // Not a column of `agents`: the route writes these after the row exists.
+      ...(delegationRevocations.length > 0 ? { delegationRevocations } : {}),
+    };
   });
 }
 
@@ -311,4 +431,29 @@ export function summarizePlan(plan: AgentImportPlan[]): {
     skip: plan.filter((p) => p.action === "skip").length,
     reject: plan.filter((p) => p.action === "reject").length,
   };
+}
+
+/** The links the owner revoked, one by one (jti, revoked_at), validated as the table's own
+ * check and lib/delegation/manage.ts's JTI pattern would. Null when malformed. */
+function parseDelegationRevocations(entry: Record<string, unknown>): { jti: string; revoked_at: string }[] | null {
+  if (!Object.hasOwn(entry, "delegation_revocations")) return [];
+  const raw = entry.delegation_revocations;
+  if (!Array.isArray(raw)) return null;
+  const earliest = new Map<string, { jti: string; revoked_at: string }>();
+  for (const item of raw) {
+    if (
+      !isRecord(item) ||
+      typeof item.jti !== "string" ||
+      !DELEGATION_JTI_RE.test(item.jti) ||
+      typeof item.revoked_at !== "string" ||
+      Number.isNaN(Date.parse(item.revoked_at))
+    ) {
+      return null;
+    }
+    const seenAlready = earliest.get(item.jti);
+    if (!seenAlready || Date.parse(item.revoked_at) < Date.parse(seenAlready.revoked_at)) {
+      earliest.set(item.jti, { jti: item.jti, revoked_at: item.revoked_at });
+    }
+  }
+  return [...earliest.values()];
 }

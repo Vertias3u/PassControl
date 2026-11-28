@@ -1,6 +1,5 @@
 // GET /api/control/v1/kill-switch — current per-tenant kill state (read scope).
 // Reads Redis kill state scoped to the caller's userId (no cross-tenant access possible).
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

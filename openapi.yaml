@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PassControl Control-Plane API
-  version: "1.9.1"
+  version: "2.0.0"
   description: >
     Developer API for managing a PassControl agent fleet. Authenticated with a
     `pc_` API key (Authorization: Bearer). All access is tenant-isolated to the
@@ -19,6 +19,308 @@ security:
   - bearerAuth: []
 
 paths:
+  /api/public/v1/mandates/{id}:
+    get:
+      operationId: publicMandate
+      summary: Public mandate credential, generated sentences and live status (Cloud)
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://passcontrol.vertias.eu'}}}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Public compartment only; private mission never disclosed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, apiVersion, notPermission]
+                properties:
+                  apiVersion: {type: string}
+                  notPermission: {type: string}
+                  data:
+                    type: object
+                    required: [sentences, status]
+                    properties:
+                      credential: {type: string, description: 'dc+sd-jwt issuance, mandatory public constraints, trailing ~. Present only while status is active or scheduled; nbf prevents use before the start.'}
+                      startsAt: {type: string, format: date-time, description: 'Present when scheduled; the UTC start time carried by credential nbf.'}
+                      sentences: {type: array, items: {type: string}}
+                      status: {type: string, enum: [active, scheduled, completed, revoked, expired, stopped, trial]}
+        '404': {description: Unknown or not public, identical response}
+        '429':
+          description: Rate limit before database reads
+          headers:
+            Retry-After:
+              schema: {type: string, enum: ['60']}
+        '503': {description: Verification unavailable}
+  /api/public/v1/mandates/{id}/check:
+    post:
+      operationId: checkPublicMandate
+      summary: Verify and optionally count an agent-signed door act (Cloud)
+      description: >-
+        Signature-Input requires nonce and covers Agent-Token and PassControl-Act.
+        Agent-Token must carry mnd. The signature requires tag="passcontrol-mandate".
+        The web-bot-auth tag is for requests without a mandate and is not accepted here.
+        Where comes only from token aud and must match the signed target URI origin.
+        PassControl-Act binds id, act, amount and commit. Identical committed signed
+        requests count once. Stops, expiry, revocation and stale hashes take precedence.
+        A peek counts nothing. No money is moved and the receiving door decides permission.
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://passcontrol.vertias.eu'}}}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MandateCheckBody'}
+      responses:
+        '200':
+          description: Live decision, never permission
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MandateCheckAnswer'}
+        '400': {description: Invalid request shape}
+        '413': {description: Body over 32 KiB}
+        '415': {description: JSON required}
+        '429':
+          description: Rate limited before database reads
+          headers:
+            Retry-After:
+              schema: {type: string, enum: ['60']}
+        '503': {description: Rate protection unavailable; fail closed}
+  /agents/{id}/keys:
+    get:
+      operationId: agentKeyDirectory
+      summary: Current owned passport and live grace public keys (Core)
+      description: >-
+        Anonymous per-passport Web Bot Auth directory. id is a canonical public
+        passport key, never a dashboard UUID. Only active, unexpired passports
+        with passport_owned_at set qualify. Effective tombstones are excluded;
+        future retirement tombstones permit an owned grace key until its deadline.
+        Unknown, revoked and ineligible passports answer identically. No owner,
+        budget or operational state appears. Rate limiting precedes every database
+        read, including conditional requests. Malformed ids never reach a lookup.
+      security: []
+      servers:
+        - url: '{gateway}'
+          variables:
+            gateway:
+              default: https://passcontrol.vertias.eu
+              description: This instance's bare HTTPS origin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{43}$'
+        - name: If-None-Match
+          in: header
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Owned public signing keys; revalidation required
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+                enum: ['public, no-cache, must-revalidate']
+          content:
+            application/http-message-signatures-directory+json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    minItems: 1
+                    maxItems: 2
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [kty, crv, x, kid, use, alg]
+                      properties:
+                        kty:
+                          type: string
+                          enum: [OKP]
+                        crv:
+                          type: string
+                          enum: [Ed25519]
+                        x:
+                          type: string
+                          description: Canonical base64url public key
+                        kid:
+                          type: string
+                          description: RFC 7638 SHA-256 JWK thumbprint
+                        use:
+                          type: string
+                          enum: [sig]
+                        alg:
+                          type: string
+                          enum: [EdDSA]
+        '304':
+          description: Same public keys, eligibility and tombstones rechecked
+        '404':
+          description: Unknown, revoked or ineligible passport; identical public miss
+        '429':
+          description: Anonymous rate limit exhausted before any database read
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                enum: ['60']
+        '503':
+          description: Rate protection or directory lookup unavailable; fail closed
+  /api/public/v1/passports/{id}:
+    get:
+      operationId: lookupPublicPassport
+      summary: Check one passport identity; never grants permission
+      security: []
+      servers: &publicOrigin
+        - url: "{gateway}"
+          variables:
+            gateway:
+              default: https://your-gateway.example.com
+              description: Trusted issuer origin; no control-plane path prefix.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 128 }
+          description: A passport public-key ID already given to the caller; no listing or search.
+      responses: &publicPassportResponses
+        "200":
+          description: Public passport validity and published owner, never permission.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublicPassportResponse" }
+        "404": { $ref: "#/components/responses/PublicIdentityError" }
+        "409": { $ref: "#/components/responses/PublicIdentityError" }
+        "429": { $ref: "#/components/responses/PublicIdentityError" }
+        "503": { $ref: "#/components/responses/PublicIdentityError" }
+  /api/verify/{id}:
+    get:
+      operationId: lookupPublicPassportAlias
+      summary: Permanent alias of the versioned public passport lookup
+      security: []
+      servers: *publicOrigin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses: *publicPassportResponses
+  /.well-known/jwks.json:
+    get:
+      operationId: publicSigningKeys
+      summary: Public Ed25519 signing keys, never permission or issuer trust
+      security: []
+      servers: *publicOrigin
+      parameters:
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        "200":
+          description: Public keys; may be empty when signing is unconfigured. Cache and revalidate with ETag.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/jwk-set+json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+                  - type: object
+                    required: [keys]
+                    properties:
+                      keys:
+                        type: array
+                        items: { $ref: "#/components/schemas/PublicSigningKey" }
+        "304": { description: Cached public keys unchanged. }
+  /.well-known/passport-revocations:
+    get:
+      operationId: publicPassportRevocations
+      summary: Signed permanent deaths, excluding expiry and reversible stop state
+      security: []
+      servers: *publicOrigin
+      parameters:
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        "200":
+          description: >-
+            EdDSA compact JWS, typ passcontrol-crl+jws. Claims follow PublicRevocationClaims.
+            Verify signature and issuer, require a recent signed iat; absence is never proof of validity.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/jose:
+              schema: { type: string }
+        "304": { description: Cached signed bytes unchanged; signed iat freshness still applies. }
+        "429": { $ref: "#/components/responses/PublicIdentityError" }
+        "503": { $ref: "#/components/responses/PublicIdentityError" }
+  /api/auth/agent-token:
+    post:
+      operationId: mintPublicAgentToken
+      summary: Authenticate a passport signature and mint one audience-bound identity token
+      description: >-
+        No account or developer API key. Requires the agent's passport proof, never anonymous minting.
+        The signed payload carries passport_id, ts (milliseconds), nonce, aud, optional ttl and purpose.
+        A token is not permission; the receiving service decides.
+      security: []
+      servers: *publicOrigin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payload, signature]
+              properties:
+                payload: { type: string, description: Base64url of the raw signed JSON payload. }
+                signature: { type: string, description: Base64url Ed25519 signature over the payload bytes. }
+      responses:
+        "200":
+          description: EdDSA JWT, typ passcontrol-agent+jwt; claims follow PublicAgentTokenClaims.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+                  - type: object
+                    required: [token, token_type, expires_in, jti, kid]
+                    properties:
+                      token: { type: string }
+                      token_type: { type: string, const: Bearer }
+                      expires_in: { type: integer }
+                      jti: { type: string }
+                      kid: { type: string }
+        "501":
+          description: signing_not_configured; the issuer has no signing key or configured origin.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+                  - type: object
+                    required: [error]
+                    properties:
+                      error: { type: string, const: signing_not_configured }
+        default:
+          description: Authentication, input, rate-limit or service error; never an identity assertion.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+                  - type: object
+                    required: [error]
+                    properties:
+                      error: { type: string }
+
   /agents:
     get:
       summary: List agents
@@ -36,7 +338,8 @@ paths:
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/Agent" } }
         "401": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
     post:
       summary: Create an agent
       operationId: createAgent
@@ -57,10 +360,25 @@ paths:
                 properties:
                   data:
                     type: object
-                    properties: { id: { type: string, format: uuid }, name: { type: string } }
+                    required: [id, name, expires_at]
+                    properties:
+                      id: { type: string, format: uuid }
+                      name: { type: string }
+                      expires_at: { type: [string, "null"], format: date-time }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+        "503":
+          description: passport_audience_unset; the gateway has no configured passport-proof audience.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
 
   /agents/{id}:
     parameters:
@@ -77,6 +395,9 @@ paths:
                 type: object
                 properties: { data: { $ref: "#/components/schemas/Agent" } }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
     patch:
       summary: Update an agent (name / scopes / budgets)
       operationId: updateAgent
@@ -92,6 +413,13 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
     delete:
       summary: Revoke an agent (terminal)
       operationId: revokeAgent
@@ -100,6 +428,14 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/AgentStatusOk" }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 
   /agents/{id}/suspend:
     post:
@@ -111,6 +447,14 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/AgentStatusOk" }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 
   /agents/{id}/trace:
     post:
@@ -135,8 +479,13 @@ paths:
                 model: { type: string, minLength: 1, maxLength: 200 }
                 timestamp:
                   type: string
-                  format: date-time
-                  description: Optional UTC policy-window clock; defaults to evaluation time.
+                  pattern: '(^$|[Zz]$)'
+                  description: Optional UTC policy-window clock ending in Z or z; offsets are refused. An empty string uses evaluation time.
+                max_tokens:
+                  type: [number, "null"]
+                  minimum: 1
+                  maximum: 10000000
+                  description: Optional output-token allowance; finite numbers are rounded down. Null or omission uses the gateway default.
       responses:
         "200":
           description: Non-cacheable point-in-time decision snapshot.
@@ -150,7 +499,11 @@ paths:
                 properties: { data: { $ref: "#/components/schemas/DecisionTrace" } }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "401": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
 
   /agents/{id}/resume:
     post:
@@ -162,6 +515,14 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/AgentStatusOk" }
         "404": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 
   /logs:
     get:
@@ -183,6 +544,14 @@ paths:
                 properties:
                   data: { type: array, items: { $ref: "#/components/schemas/Log" } }
                   next_cursor: { type: [string, "null"] }
+        "400":
+          description: invalid_cursor; the cursor is malformed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
 
   /audit:
     get:
@@ -198,6 +567,9 @@ paths:
               schema:
                 type: object
                 properties: { data: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
 
   /spend:
     get:
@@ -211,6 +583,9 @@ paths:
               schema:
                 type: object
                 properties: { data: { $ref: "#/components/schemas/Spend" } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
 
   /kill-switch:
     get:
@@ -224,6 +599,9 @@ paths:
               schema:
                 type: object
                 properties: { data: { $ref: "#/components/schemas/KillState" } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
     put:
       summary: Arm or disarm the per-tenant master kill switch
       operationId: setKillSwitch
@@ -247,8 +625,20 @@ paths:
                 properties:
                   data:
                     type: object
-                    properties: { armed: { type: boolean }, affected: { type: integer } }
+                    required: [armed, affected, durable]
+                    properties:
+                      armed: { type: boolean }
+                      affected: { type: integer }
+                      durable: { type: boolean, description: False means the stop is applied but was not saved durably; retry to save it. }
         "422": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
 
   /keys/self/revoke:
     post:
@@ -278,9 +668,14 @@ paths:
                     properties:
                       revoked_at: { type: string, format: date-time }
                       prefix: { type: string, example: "pc_a1b2c3d4" }
-        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 
   /keys/self/downgrade:
     post:
@@ -310,6 +705,12 @@ paths:
                       prefix: { type: string, example: "pc_a1b2c3d4" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
@@ -337,12 +738,13 @@ components:
       in: query
       description: >-
         Narrow to operationally meaningful calls (`inference`) or to SDK
-        housekeeping such as startup model-listing probes (`housekeeping`).
+        housekeeping such as startup model-listing probes (`housekeeping`), or
+        service API calls (`service`).
         Omitted returns every recorded call, which stays the default: the log is
         the complete record, and this parameter only chooses a view of it.
         Classification is derived from the stored row, not a stored field, and a
         refused call is never housekeeping.
-      schema: { type: string, enum: [inference, housekeeping] }
+      schema: { type: string, enum: [inference, housekeeping, service] }
     Limit:
       name: limit
       in: query
@@ -363,6 +765,32 @@ components:
       description: Retrying with the same key will not re-apply the mutation.
 
   responses:
+    PublicIdentityError:
+      description: Public identity error, never an assertion of permission or private operational state.
+      headers:
+        Retry-After: { schema: { type: string } }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+              - type: object
+                required: [error]
+                properties:
+                  error:
+                    type: object
+                    required: [code]
+                    properties:
+                      code: { type: string }
+
+    ControlRateLimited:
+      description: Shared control-key or IP request limit reached. Decision traces also have a workspace limit.
+      headers:
+        Retry-After:
+          schema: { type: string, enum: ['60'] }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Error:
       description: Error.
       content:
@@ -390,6 +818,199 @@ components:
                 properties: { id: { type: string, format: uuid }, status: { type: string } }
 
   schemas:
+    MandateAmount:
+      type: object
+      additionalProperties: false
+      required: [value, currency]
+      properties:
+        value: {type: integer, minimum: 0, maximum: 9007199254740991}
+        currency: {type: string, pattern: '^[A-Z]{3}$', description: Exact ISO 4217 currency, integer minor units, no conversion}
+    MandateSignedRequest:
+      type: object
+      additionalProperties: false
+      required: [method, targetUri, headers]
+      properties:
+        method: {type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
+        targetUri: {type: string, format: uri, maxLength: 8192}
+        headers:
+          type: object
+          additionalProperties: false
+          required: [Signature, Signature-Input, Signature-Agent, Agent-Token, PassControl-Act]
+          description: Header names are case-insensitive on the wire
+          properties:
+            Signature: {type: string}
+            Signature-Input: {type: string, description: Required nonce, 22–128 base64url characters, and covered Agent-Token}
+            Signature-Agent: {type: string}
+            Agent-Token: {type: string, description: Instance-signed door token with mnd id and public hash}
+            PassControl-Act: {type: string, description: 'Signed base64url canonical JSON containing id, act, optional amount and commit in that order'}
+    MandateCheckBody:
+      type: object
+      additionalProperties: false
+      required: [request, act, commit]
+      properties:
+        request: {$ref: '#/components/schemas/MandateSignedRequest'}
+        act: {type: string, enum: [read, create, buy, send_message, sign_up]}
+        amount: {$ref: '#/components/schemas/MandateAmount'}
+        commit: {type: boolean}
+        where: {description: Ignored; origin always comes from verified token aud}
+        origin: {description: Ignored; origin always comes from verified token aud}
+    MandateCheckAnswer:
+      type: object
+      required: [decision, kind, apiVersion, notPermission]
+      properties:
+        apiVersion: {type: string}
+        notPermission: {type: string}
+        decision: {type: string, enum: [inside, outside, revoked, expired, stopped]}
+        kind: {type: string, const: special}
+        clause: {type: [integer, 'null'], minimum: 0, description: Zero-based index; null when no clause matched}
+        reason: {type: string, description: 'Includes total, count, currency, per_act, mandate_changed, invalid_proof, unsigned_intent, replay, cannot_count, trial, clause, not_started, not_found, invalid_passport'}
+        narrowed_since: {type: string, description: Claimed older public-part hash; no stale hash is admitted}
+        receipt: {type: string, description: Optional signed door-act receipt for a counted act or some outside refusals after live stop and passport checks. Earlier refusals and database refusals may have none.}
+        remaining:
+          type: object
+          properties:
+            amount: {type: integer, minimum: 0}
+            currency: {type: string}
+            count: {type: integer, minimum: 0}
+    PublicIdentityMetadata:
+      type: object
+      required: [apiVersion, notPermission]
+      properties:
+        apiVersion: { type: string, const: v1 }
+        notPermission:
+          type: string
+          const: A valid passport is not permission; the receiving service decides.
+    PublicPassportResponse:
+      allOf:
+        - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: "#/components/schemas/PublicPassport" }
+    PublicPassport:
+      type: object
+      required: [passportId, displayId, status, issuedAt, expiresAt, retired, owner]
+      properties:
+        passportId: { type: string }
+        displayId: { type: string }
+        status: { type: string, enum: [active, stopped, suspended, revoked, expired, unknown], description: "stopped means a live kill or suspension is armed; unreadable stop state returns 503." }
+        issuedAt: { type: [string, "null"], format: date-time }
+        expiresAt: { type: [string, "null"], format: date-time }
+        retired:
+          anyOf:
+            - { type: "null" }
+            - type: object
+              required: [notValidAfter]
+              properties:
+                notValidAfter: { type: [string, "null"], format: date-time }
+        owner:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/PublicPassportOwner" }
+    PublicPassportOwner:
+      type: object
+      required: [kind, subject, tier, verifiedAt, company]
+      properties:
+        kind: { type: string, enum: [self_attested, domain, github, idv] }
+        subject: { type: string }
+        tier: { type: string, enum: [unverified, domain, github, idv] }
+        verifiedAt: { type: [string, "null"], format: date-time }
+        company:
+          anyOf:
+            - { type: "null" }
+            - type: object
+              required: [id, source, name, active, checkedAt]
+              properties:
+                id: { type: string }
+                source: { type: string, enum: [vat, lei] }
+                name: { type: [string, "null"] }
+                active: { type: boolean }
+                checkedAt: { type: [string, "null"], format: date-time }
+    PublicSigningKey:
+      type: object
+      required: [kty, crv, x, alg, use, kid]
+      properties:
+        kty: { type: string, const: OKP }
+        crv: { type: string, const: Ed25519 }
+        x: { type: string }
+        alg: { type: string, const: EdDSA }
+        use: { type: string, const: sig }
+        kid: { type: string }
+    PublicAgentTokenClaims:
+      allOf:
+        - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+        - type: object
+          required: [iss, sub, aud, jti, iat, exp, agid, own, ver]
+          properties:
+            iss: { type: string, format: uri }
+            sub: { type: string, description: Passport ID, not an account ID. }
+            aud: { type: string }
+            jti: { type: string }
+            iat: { type: integer }
+            exp: { type: integer }
+            nbf: { type: integer }
+            agid: { type: string }
+            ver: { type: integer, const: 1 }
+            mnd:
+              type: object
+              additionalProperties: false
+              required: [id, hash]
+              properties:
+                id: { type: string, format: uuid }
+                hash: { type: string, pattern: '^[a-f0-9]{64}$' }
+            own:
+              anyOf:
+                - { type: "null" }
+                - type: object
+                  required: [kind, sub, tier, vat]
+                  properties:
+                    kind: { type: string }
+                    sub: { type: string }
+                    tier: { type: string }
+                    vat: { type: [string, "null"] }
+    PublicRevocationEntry:
+      type: object
+      required: [id, notValidAfter]
+      properties:
+        id: { type: string }
+        notValidAfter: { type: string, format: date-time }
+    PublicRevocationClaims:
+      allOf:
+        - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+        - type: object
+          required: [iss, iat, fmt, v, covers, entries, delegations, delegationWatermarks]
+          properties:
+            iss: { type: string, format: uri }
+            iat: { type: integer }
+            fmt: { type: string, const: passcontrol.revocations }
+            v: { type: integer, const: 1 }
+            covers:
+              type: object
+              required: [includes, excludes]
+              properties:
+                includes: { type: array, items: { type: string } }
+                excludes: { type: array, items: { type: string } }
+            entries:
+              type: array
+              items: { $ref: "#/components/schemas/PublicRevocationEntry" }
+            delegations:
+              type: array
+              items:
+                allOf:
+                  - { $ref: "#/components/schemas/PublicRevocationEntry" }
+                  - type: object
+                    required: [jti]
+                    properties:
+                      jti: { type: string }
+            delegationWatermarks:
+              type: array
+              items:
+                allOf:
+                  - { $ref: "#/components/schemas/PublicRevocationEntry" }
+                  - type: object
+                    required: [issuedAtOrBefore]
+                    properties:
+                      issuedAtOrBefore: { type: string, format: date-time }
     Scope:
       type: object
       properties:
@@ -411,21 +1032,43 @@ components:
         last_seen_at: { type: [string, "null"], format: date-time }
     AgentCreate:
       type: object
-      required: [name, passportPubkey, scopes]
+      required: [name, passportPubkey, passportProof, scopes]
       properties:
         name: { type: string, minLength: 1, maxLength: 80 }
         passportPubkey: { type: string, description: base64url Ed25519 public key (you keep the private key) }
+        passportProof:
+          type: string
+          minLength: 86
+          maxLength: 86
+          pattern: '^[A-Za-z0-9_-]{86}$'
+          description: Canonical base64url Ed25519 proof of passport ownership, bound to this gateway and the control key owner.
+          example: "REPLACE_WITH_ACCOUNT_AND_GATEWAY_BOUND_ED25519_PASSPORT_PROOF_BASE64URL_SIGNATURE_HERE"
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+          description: Future expiry timestamp, or null for no expiry. Omission defaults to 365 days after creation.
+          example: null
         scopes: { type: array, items: { $ref: "#/components/schemas/Scope" } }
         budget_tokens: { type: [integer, "null"], minimum: 0 }
-        budget_cents: { type: [integer, "null"], minimum: 0 }
+        budget_cents: { type: [integer, "null"], minimum: 0, maximum: 2147483647 }
     AgentUpdate:
       type: object
       description: Partial — send only the fields to change.
       properties:
+        fallbacks:
+          type: array
+          maxItems: 3
+          description: Ordered failover targets. An empty array disables failover. Write-only; GET does not return this field.
+          items:
+            type: object
+            required: [provider, model]
+            properties:
+              provider: { type: string, enum: [openai, anthropic, groq, mistral, together, deepseek, gemini, xai, openrouter, azure, local] }
+              model: { type: string, minLength: 1, maxLength: 200, pattern: '^[^*]+$', description: One exact model ID. }
         name: { type: string, minLength: 1, maxLength: 80 }
         scopes: { type: array, items: { $ref: "#/components/schemas/Scope" } }
         budget_tokens: { type: [integer, "null"], minimum: 0 }
-        budget_cents: { type: [integer, "null"], minimum: 0 }
+        budget_cents: { type: [integer, "null"], minimum: 0, maximum: 2147483647 }
         budget_period:
           type: [string, "null"]
           enum: [day, month, null]
@@ -461,6 +1104,7 @@ components:
             and never fails over. The cheaper model can refuse a request the usual
             one accepts (a longer context, a beta feature); the agent gets that
             provider's error, and the call is not retried on the usual model.
+            Write-only here, like budget_period.
           required: [provider, model]
           properties:
             provider:
@@ -469,7 +1113,6 @@ components:
               type: string
               maxLength: 200
               description: One exact model id, not a pattern.
-            Write-only here, like budget_period.
     GateStep:
       type: object
       required: [name, status, reason]
@@ -480,6 +1123,7 @@ components:
         rule: { type: string }
         httpStatus: { type: integer, enum: [402, 403, 429] }
         presentation: { type: string, enum: [normal, warning] }
+        limit: { type: number, description: Configured output-token ceiling on a max_output_tokens refusal. }
     DecisionTrace:
       type: object
       required: [snapshot, evaluated_at, policy_time, agent_id, provider, model, method, path, verdict, steps]
@@ -494,6 +1138,12 @@ components:
         path: { type: array, items: { type: string } }
         verdict: { type: string, enum: [allow, deny] }
         denied_by: { type: string, enum: [kill, suspend, scope, endpoint, policy, budget] }
+        break_glass:
+          type: object
+          required: [expires_at, reason]
+          properties:
+            expires_at: { type: string, format: date-time }
+            reason: { type: string }
         policy:
           type: object
           properties:
@@ -516,6 +1166,8 @@ components:
         enforced_microcents: { type: [integer, "null"] }
         status: { type: string }
         latency_ms: { type: [integer, "null"] }
+        call_kind: { type: [string, "null"], description: Present when service-call fields are available. }
+        endpoint: { type: [string, "null"], description: Present when service-call fields are available. }
         created_at: { type: string, format: date-time }
     AuditEvent:
       type: object

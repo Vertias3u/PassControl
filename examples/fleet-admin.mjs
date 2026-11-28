@@ -18,6 +18,7 @@
 //   kill on | kill off       arm/disarm the per-tenant master kill switch
 //
 // A `create`d agent's printed PASSPORT_ID/SECRET feed straight into chat-agent.mjs.
+import { signPassportProof } from "../cli/passport-proof.mjs";
 import { ed25519 } from "@noble/curves/ed25519";
 import { config, die, fail, ok, requireControlApiKey, step } from "./_config.mjs";
 
@@ -87,12 +88,14 @@ async function main() {
       const name = args[0];
       if (!name) throw new Error("Usage: node examples/fleet-admin.mjs create <name>");
       // Generate the passport IN THIS PROCESS; only the public key leaves.
+      const account = await api("GET", "/account");
       const priv = ed25519.utils.randomPrivateKey();
       const pub = ed25519.getPublicKey(priv);
       const passportId = b64url(pub);
       const created = await api("POST", "/agents", {
         name,
         passportPubkey: passportId,
+        passportProof: signPassportProof(account.user_id, passportId, priv, GATEWAY),
         scopes: [{ provider: "anthropic", models: ["claude-*"] }],
       });
       ok(`created agent ${created.id} (${created.name})`);

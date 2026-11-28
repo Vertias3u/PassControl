@@ -456,3 +456,4 @@ describe("the demo and per-session caps (1.9.0)", () => {
     expect(hold.delegation.links).toEqual([{ jti: expect.stringMatching(/^ses_[0-9a-f]{40}$/), capMicrocents: 5_000_000 }]);
   });
 });
+

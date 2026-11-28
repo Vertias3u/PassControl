@@ -321,13 +321,13 @@ export function DeparturesBoard({
         </button>
       </div>
 
-      <div className="pc-live-calls__table">
+      <div className="pc-live-calls__table pc-table-scroll">
         <table>
           <caption className="sr-only">
             Calls handled by the gateway, newest first, with the verdict for each.
           </caption>
           <thead>
-            <tr className="text-left font-bold uppercase tracking-[0.14em] text-amber-400/50 [&>th]:px-4 [&>th]:py-2 [&>th]:text-[0.65rem]">
+            <tr className="text-left font-medium [&>th]:px-4 [&>th]:py-2">
               <th scope="col">Time</th>
               <th scope="col">Flight</th>
               <th scope="col">Destination</th>

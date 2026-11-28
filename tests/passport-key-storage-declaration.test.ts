@@ -79,6 +79,16 @@ describe("what the CLI declares about its own key storage", () => {
 });
 
 describe("carrying the declaration to the gateway", () => {
+  // Whole-repo review 2026-11-25 (Gemini b1, Low): a 307/308 keeps a POST body, so a
+  // followed redirect would hand the signed challenge proof to another host.
+  it("never follows a redirect with the signed proof", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 307, headers: { location: "https://elsewhere.invalid/x" } }));
+    const visas = createVisaClient({ gateway: GATEWAY, passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET, fetch: fetchMock, now: () => 1_000, randomUUID: () => "n" });
+    await expect(visas.getVisa()).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).redirect).toBe("manual");
+  });
+
   it("puts it inside the signed payload, where a network attacker cannot forge it", async () => {
     const fetchMock = vi.fn().mockResolvedValue(visaResponse());
     const visas = createVisaClient({

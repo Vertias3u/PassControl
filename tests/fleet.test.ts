@@ -1,3 +1,4 @@
+import { testPassport } from "./support/passport-proof";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -68,8 +69,8 @@ function makeDb(
   return { db: { from: (t: string) => { calls.from.push(t); return builder(); } } as any, calls };
 }
 
-const validPubkey = randomBytes(32).toString("base64url"); // 32-byte Ed25519-shaped key
-const validInput = { name: "bot", passportPubkey: validPubkey, scopes: [{ provider: "anthropic", models: ["claude-*"] }] };
+const validPubkey = testPassport("u1").passportPubkey; // Signing fixture with a known private half
+const validInput = { name: "bot", passportPubkey: validPubkey, passportProof: testPassport("u1").passportProof, scopes: [{ provider: "anthropic", models: ["claude-*"] }] };
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -466,8 +467,8 @@ describe("setTenantKill", () => {
 // The grace window is enforced at the door (lib/auth/passport.ts). What these
 // pin is that the row is left in a state the door can read correctly.
 
-const CURRENT_KEY = randomBytes(32).toString("base64url");
-const NEW_KEY = randomBytes(32).toString("base64url");
+const CURRENT_KEY = testPassport("u1",2).passportPubkey;
+const NEW_KEY = testPassport("u1",3).passportPubkey;
 const RETIRED_KEY = randomBytes(32).toString("base64url");
 
 const activeAgent = (over: Record<string, unknown> = {}) => ({
@@ -487,7 +488,7 @@ describe("rotatePassport", () => {
   // revocation list is built from that audit row.
   it("returns the key it retired, so the audit row can outlive the column", async () => {
     const { db } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 3600);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 3600, undefined, testPassport("u1",3).passportProof);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.value.previousPassportPubkey).toBe(CURRENT_KEY);
@@ -496,7 +497,7 @@ describe("rotatePassport", () => {
   it("installs the new key, retires the current one, and stamps grace and fresh expiry deadlines", async () => {
     const { db, calls } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
     const before = Date.now();
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 3600);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 3600, undefined, testPassport("u1",3).passportProof);
 
     expect(r.ok).toBe(true);
     expect(calls.update).toMatchObject({
@@ -518,7 +519,7 @@ describe("rotatePassport", () => {
 
   it("keeps an explicit null rotation expiry as a deliberate never-expire opt-out", async () => {
     const { db, calls } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, null);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, null, testPassport("u1",3).passportProof);
 
     expect(r.ok).toBe(true);
     expect(calls.update.expires_at).toBeNull();
@@ -533,13 +534,13 @@ describe("rotatePassport", () => {
    */
   it("only rotates the row it read, so a concurrent rotation cannot be clobbered", async () => {
     const { db, calls } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-    await rotatePassport(db, "u1", "a1", NEW_KEY, 60);
+    await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof);
     expect(calls.eq).toContainEqual(["passport_pubkey", CURRENT_KEY]);
   });
 
   it("reports a lost race as a conflict rather than as success", async () => {
     const { db } = makeDb({ data: null, error: null }, { data: activeAgent(), error: null });
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof);
     expect(r).toMatchObject({ ok: false, code: "rotation_conflict" });
   });
 
@@ -548,7 +549,7 @@ describe("rotatePassport", () => {
       { data: null, error: { code: "P0001", message: "passport_key_in_use" } },
       { data: activeAgent(), error: null }
     );
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof);
     expect(r).toMatchObject({ ok: false, status: 409, code: "agent_exists" });
   });
 
@@ -559,7 +560,7 @@ describe("rotatePassport", () => {
    */
   it("refuses to rotate a key to itself", async () => {
     const { db, calls } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-    const r = await rotatePassport(db, "u1", "a1", CURRENT_KEY, 60);
+    const r = await rotatePassport(db, "u1", "a1", CURRENT_KEY, 60, undefined, testPassport("u1",2).passportProof);
     expect(r).toMatchObject({ ok: false, code: "same_key" });
     expect(calls.update).toBeNull();
   });
@@ -580,7 +581,7 @@ describe("rotatePassport", () => {
         error: null,
       }
     );
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof);
     expect(r).toMatchObject({ ok: false, code: "rotation_in_progress" });
     expect(calls.update).toBeNull();
   });
@@ -596,7 +597,7 @@ describe("rotatePassport", () => {
         error: null,
       }
     );
-    expect((await rotatePassport(db, "u1", "a1", NEW_KEY, 60)).ok).toBe(true);
+    expect((await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof)).ok).toBe(true);
   });
 
   it.each([
@@ -605,7 +606,7 @@ describe("rotatePassport", () => {
     ["too short", randomBytes(16).toString("base64url")],
   ])("refuses a new passport that is %s", async (_label, key) => {
     const { db, calls } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-    const r = await rotatePassport(db, "u1", "a1", key, 60);
+    const r = await rotatePassport(db, "u1", "a1", key, 60, undefined, testPassport("u1",3).passportProof);
     expect(r).toMatchObject({ ok: false, status: 422 });
     expect(calls.update).toBeNull();
   });
@@ -614,7 +615,7 @@ describe("rotatePassport", () => {
     "refuses a grace period of %s",
     async (grace) => {
       const { db, calls } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-      const r = await rotatePassport(db, "u1", "a1", NEW_KEY, grace as number);
+      const r = await rotatePassport(db, "u1", "a1", NEW_KEY, grace as number, undefined, testPassport("u1",3).passportProof);
       expect(r).toMatchObject({ ok: false, status: 422 });
       expect(calls.update).toBeNull();
     }
@@ -624,7 +625,7 @@ describe("rotatePassport", () => {
   // rotating BECAUSE a key leaked, where any window is a window for the thief.
   it("allows a zero grace period", async () => {
     const { db } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-    expect((await rotatePassport(db, "u1", "a1", NEW_KEY, 0)).ok).toBe(true);
+    expect((await rotatePassport(db, "u1", "a1", NEW_KEY, 0, undefined, testPassport("u1",3).passportProof)).ok).toBe(true);
   });
 
   it.each(["suspended", "revoked"])("refuses to rotate a %s agent", async (status) => {
@@ -632,14 +633,14 @@ describe("rotatePassport", () => {
       { data: { id: "a1" }, error: null },
       { data: activeAgent({ status }), error: null }
     );
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof);
     expect(r).toMatchObject({ ok: false, code: "agent_not_active" });
     expect(calls.update).toBeNull();
   });
 
   it("refuses an agent the tenant does not own", async () => {
     const { db, calls } = makeDb({ data: null, error: null }, { data: null, error: null });
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof);
     expect(r).toMatchObject({ ok: false, status: 404 });
     expect(calls.update).toBeNull();
   });
@@ -652,7 +653,7 @@ describe("rotatePassport", () => {
    */
   it("returns the stored, normalized key rather than the value as submitted", async () => {
     const { db, calls } = makeDb({ data: { id: "a1" }, error: null }, { data: activeAgent(), error: null });
-    const r = await rotatePassport(db, "u1", "a1", `  ${NEW_KEY}\n`, 60);
+    const r = await rotatePassport(db, "u1", "a1", `  ${NEW_KEY}\n`, 60, undefined, testPassport("u1",3).passportProof);
 
     expect(r.ok).toBe(true);
     expect(calls.update.passport_pubkey).toBe(NEW_KEY);
@@ -666,7 +667,7 @@ describe("rotatePassport", () => {
       { data: null, error: { code: "23505" } },
       { data: activeAgent(), error: null }
     );
-    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60);
+    const r = await rotatePassport(db, "u1", "a1", NEW_KEY, 60, undefined, testPassport("u1",3).passportProof);
     expect(r).toMatchObject({ ok: false, code: "agent_exists" });
   });
 });
@@ -725,6 +726,21 @@ describe("grantBreakGlass", () => {
       { data: { id: "g1" }, error: null },
       { data: { id: "a1", status: "active", allowed_scopes: allowedScopes }, error: null }
     );
+
+  it.each(['reason', 'ttlSeconds'].flatMap(field =>
+    [{ toString: null }, {}, [], true, null, undefined, Symbol('hostile')].map(value => ({ field, value }))
+  ))('R3 refuses wrong-type $field=$value without coercion or a DB write', async ({ field, value }) => {
+    const { db, calls } = dbFor([]);
+    await expect(grantBreakGlass(db, 'u1', 'a1', { ...goodGrant, [field]: value }))
+      .resolves.toMatchObject({ ok: false, status: 422 });
+    expect(calls.from).toEqual([]);
+  });
+
+  it('R3 keeps numeric TTL strings and trims an ordinary reason', async () => {
+    const { db, calls } = dbFor([]);
+    expect((await grantBreakGlass(db, 'u1', 'a1', { ...goodGrant, reason: ' incident 412 ', ttlSeconds: '600' })).ok).toBe(true);
+    expect(calls.insert.reason).toBe('incident 412');
+  });
 
   it("grants a normal elevation", async () => {
     const { db, calls } = dbFor([{ provider: "openai", models: ["gpt-4o-mini"] }]);
@@ -820,6 +836,18 @@ describe("grantBreakGlass", () => {
 });
 
 describe("setPassportExpiry", () => {
+  it.each([{ toString: null }, {}, [], true, 2099, ['2099-01-01'], Symbol('hostile')].map(value => ({ value })))
+    ('R3 refuses wrong-type expiry $value without coercion or a DB write', async ({ value }) => {
+      const { db, calls } = makeDb({ data: { id: 'a1' }, error: null });
+      await expect(setPassportExpiry(db, 'u1', 'a1', value as never))
+        .resolves.toMatchObject({ ok: false, status: 422 });
+      expect(calls.from).toEqual([]);
+    });
+  it("treats undefined like null: never expires, as it always has", async () => {
+    const { db, calls } = makeDb({ data: { id: "a1" }, error: null });
+    expect(await setPassportExpiry(db, "u1", "a1", undefined as never)).toMatchObject({ ok: true });
+    expect(calls.update).toEqual({ expires_at: null });
+  });
   it("sets an expiry in the future", async () => {
     const at = new Date(Date.now() + 86_400_000).toISOString();
     const { db, calls } = makeDb({ data: { id: "a1" }, error: null });

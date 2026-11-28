@@ -12,7 +12,7 @@ export function RollingNumber({ value, format = "integer" }: { value: number; fo
     current.current = next;
     setDisplayed(next);
   }, root.current), [value]);
-  const text = (number: number) => format === "dollars" ? `$${number.toFixed(2)}` : String(Math.round(number));
+  const text = (number: number) => format === "dollars" ? (number > 0 && number < 0.01 ? "<$0.01" : `$${number.toFixed(2)}`) : String(Math.round(number));
   return (
     <span ref={root} className="tabular-nums">
       <span className="sr-only">{text(value)}</span>

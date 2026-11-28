@@ -68,9 +68,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Inventory skipped and expected-failure tests
+        run: npm run check:test-skips
+
       - name: Test
         run: npm test
         env:
+          # Real DB suites run in rls after migrations, never as verify skips.
+          PASSCONTROL_TEST_LANE: unit
           TEST_UPSTASH_REDIS_REST_URL: http://localhost:8079
           TEST_UPSTASH_REDIS_REST_TOKEN: ci_test_token
 
@@ -161,6 +166,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install test dependencies
+        run: npm ci
+
       - uses: supabase/setup-cli@v3
         with:
           # Pinned (not "latest") — resolving the latest release hits an external
@@ -206,6 +219,11 @@ jobs:
       # same-worker refusal proof must fail against the real RPCs.
       - name: Onboarding refusal-proof invariant test
         run: psql -v ON_ERROR_STOP=1 -f db/tests/onboarding_refusal_proof.sql "$DB_URL"
+
+      # Reuse this migrated stack. The runner discovers its project-specific
+      # Docker name and runs all *.db tests plus the real PostgREST test serially.
+      - name: Database security tests (no skips)
+        run: npm run test:db -- --prepare-ci
 
       - name: Stop Supabase
         if: always()

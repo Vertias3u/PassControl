@@ -28,8 +28,13 @@ return count
 export async function rateLimit(
   key: string,
   limit: number,
-  windowSeconds: number
-): Promise<RateLimitResult> {
+  windowSeconds: number,
+  opts?: { failClosed?: boolean }
+): Promise<RateLimitResult & { unreadable?: boolean }> {
+  // `failClosed`: public, unauthenticated lookups whose only throttle is this limiter
+  // (owner decision 2026-11-25, Codex b5 #2). An unreadable Redis refuses them as
+  // `unreadable` so the outage is not moved onto the database.
+  if (opts?.failClosed) return rateLimitFailClosed(key, limit, windowSeconds);
   const k = `ratelimit:${key}`;
   try {
     const count = Number(await redis().eval(RATE_LIMIT_LUA, [k], [String(windowSeconds)]));
@@ -53,7 +58,10 @@ export async function rateLimitFailClosed(
 ): Promise<RateLimitResult & { unreadable?: boolean }> {
   const k = `ratelimit:${key}`;
   try {
-    const count = Number(await redis().eval(RATE_LIMIT_LUA, [k], [String(windowSeconds)]));
+    const count = await redis().eval(RATE_LIMIT_LUA, [k], [String(windowSeconds)]);
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
+      return { success: false, remaining: 0, unreadable: true };
+    }
     return { success: count <= limit, remaining: Math.max(0, limit - count) };
   } catch {
     return { success: false, remaining: 0, unreadable: true };

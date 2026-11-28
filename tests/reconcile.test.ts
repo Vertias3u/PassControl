@@ -101,7 +101,7 @@ function makeDb(
       };
       return chain;
     },
-    select: () => {
+    select: vi.fn(() => {
       const filters: [string, unknown, unknown?][] = [];
       const chain: any = {
         eq: (col: string, val: unknown) => {
@@ -127,7 +127,7 @@ function makeDb(
         },
       };
       return chain;
-    },
+    }),
   }));
   return { db: { rpc, from } as any, updates, rpc, sweepQueries };
 }

@@ -28,6 +28,8 @@ describe("work visa", () => {
   beforeEach(() => {
     process.env.VISA_SECRET = STRONG_SECRET;
     delete process.env.VISA_SECRET_PREV;
+    // These cases pin the unconfigured (legacy-namespace) visa; the suite sets an issuer for proofs.
+    delete process.env.PASSCONTROL_ISSUER;
     process.env.VISA_TTL_SECONDS = "300";
   });
 

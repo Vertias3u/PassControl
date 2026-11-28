@@ -192,7 +192,9 @@ describe("POST /api/auth/device/token", () => {
       post("https://gw.example/api/auth/device/token", { device_code: GOOD_DEVICE_CODE })
     );
     expect(first.status).toBe(200);
-    expect((await first.json()).api_key).toMatch(/^pc_/u);
+    const grant = await first.json();
+    expect(grant.api_key).toMatch(/^pc_/u);
+    expect(grant.user_id).toBe("user-1");
 
     // The grant is consumed. A replayed device_code gets nothing, and is NOT
     // told the difference between "already redeemed" and "expired" — that

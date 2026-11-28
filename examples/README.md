@@ -84,13 +84,14 @@ If config is missing, the CLI and scripts print a one-line fix.
 
 ## Using PassControl from an MCP client
 
-Claude Desktop, Cursor, and Claude Code can use PassControl's governed `chat` and
-`list_models` tools without receiving a provider key or passport secret:
+Claude Desktop, Cursor, and Claude Code can use PassControl's governed `chat`,
+`list_models` and `budget` tools (plus `sign_door_request` for Cloud mandates) without receiving a provider key or passport secret:
 
 ```bash
 passcontrol init --global
 passcontrol configure claude-desktop --write   # use `cursor` for Cursor
-# `passcontrol configure claude-code` prints the command Claude Code owns
+claude mcp add --scope user passcontrol -- passcontrol mcp
+# Model routing: passcontrol configure claude-code --write
 ```
 
 Restart the client. Its config contains only absolute launch paths; the passport is resolved from
@@ -119,14 +120,14 @@ passcontrol env litellm
 ```
 
 Then point your agent at the sidecar exactly as you'd point it at the gateway, with the
-API key set to **anything** (it's replaced):
+API key set to the derived `pcs_` sidecar key printed by `passcontrol env <client>`:
 
 - **OpenHands / LiteLLM:** base URL `http://127.0.0.1:8788/api/v1/anthropic` (or
-  `/api/v1/openai`), API key = `sidecar` (ignored), model within the passport's scope.
+  `/api/v1/openai`), API key = the `pcs_` sidecar key printed by `passcontrol env openhands`, model within the passport's scope.
 - **Aider:** use the OpenAI-compatible preset (`OPENAI_API_BASE`, `OPENAI_API_KEY`,
   `AIDER_MODEL`) printed by `passcontrol env aider`.
 - **Cline / Continue:** use their OpenAI-compatible/custom provider UI with the sidecar base
-  URL and API key `sidecar`. The Continue preset prints connection fields without selecting a request API; OpenAI POST `/responses` is also
+  URL and the `pcs_` sidecar key printed by `passcontrol env <client>`. The Continue preset prints connection fields without selecting a request API; OpenAI POST `/responses` is also
   supported by the gateway.
 
 The agent never holds a real key *or* a visa — the sidecar owns the visa, the gateway owns
@@ -176,3 +177,45 @@ and MCP chat do not. Use off/observe with those bearer-visa clients, or a proof-
 client for required mode. Supported gateway providers include Gemini via its
 OpenAI-compatible API. Logs/receipts are best-effort and budgets reserve estimates;
 see [the behavior reference](../DOCUMENTATION.md) for uncertainty and recovery.
+
+## Mandate shop
+
+Mandate issuance, the live mandate check endpoint and agent-token `mnd` claims are
+PassControl Cloud features. `PASSCONTROL_ISSUER` must point at a Cloud issuer, such
+as `https://passcontrol.vertias.eu`. `shop-door.mjs` shows how any website verifies
+a Cloud agent's mandate; verification remains public.
+
+`shop-door.mjs` is a small Node HTTP door with one demo notebook. It verifies the
+passport signature, then calls `checkMandate` from `passcontrol/verify` with the
+operation's EUR minor units and `commit: true`. `shop-agent.mjs` gets a door pass
+and sends two signed requests: €49.99 returns `inside` with a reservation receipt;
+€20 then returns `outside` / `total` under a fresh €50 total allowance.
+
+In this checkout, run `npm run build:cli` once to compile the package. Copied
+examples use the installed `passcontrol` package exposing these helpers. Configure the
+agent's passport through [the shared config](#one-time-local-config), and set
+`PASSCONTROL_ISSUER` to your trusted bare HTTPS Cloud issuer and `SHOP_ORIGIN` to the
+shop's public HTTPS origin. Put the shop's loopback HTTP listener (port 3001 by
+default, or `PORT`) behind HTTPS at that origin. The passport needs an already
+approved, active public mandate naming that exact origin, act `buy`, EUR 5000 per
+act and total, and an expiry such as Friday 23:59. Use an unused allowance for the
+walk-through; these examples do not create or approve mandates.
+
+Run in separate terminals from this checkout:
+
+```bash
+node examples/shop-door.mjs
+node examples/shop-agent.mjs
+```
+
+The example makes no payment, charges no card, and fulfils no order. A receipt
+attests the issuer's reservation or refusal. The shop decides whether to act.
+Body bytes are unsigned; this demo derives the amount from the signed URL.
+`examples/door.mjs` remains the passport-only example.
+
+This is a single-process, low-volume demo: `MemorySeenNonce` refuses nonce reuse.
+A bounded list of exact successful proofs permits retries until signature expiry;
+each retry verifies again and makes a live check, so stops still take priority.
+The issuer returns the saved receipt without counting twice. A full retry list
+fails closed for uncached retries. Production doors need shared nonce and
+idempotency storage and their own fulfilment policy.

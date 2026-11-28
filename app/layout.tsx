@@ -1,20 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import { DM_Mono, IBM_Plex_Mono, Manrope, Newsreader } from "next/font/google";
+import { Archivo, DM_Mono, Manrope } from "next/font/google";
 import { instanceIssuer } from "@/lib/crypto/instanceKey";
 
-const plexMono = IBM_Plex_Mono({
+const archivo = Archivo({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-ibm-plex-mono",
-  display: "swap",
-});
-
-const newsreader = Newsreader({
-  subsets: ["latin"],
-  weight: ["500"],
-  style: ["normal", "italic"],
-  variable: "--font-pc-display",
+  weight: ["600"],
+  variable: "--font-pc-heading",
   display: "swap",
 });
 
@@ -83,7 +75,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0b0d0c",
+  themeColor: "#0c0b10",
   colorScheme: "dark",
 };
 
@@ -97,7 +89,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
-      className={`dark ${plexMono.variable} ${newsreader.variable} ${manrope.variable} ${dmMono.variable}`}
+      className={`dark ${archivo.variable} ${manrope.variable} ${dmMono.variable}`}
     >
       <body>
         {children}

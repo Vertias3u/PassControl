@@ -33,7 +33,6 @@
 // own `?path=` and `?service=` before this handler runs, so those two GitHub
 // query parameters (e.g. the commits endpoint's `path` filter) cannot pass
 // through this route. Every other parameter does.
-export const runtime = "edge";
 
 import { waitUntil } from "@vercel/functions";
 import { readClientLineage } from "@/lib/client-lineage";
@@ -101,7 +100,7 @@ interface Ctx {
 
 /** The per-service cap's window. Rules state their cap per hour. */
 const SERVICE_CAP_WINDOW_S = 60 * 60;
-/** A read from GitHub is quick; a hung socket must not hold an edge worker. */
+/** A read from GitHub is quick; a hung socket must not hold a worker. */
 const UPSTREAM_TIMEOUT_MS = 30_000;
 /** Statuses that carry no body, and must be answered without one. */
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
@@ -761,6 +760,16 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
         missionId: missionClaim?.id ?? null,
       })
     : null;
+  // The write above is awaited, so a stop armed while it ran would otherwise go unseen:
+  // look again before the credentialed call leaves (whole-repo review 2026-11-25, Codex
+  // b1). Refused here, the call was never sent, so the intent settles as not born.
+  if (standingCall) {
+    const afterIntent = await checkDispatchStops();
+    if (afterIntent) {
+      if (standingId) waitUntil(settleStanding(db, standingId, standingCall, { status: afterIntent.status, json: null }));
+      return afterIntent;
+    }
+  }
 
   let upstream: Response;
   try {

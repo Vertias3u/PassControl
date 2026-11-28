@@ -3,6 +3,8 @@
 // worker without issuing a new key. The Setup section on the agent page is
 // that path. It is rebuilt from what PassControl stores — agent, scopes, key
 // metadata — and so it can never contain a key: only a hash exists.
+import { readFileSync } from "node:fs";
+const readWorkspaceSource = () => readFileSync("app/dashboard/agents/[id]/page.tsx", "utf8");
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -99,5 +101,34 @@ describe("AgentSetupPanel", () => {
     const html = render({ status: "revoked" });
     expect(html).toContain('data-setup-state="revoked"');
     expect(html).not.toContain("OPENAI_BASE_URL=");
+  });
+});
+
+// Passport-only agents retain the recipe after Finish later, with no secret input.
+describe("passport Setup revisit", () => {
+  it.each(["openai", "anthropic"])("rebuilds the %s SDK recipe without a private key", (provider) => {
+    const html = renderToStaticMarkup(<AgentSetupPanel agentId="a" agentName="Scout" status="active" keys={[]} passportId="public-passport" scopes={[{provider, models:["*"]}]} />);
+    expect(html).toContain("passcontrol/sdk");
+    expect(html).toContain("PASSPORT_SECRET");
+    expect(html).toContain("private runtime or secret manager");
+    expect(html).toContain('href="#passport-lifecycle-heading"');
+    expect(html).not.toContain("no-active-key");
+    expect(html).not.toContain("PASTE_YOUR_DIRECT_AGENT_KEY");
+    expect(html).not.toContain("export PASSPORT_SECRET=");
+  });
+  it("offers service SDK setup without inventing model access", () => {
+    const html = renderToStaticMarkup(<AgentSetupPanel agentId="a" agentName="Scout" status="active" keys={[]} passportId="public-passport" scopes={[]} />);
+    expect(html).toContain("Octokit");
+    expect(html).not.toContain("gpt-5-mini");
+  });
+  it("keeps Direct Agent Key setup for an agent that also has a passport", () => {
+    const html = renderToStaticMarkup(<AgentSetupPanel agentId="a" agentName="Scout" status="active" keys={[activeKey]} passportId="public-passport" scopes={[{provider:"openai",models:["*"]}]} />);
+    expect(html).toContain('aria-label="Setup credential"');
+    expect(html).toContain("PASTE_YOUR_DIRECT_AGENT_KEY");
+  });
+  it("makes Setup reachable from the passport-only workspace", () => {
+    const source = readWorkspaceSource();
+    expect(source.match(/passport\.agent\.passportId \|\| passport\.directKeys\.length > 0/g)).toHaveLength(2);
+    expect(source).toContain("passportId={passport.agent.passportId}");
   });
 });

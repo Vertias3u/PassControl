@@ -184,6 +184,24 @@ describe.skipIf(!live)("C(b) sub-ledger: settle and release", () => {
     expect((await open(a, epoch, 500, 1000)).ok).toBe(true);
   });
 
+  // Found 2026-11-24 while fixing review finding 4: string.format('%.0f', -0) is "-0",
+  // which HINCRBY refuses, so settling a FREE call (estimate 0: a local model, an unpriced
+  // endpoint) under a sub-agent cap errored halfway, after the agent's own counters moved.
+  it("settles and releases a free call under a sub-agent cap", async () => {
+    const a = agent();
+    const epoch = await establish(a);
+    expect((await open(a, epoch, 0, 1000, { attemptId: "z1" })).ok).toBe(true);
+    await settleKnown({ agentId: a, attemptId: "z1", tokens: 1, microcents: 0, nowMs: NOW });
+    expect(await ledger(a)).toMatchObject({ r: "0" });
+    expect(await redis().hget(`hold:${a}:z1`, "st")).toBe("settled");
+    expect((await open(a, epoch, 0, 1000, { attemptId: "z2" })).ok).toBe(true);
+    await releaseUndispatched({ agentId: a, attemptId: "z2" });
+    expect(await ledger(a)).toMatchObject({ r: "0" });
+    expect((await open(a, epoch, 0, 1000, { attemptId: "z3" })).ok).toBe(true);
+    await settleUnknown({ agentId: a, attemptId: "z3", tokens: 0, microcents: 0, nowMs: NOW });
+    expect(await ledger(a)).toMatchObject({ r: "0" });
+  });
+
   it("charges the greater of known and reserved when usage is unknown, as the agent's counters do", async () => {
     const a = agent();
     const epoch = await establish(a);

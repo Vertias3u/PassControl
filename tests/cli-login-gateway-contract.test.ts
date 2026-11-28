@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { verifyPassportProof } from "@/lib/auth/passport-proof";
 import { expect, it, vi } from "vitest";
 
 // Keep the real HTTP handler, body reader, fleet mutation and validators.
@@ -45,6 +46,8 @@ it("the actual login create request is accepted by the gateway before config is 
   let loginError: unknown;
   let requestBody: any;
   const origin = "http://127.0.0.1:12345";
+  // The server under test answers at the address the CLI logs in to: proofs name it (v2).
+  vi.stubEnv("PASSCONTROL_ISSUER", origin);
   const json = (body: unknown) => Response.json(body);
   const fetchImpl = async (url: string, init: RequestInit) => {
     const pathname = new URL(url).pathname;
@@ -52,7 +55,7 @@ it("the actual login create request is accepted by the gateway before config is 
       device_code: "d".repeat(43), user_code: "FKDR8T2W",
       verification_uri: `${origin}/dashboard/cli`, expires_in: 600, interval: 1,
     });
-    if (pathname === "/api/auth/device/token") return json({ api_key: `pc_${"k".repeat(43)}` });
+    if (pathname === "/api/auth/device/token") return json({ user_id: "test-tenant", api_key: `pc_${"k".repeat(43)}` });
     if (pathname === "/api/control/v1/agents" && init.method === "GET") return json({ data: [] });
     if (pathname === "/api/control/v1/agents" && init.method === "POST") {
       requestBody = JSON.parse(String(init.body));
@@ -72,6 +75,7 @@ it("the actual login create request is accepted by the gateway before config is 
       });
     } catch (error) { loginError = error; }
     // Pin the reached boundary, not a hand-copied approximation of the payload.
+    expect(verifyPassportProof("test-tenant", requestBody.passportPubkey, requestBody.passportProof, origin)).toBe(true);
     expect(requestBody.scopes.map((s: any) => s.provider)).toEqual(["demo", "anthropic"]);
     expect(routeStatus, JSON.stringify({ routeBody, loginError: String(loginError) })).toBe(201);
     // The scopes must survive validation INTACT, not merely be tolerated. The

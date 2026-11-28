@@ -91,8 +91,7 @@ export function DirectAgentKeyPanel({
     <section id="direct-agent-keys" className="grid scroll-mt-40 gap-5 rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6" aria-labelledby="direct-agent-keys-heading">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-primary">Installation credentials</p>
-          <h2 id="direct-agent-keys-heading" className="mt-2 text-lg font-bold">Direct Agent Keys</h2>
+          <h2 id="direct-agent-keys-heading" className="m-0 text-lg font-semibold">Direct Agent Keys</h2>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
             Give each laptop, server, or CI runner its own named key. Revocation takes effect on its next request; provider keys remain inside PassControl.
           </p>

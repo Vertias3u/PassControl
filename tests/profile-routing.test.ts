@@ -6,7 +6,7 @@
 // is. This drives the real middleware rather than reading its source, because
 // the three properties that matter are behavioural:
 //
-//   1. It must not call supabase.auth.getUser(). That is a network round trip,
+//   1. It must not call supabase.auth.getClaims(), which can fetch Auth/JWKS,
 //      and it is exactly the cost .well-known was excluded from the matcher to
 //      avoid. If it ran, /@handle would also 302 to /login for a logged-out
 //      stranger — which is every single visitor this page exists for.
@@ -19,10 +19,10 @@
 //      traversal into the authenticated app.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ getUser: vi.fn() }));
+const h = vi.hoisted(() => ({ getClaims: vi.fn() }));
 
 vi.mock("@supabase/ssr", () => ({
-  createServerClient: () => ({ auth: { getUser: h.getUser } }),
+  createServerClient: () => ({ auth: { getClaims: h.getClaims } }),
 }));
 
 import { NextRequest } from "next/server";
@@ -40,7 +40,7 @@ const matches = (pathname: string): boolean =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.getUser.mockResolvedValue({ data: { user: null } });
+  h.getClaims.mockResolvedValue({ data: null, error: null });
 });
 
 describe("the /@handle rewrite", () => {
@@ -53,7 +53,7 @@ describe("the /@handle rewrite", () => {
   // entry. A logged-out stranger is the entire audience for this page.
   it("never asks Supabase who the visitor is", async () => {
     await middleware(request("/@vertias_ops"));
-    expect(h.getUser).not.toHaveBeenCalled();
+    expect(h.getClaims).not.toHaveBeenCalled();
   });
 
   it("does not redirect a logged-out visitor to /login", async () => {
@@ -94,13 +94,13 @@ describe("what must NOT be rewritten", () => {
     await middleware(request(pathname));
     // Falling through means the gate ran — which is the safe direction: it
     // either 404s at the route or redirects, but it never rewrites.
-    expect(h.getUser).toHaveBeenCalled();
+    expect(h.getClaims).toHaveBeenCalled();
   });
 
   it("leaves ordinary pages completely alone", async () => {
     const response = await middleware(request("/dashboard"));
     expect(response.headers.get("x-middleware-rewrite")).toBeNull();
-    expect(h.getUser).toHaveBeenCalled();
+    expect(h.getClaims).toHaveBeenCalled();
   });
 });
 
@@ -108,10 +108,12 @@ describe("the canonical route", () => {
   // A crawler following the canonical link, or anyone who copies the address
   // out of a rewritten URL bar, hits /u/<handle> directly. It has to be public
   // in its own right or the page 302s to /login for exactly those visitors.
-  it("serves /u/<handle> to a logged-out visitor without redirecting", async () => {
+  // Owner decision 2026-11-24: one public address. A direct /u/<handle> visit
+  // permanently redirects to /@<handle> (still never to /login).
+  it("sends a logged-out /u/<handle> visitor to /@<handle>, never to /login", async () => {
     const response = await middleware(request("/u/vertias_ops"));
-    expect(response.headers.get("location")).toBeNull();
-    expect(response.status).not.toBe(307);
+    expect(response.status).toBe(308);
+    expect(new URL(response.headers.get("location")!).pathname).toBe("/@vertias_ops");
   });
 
   it("is covered by the matcher, so it receives a nonce", () => {

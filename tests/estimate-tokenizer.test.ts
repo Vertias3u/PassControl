@@ -123,6 +123,30 @@ describe("images: held at the model's per-image ceiling on Claude, never by thei
     expect(u.inputTokens).toBe(Math.ceil((promptBytes(messages) - b64.length) / 2.4) + 4_784);
   });
 
+  // Whole-repo review 2026-11-25 (Gemini b3 #2): an `{type:"image"}` object anywhere,
+  // even inside a tool call's arbitrary input, and any string under `file_data` or
+  // starting `data:` were counted as image bytes, so 2 MB of text held one image's
+  // ceiling. Only real base64 counts as media, and a tool call's input is text.
+  const text = "the quick brown fox jumps over the lazy dog ".repeat(10_000);
+  it("text shaped as an image inside a tool call's input is held as text", () => {
+    const messages = [
+      { role: "user", content: "summarize" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t", name: "f", input: { type: "image", file_data: text, source: { type: "base64", data: b64 } } }] },
+    ];
+    const u = estimateTokenUsage({ model: "claude-opus-5-5", max_tokens: 1, messages });
+    expect(u.inputTokens).toBe(Math.ceil(promptBytes(messages) / 2.4));
+  });
+  it("a data: string or file_data that is not base64 is held as text", () => {
+    for (const messages of [
+      [{ role: "user", content: `data:${text}` }],
+      [{ role: "user", content: [{ type: "image", source: { type: "base64", data: text } }] }],
+      [{ role: "user", content: [{ type: "file", file: { file_data: text } }] }],
+    ]) {
+      const u = estimateTokenUsage({ model: "claude-opus-5-5", max_tokens: 1, messages });
+      expect(u.inputTokens).toBeGreaterThanOrEqual(Math.ceil(promptBytes(messages) / 2.4));
+    }
+  });
+
   it("an older model's ceiling is 1,568", () => {
     const messages = [{ role: "user", content: [image({ type: "base64", media_type: "image/png", data: b64 })] }];
     const u = estimateTokenUsage({ model: "claude-sonnet-4-5", max_tokens: 1, messages });

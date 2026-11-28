@@ -40,8 +40,10 @@ export default async function CliApprovalPage() {
     <DashboardShell
       userId={user.id}
       active="settings"
+      eyebrow=""
       title="Approve a device"
-      description="Enter the code shown by passcontrol login in your terminal."
+      description="Should I let this terminal sign in?"
+      contentClassName="pc-agent-content"
     >
       <CliDeviceApproval />
     </DashboardShell>

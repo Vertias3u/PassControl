@@ -38,14 +38,14 @@ describe("ControlClient — request shaping", () => {
   it("POSTs create with a JSON body and Idempotency-Key", async () => {
     next = { status: 201, body: { data: { id: "a9", name: "bot" } } };
     const out = await pc().agents.create(
-      { name: "bot", passportPubkey: "pk", scopes: [{ provider: "anthropic", models: ["claude-*"] }] },
+      { name: "bot", passportPubkey: "pk", passportProof: "proof", scopes: [{ provider: "anthropic", models: ["claude-*"] }] },
       { idempotencyKey: "op-1" }
     );
     expect(out).toEqual({ id: "a9", name: "bot" });
     expect(calls[0]!.method).toBe("POST");
     expect(calls[0]!.headers.get("content-type")).toBe("application/json");
     expect(calls[0]!.headers.get("idempotency-key")).toBe("op-1");
-    expect(JSON.parse(calls[0]!.body!).name).toBe("bot");
+    expect(JSON.parse(calls[0]!.body!)).toMatchObject({name:"bot",passportProof:"proof"});
   });
 
   it("PATCH update sends the partial body", async () => {
@@ -83,7 +83,7 @@ describe("ControlClient — request shaping", () => {
 describe("ControlClient — errors", () => {
   it("throws ControlApiError with code + status + requestId on non-2xx", async () => {
     next = { status: 403, body: { error: { code: "insufficient_scope", message: "need write", request_id: "req-42" } } };
-    await expect(pc().agents.create({ name: "x", passportPubkey: "p", scopes: [] })).rejects.toMatchObject({
+    await expect(pc().agents.create({ name: "x", passportPubkey: "p", passportProof: "proof", scopes: [] })).rejects.toMatchObject({
       name: "ControlApiError",
       status: 403,
       code: "insufficient_scope",

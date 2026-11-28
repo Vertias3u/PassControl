@@ -1,0 +1,1532 @@
+{
+  "tree": "curated",
+  "policy": "Review each exact site and reason; never regenerate to silence a new gap. Registration inventories syntax, it does NOT authorize runtime skips. Expected failures require product-owner acceptance. Only curation removes entries for absent files.",
+  "sites": [
+    {
+      "file": "tests/account-limits.db.test.ts",
+      "kind": "skip",
+      "line": 62,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/agent-revoke-control.test.tsx",
+      "kind": "early-return",
+      "line": 28,
+      "code": "if (!node || typeof node !== \"object\") return;",
+      "title": "",
+      "scope": "ui > visit",
+      "fingerprint": "22accfbe8d4ba098fd342c1572771b07f154cab7a2b9fa4b6cc2121c37c6d522",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/agent-tool-rules.db.test.ts",
+      "kind": "skipIf",
+      "line": 62,
+      "code": "describe.skipIf(!live) 0085 agent tool rules (real Postgres)",
+      "title": "0085 agent tool rules (real Postgres)",
+      "scope": "0085 agent tool rules (real Postgres)",
+      "fingerprint": "37234b5d8d49d7c0edffb58a1b5f7f0b117d8675c1849bba2437dc68a9b309f6",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/api-key-revocation.db.test.ts",
+      "kind": "skip",
+      "line": 75,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/approvals.redis.test.ts",
+      "kind": "runIf",
+      "line": 86,
+      "code": "describe.runIf(gate.run) the approval store",
+      "title": "the approval store",
+      "scope": "the approval store",
+      "fingerprint": "a83e1751495171f7470e8d0b2d3e852796a12c94a0fc7303fc6b0ee1c7a3c06b",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/audit-b3-identity.test.ts",
+      "kind": "fails",
+      "line": 174,
+      "code": "it.fails() B3-06 a legacy proof without purpose must not mint a challenge visa",
+      "title": "B3-06 a legacy proof without purpose must not mint a challenge visa",
+      "scope": "B3-06 a legacy proof without purpose must not mint a challenge visa",
+      "fingerprint": "6b58efb1e549ba24534819aa2a301a823ce8ae261e1e0ecd59d963aea1184e51",
+      "reason": "Exact property has named product-owner acceptance below; re-evaluate for 2.0. No runtime skip is authorized."
+    },
+    {
+      "file": "tests/audit-b5-money.test.ts",
+      "kind": "early-return",
+      "line": 253,
+      "code": "if (fetchMock.mock.calls.length === 0) return;",
+      "title": "",
+      "scope": "B5-01 an output estimate must bound the dispatched generation",
+      "fingerprint": "d1d69dcf6fb50c8338429deaca7fab2a6724457703c596f82ef8cc041ee96c77",
+      "reason": "Refused dispatch is already safe for the cap property. This is a product outcome branch, not absent infrastructure."
+    },
+    {
+      "file": "tests/audit-b5-money.test.ts",
+      "kind": "fails",
+      "line": 266,
+      "code": "it.fails() B5-01 a dollar-limited request cannot forward an unbounded default output",
+      "title": "B5-01 a dollar-limited request cannot forward an unbounded default output",
+      "scope": "B5-01 an output estimate must bound the dispatched generation > B5-01 a dollar-limited request cannot forward an unbounded default output",
+      "fingerprint": "6952b134a6a79d6200fd2d1cc1dd001c3e9f30fab20c801e7ea71abf9a8e0399",
+      "reason": "Exact property has named product-owner acceptance below; re-evaluate for 2.0. No runtime skip is authorized."
+    },
+    {
+      "file": "tests/audit-b5-money.test.ts",
+      "kind": "early-return",
+      "line": 267,
+      "code": "if (!forward) { expect(fetchMock).not.toHaveBeenCalled(); return; }",
+      "title": "",
+      "scope": "B5-01 an output estimate must bound the dispatched generation > B5-01 a dollar-limited request cannot forward an unbounded default output",
+      "fingerprint": "f704e03548ef4fa4320f5b870e4f32cd0c0a1515191da4ce9855d4daf07887ae",
+      "reason": "Refused dispatch is already safe for the cap property. This is a product outcome branch, not absent infrastructure."
+    },
+    {
+      "file": "tests/audit-b5-money.test.ts",
+      "kind": "fails",
+      "line": 313,
+      "code": "it.fails() B5-03 the same child cannot escape its zero cap by omitting its declaration",
+      "title": "B5-03 the same child cannot escape its zero cap by omitting its declaration",
+      "scope": "B5-03 declared sub-agent cap is a guardrail, not an adversarial boundary > B5-03 the same child cannot escape its zero cap by omitting its declaration",
+      "fingerprint": "15b04b1dcbf61a27521cfb9911e16add6e8e37f9507bf530dc01904dda52a2ea",
+      "reason": "Exact property has named product-owner acceptance below; re-evaluate for 2.0. No runtime skip is authorized."
+    },
+    {
+      "file": "tests/audit-c-review.test.ts",
+      "kind": "early-return",
+      "line": 374,
+      "code": "if (req.url === \"/api/auth/challenge\") { res.setHeader(\"content-type\", \"application/json\"); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "C-03 a local caller with no secret of its own cannot spend through the sidecar",
+      "fingerprint": "ccb1aa80ebf11786e447e8009ec9514593be412965d925f7c00d06366c4c65ef",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/beta-feedback-open.db.test.ts",
+      "kind": "skip",
+      "line": 39,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/bounded-body.test.ts",
+      "kind": "early-return",
+      "line": 27,
+      "code": "if (index >= chunks.length) { controller.close(); return; }",
+      "title": "",
+      "scope": "countingStream",
+      "fingerprint": "b93c5a137d5e04444157c4b3ae94557c71a892f9130751563d85e11fff87a8b1",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/break-glass-trace.test.ts",
+      "kind": "early-return",
+      "line": 100,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "with no elevation > denies a provider outside the stored scope",
+      "fingerprint": "6e8e0692c3fe685532de960710194ee25a021584025d770caad45b503044208a",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/break-glass-trace.test.ts",
+      "kind": "early-return",
+      "line": 132,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "with a live elevation > allows what the elevation grants, matching what a visa would carry",
+      "fingerprint": "4a4f2db0529cc1e58a04de28cbd8da4f20489d3cf5f0d764fa88abe0498cc403",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/break-glass-trace.test.ts",
+      "kind": "early-return",
+      "line": 140,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "with a live elevation > declares the elevation, with its deadline and its reason",
+      "fingerprint": "27ea178e2b1c223a33fb882c010460e4b117b627660355d6ab24ed6a8bb1a752",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/break-glass-trace.test.ts",
+      "kind": "early-return",
+      "line": 150,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "with a live elevation > still denies a provider the elevation did not grant",
+      "fingerprint": "a4ed515c28ba71806db324fc2adc643b4ed82a4af3ec44c8035fa63a605fe69a",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/break-glass-trace.test.ts",
+      "kind": "early-return",
+      "line": 185,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "with a live elevation > is still stopped by a policy deny rule",
+      "fingerprint": "5ae7c7c262ae3812c7be822f166e8fb842bb97197f67ecab275d803cd6dba056",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/break-glass-trace.test.ts",
+      "kind": "early-return",
+      "line": 195,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "with a live elevation > falls back to the stored scope when the grant cannot be read",
+      "fingerprint": "780344769ec3a8086686e11294db339342a53b171bf0270026427cef79099725",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/cache-fence.redis.test.ts",
+      "kind": "skipIf",
+      "line": 112,
+      "code": "describe.skipIf(!live) the policy cache fence",
+      "title": "the policy cache fence",
+      "scope": "the policy cache fence",
+      "fingerprint": "998cfb98171add7fd71d9a10ecc0ffa1991d41948fd2c40b7c4044d6073c8b6c",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/cache-fence.redis.test.ts",
+      "kind": "skipIf",
+      "line": 197,
+      "code": "describe.skipIf(!live) the credential and endpoint fence",
+      "title": "the credential and endpoint fence",
+      "scope": "the credential and endpoint fence",
+      "fingerprint": "f0b448425ad4a7e54271162fbfe7b6e260dca6a93d9681749b84ac751224e73f",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/cache-fence.redis.test.ts",
+      "kind": "skipIf",
+      "line": 285,
+      "code": "describe.skipIf(!live) the owner-claim fence",
+      "title": "the owner-claim fence",
+      "scope": "the owner-claim fence",
+      "fingerprint": "a0d2e3807aab1ea5d7f1ca3434830cba10fa77127d7142c364c7376729799243",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/cache-fence.redis.test.ts",
+      "kind": "skipIf",
+      "line": 343,
+      "code": "describe.skipIf(!live) the failover-list and provider-list fences",
+      "title": "the failover-list and provider-list fences",
+      "scope": "the failover-list and provider-list fences",
+      "fingerprint": "190f2515212384219af3900485fc250875a75d28e3d34ec07b8dcc1456e96da8",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/cache-token-accounting.test.ts",
+      "kind": "early-return",
+      "line": 31,
+      "code": "if (done) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "8ec8f1ab84c55533aaed1535e379d3fd947a39abe7ae2f10854a21dd75007eae",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/claude-code-plugin.test.ts",
+      "kind": "skipIf",
+      "line": 75,
+      "code": "describe.skipIf(process.platform === \"win32\") the /passcontrol hook",
+      "title": "the /passcontrol hook",
+      "scope": "the /passcontrol hook",
+      "fingerprint": "872fa936ca369aaa6e16c55f0c818de3278734011bffef4a706919fbd8cf9e15",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "tests/cli-profiles.test.ts",
+      "kind": "early-return",
+      "line": 35,
+      "code": "if (req.method === \"POST\" && req.url === \"/api/control/v1/agents\") { const parsed = JSON.parse(body); created.push(parsed); res.end(JSON.stringify({ id: `agent-${created.length}`, name: parsed.name })); return; }",
+      "title": "",
+      "scope": "end",
+      "fingerprint": "372a0c564aaf4c4a472e64f1ffafcc39a240eb97ebb7b35d5383e0718c66caaa",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/cli-profiles.test.ts",
+      "kind": "early-return",
+      "line": 41,
+      "code": "if (req.url === \"/api/auth/challenge\") { const payload = JSON.parse(Buffer.from(JSON.parse(body).payload, \"base64url\").toString()); challenges.push(payload.passport_id); res.end(JSON.stringify({ visa: `visa-for-${payload.passport_id}`, expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "end",
+      "fingerprint": "22184835d2a54f1ca7d798c3bc947573b46528970ff120a7469f8b7e27aabe24",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/cli-sidecar-journal.test.ts",
+      "kind": "early-return",
+      "line": 56,
+      "code": "if (req.url === \"/api/auth/challenge\") { res.setHeader(\"content-type\", \"application/json\"); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "",
+      "fingerprint": "93a1d7bd0dc7fa8a54d89ea283b313848ce90e4a90c6aa6f282464d9b505d4cf",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/cli-statusline.test.ts",
+      "kind": "early-return",
+      "line": 55,
+      "code": "if (req.url === \"/_passcontrol/window\") { let body = \"\"; req.on(\"data\", (c) => (body += c)); req.on(\"end\", () => { bodies.push(body); res.statusCode = 204; res.end(); }); return; }",
+      "title": "",
+      "scope": "",
+      "fingerprint": "8d9da902790668415f6faecd1605b9887332296da6489457ccea80af70db1914",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/cli.test.ts",
+      "kind": "skipIf",
+      "line": 721,
+      "code": "it.skipIf(process.platform === \"win32\") does not stop an unrelated process that reused the recorded PID, and clears the stale state",
+      "title": "does not stop an unrelated process that reused the recorded PID, and clears the stale state",
+      "scope": "passcontrol CLI > does not stop an unrelated process that reused the recorded PID, and clears the stale state",
+      "fingerprint": "544617fe79b4f9fd08639c1a15f02d7d835e5c022afdcdfd2e449d140dd0987c",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "tests/cli.test.ts",
+      "kind": "skipIf",
+      "line": 756,
+      "code": "it.skipIf(process.platform === \"win32\") still stops a recorded supervisor whose command line names its script",
+      "title": "still stops a recorded supervisor whose command line names its script",
+      "scope": "passcontrol CLI > still stops a recorded supervisor whose command line names its script",
+      "fingerprint": "77b7aab74f102d0238fdcc4173d66d72dfb05f1b5a14bf6b0f1f3a9e2a2b759e",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "tests/client-reported-calls.db.test.ts",
+      "kind": "skipIf",
+      "line": 82,
+      "code": "describe.skipIf(!live) 0084 client_reported_calls, on a real Postgres",
+      "title": "0084 client_reported_calls, on a real Postgres",
+      "scope": "0084 client_reported_calls, on a real Postgres",
+      "fingerprint": "b1b324cd8344b323a40e017d3f26986af7a9e6b6670797f4d31b55ba0f8c46c8",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/decision-trace-parity.test.ts",
+      "kind": "early-return",
+      "line": 595,
+      "code": "if (!trace.ok) return;",
+      "title": "",
+      "scope": "trace/gateway agreement for an OpenAI search model > refuses at the endpoint step on both paths",
+      "fingerprint": "d5065133b877d782ddc8aa0b590bcb3d852bece6529536397dd716d629f13b7b",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/decision-trace-parity.test.ts",
+      "kind": "early-return",
+      "line": 648,
+      "code": "if (!trace.ok) return;",
+      "title": "",
+      "scope": "trace/gateway agreement for an unpriced model under a dollar limit > refuses on both paths with a cost cap",
+      "fingerprint": "0013642fcb7851b356209140b0a9c85878c37a8c1d2f0584847c73ef56828639",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/deploy-migration-manifest.test.ts",
+      "kind": "early-return",
+      "line": 61,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "the production migration-manifest guard > explains an ABSENT db/migrations instead of dying on scandir",
+      "fingerprint": "3cb597aa13ed135acad07ca97fccf71eb5fb0767b16208abbf7833d68922e76b",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/deploy-migration-manifest.test.ts",
+      "kind": "early-return",
+      "line": 69,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "the production migration-manifest guard > still explains an EMPTY db/migrations",
+      "fingerprint": "f150d5b1ef92d20500db140101522d1cb1c8fc606035325f340c63d30e6ec05e",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/dev-stack-port-offset.test.ts",
+      "kind": "skipIf",
+      "line": 105,
+      "code": "describe.skipIf(!hasTools) dev-stack.sh and the dashboard port of an offset install",
+      "title": "dev-stack.sh and the dashboard port of an offset install",
+      "scope": "dev-stack.sh and the dashboard port of an offset install",
+      "fingerprint": "0b7317cf1ea823d3348a0c0b306deab8d6bc1392a268bc82869a91571e1db14f",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "tests/dev-stack-quiet.test.ts",
+      "kind": "skipIf",
+      "line": 103,
+      "code": "describe.skipIf(!hasTools) dev-stack.sh under PASSCONTROL_QUIET=1",
+      "title": "dev-stack.sh under PASSCONTROL_QUIET=1",
+      "scope": "dev-stack.sh under PASSCONTROL_QUIET=1",
+      "fingerprint": "e39c3f249a2a3c7d0217fc5bb2b388737b12e335e6e00102071f9eb02854bc5d",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "tests/dev-stack-quiet.test.ts",
+      "kind": "skipIf",
+      "line": 128,
+      "code": "describe.skipIf(!hasTools) dev-stack.sh run by hand (not quiet)",
+      "title": "dev-stack.sh run by hand (not quiet)",
+      "scope": "dev-stack.sh run by hand (not quiet)",
+      "fingerprint": "2d90be4b3538919081441d7dca92df3539f93ef07ab2f4eb5b9c8e66a3ad4eda",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "tests/direct-agent-key-lifecycle.test.ts",
+      "kind": "early-return",
+      "line": 34,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "Direct Agent Key lifecycle > creates a direct-first agent atomically and reveals the raw key only in memory",
+      "fingerprint": "5def2cfb290d3b0e1ffd0a38f746e5932ac4ff60edc76ecdb01a1e6684680c4f",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/direct-agent-key-lifecycle.test.ts",
+      "kind": "early-return",
+      "line": 62,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "Direct Agent Key lifecycle > adds another installation key without imposing a per-agent key cap",
+      "fingerprint": "ec28cf8758dd1dea4da2b28e856b4e48e298de221c7885eb84d525ce6831215c",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/direct-agent-period-limit.db.test.ts",
+      "kind": "skipIf",
+      "line": 82,
+      "code": "describe.skipIf(!live) 0082 create_direct_agent period limit, on a real Postgres",
+      "title": "0082 create_direct_agent period limit, on a real Postgres",
+      "scope": "0082 create_direct_agent period limit, on a real Postgres",
+      "fingerprint": "b47dbbcc65c73a099d9bdabbeb8c6c732d87dc29803518f4ec4d9260879e475e",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/fleet.test.ts",
+      "kind": "early-return",
+      "line": 492,
+      "code": "if (!r.ok) return;",
+      "title": "",
+      "scope": "rotatePassport > returns the key it retired, so the audit row can outlive the column",
+      "fingerprint": "35537451f5eead2d3db7becd55afc872e85606fbb48af562cbf71116ac2792ae",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/foreign-key-indexes.db.test.ts",
+      "kind": "skipIf",
+      "line": 47,
+      "code": "describe.skipIf(!live) 0086 foreign key indexes, on a real Postgres",
+      "title": "0086 foreign key indexes, on a real Postgres",
+      "scope": "0086 foreign key indexes, on a real Postgres",
+      "fingerprint": "1b1df81678d339f0251081316346a9f90475e49569b13329c59999ed4fa4189c",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/holds-delegation.redis.test.ts",
+      "kind": "skipIf",
+      "line": 102,
+      "code": "describe.skipIf(!live) delegation ledgers: open",
+      "title": "delegation ledgers: open",
+      "scope": "delegation ledgers: open",
+      "fingerprint": "b175c5bef40ba89aa8ff81f943e37395a5a3cf5be929d8c5b54a2fd9667d96cd",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-delegation.redis.test.ts",
+      "kind": "skipIf",
+      "line": 194,
+      "code": "describe.skipIf(!live) delegation ledgers: settle",
+      "title": "delegation ledgers: settle",
+      "scope": "delegation ledgers: settle",
+      "fingerprint": "d46b8854c10735ca5c94ac6cb13c484a00e394b06ab45c636675f04339f0e8a0",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-delegation.redis.test.ts",
+      "kind": "skipIf",
+      "line": 229,
+      "code": "describe.skipIf(!live) delegation revocation",
+      "title": "delegation revocation",
+      "scope": "delegation revocation",
+      "fingerprint": "6db56915e6183e9cda40828e8fa1b4329bd5a45e81998836271dbc3449452cf3",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-legacy-cutover.redis.test.ts",
+      "kind": "skipIf",
+      "line": 58,
+      "code": "describe.skipIf(!gate.run) legacy budget state at the holds cutover",
+      "title": "legacy budget state at the holds cutover",
+      "scope": "legacy budget state at the holds cutover",
+      "fingerprint": "4e8860ac61617292471def37d026ddc737f34d44eab02243056afdc2a3b01314",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-model.redis.test.ts",
+      "kind": "early-return",
+      "line": 274,
+      "code": "if (!h || Object.keys(h).length === 0) return;",
+      "title": "",
+      "scope": "readReal",
+      "fingerprint": "4840dc374e3c4c44862b0428cf65e70ea845b5439211344dce354082053da2fd",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/holds-model.redis.test.ts",
+      "kind": "early-return",
+      "line": 297,
+      "code": "if (xs.length <= 1) { yield xs; return; }",
+      "title": "",
+      "scope": "permutations",
+      "fingerprint": "8a678a8b9e15bdd250e0bbfb3f9e14a44554f9fca1d985ec96c81a2299d9c8d8",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/holds-model.redis.test.ts",
+      "kind": "skipIf",
+      "line": 442,
+      "code": "describe.skipIf(!live) budget ledger conforms to the Lean model (real Redis)",
+      "title": "budget ledger conforms to the Lean model (real Redis)",
+      "scope": "budget ledger conforms to the Lean model (real Redis)",
+      "fingerprint": "c8282a6921159c550978b1429d90944de9c0f41074e4045838af7cbdf1856466",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-period.redis.test.ts",
+      "kind": "skipIf",
+      "line": 155,
+      "code": "describe.skipIf(!live) period helpers",
+      "title": "period helpers",
+      "scope": "period helpers",
+      "fingerprint": "fd3d9a59c68236dda559f0da835273a2d2fae6fb570d96b9a42d0c8d0b7218c6",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-period.redis.test.ts",
+      "kind": "skipIf",
+      "line": 167,
+      "code": "describe.skipIf(!live) N4 — no snapshot is never zero usage",
+      "title": "N4 — no snapshot is never zero usage",
+      "scope": "N4 — no snapshot is never zero usage",
+      "fingerprint": "2d4214c34b13bd489f8c43de28eab3d5ac7c76b14299e5889e0976cde7e4d522",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-period.redis.test.ts",
+      "kind": "skipIf",
+      "line": 235,
+      "code": "describe.skipIf(!live) N1 — the limit is enforced in the eval that reserves",
+      "title": "N1 — the limit is enforced in the eval that reserves",
+      "scope": "N1 — the limit is enforced in the eval that reserves",
+      "fingerprint": "5e8649e2bd17f655417eeb6b1b850796b347e590a1f61f62a7abff86b970a0e1",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-period.redis.test.ts",
+      "kind": "skipIf",
+      "line": 312,
+      "code": "describe.skipIf(!live) rollover",
+      "title": "rollover",
+      "scope": "rollover",
+      "fingerprint": "f5ab608f2fab575963aa727caf06e8f46a54d9afa2bd04d9f15f7a3e2fd29acd",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-period.redis.test.ts",
+      "kind": "skipIf",
+      "line": 432,
+      "code": "describe.skipIf(!live) N5 — removed and unknown limits",
+      "title": "N5 — removed and unknown limits",
+      "scope": "N5 — removed and unknown limits",
+      "fingerprint": "a15361a5699eda51c682cbe70450fa261e068cde9115c441861f77c6c2909431",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-period.redis.test.ts",
+      "kind": "skipIf",
+      "line": 513,
+      "code": "describe.skipIf(!live) N6 — a rebuild rewrites the snapshot from the ledger",
+      "title": "N6 — a rebuild rewrites the snapshot from the ledger",
+      "scope": "N6 — a rebuild rewrites the snapshot from the ledger",
+      "fingerprint": "fcf285685a3628035a9d3b8d4236e550bf0fc505f86a930e50f1390614e9c2b0",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-period.redis.test.ts",
+      "kind": "skipIf",
+      "line": 565,
+      "code": "describe.skipIf(!live) presentation read",
+      "title": "presentation read",
+      "scope": "presentation read",
+      "fingerprint": "7b9997e708be71f0023981e951a18d448130aa28cfc84b241e6966f6028a5b02",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-subagent.redis.test.ts",
+      "kind": "skipIf",
+      "line": 105,
+      "code": "describe.skipIf(!live) C(b) sub-ledger: open",
+      "title": "C(b) sub-ledger: open",
+      "scope": "C(b) sub-ledger: open",
+      "fingerprint": "f680600707715f3179975aee21e1b997f57c4ca596ab631d56a3303461a71c72",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-subagent.redis.test.ts",
+      "kind": "skipIf",
+      "line": 176,
+      "code": "describe.skipIf(!live) C(b) sub-ledger: settle and release",
+      "title": "C(b) sub-ledger: settle and release",
+      "scope": "C(b) sub-ledger: settle and release",
+      "fingerprint": "334cfe74060b22fc76df97abfd29bfde06370ad14df533ce8bd7d9264d5a675c",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds-subagent.redis.test.ts",
+      "kind": "skipIf",
+      "line": 226,
+      "code": "describe.skipIf(!live) C(b) bound on new ledgers per hour",
+      "title": "C(b) bound on new ledgers per hour",
+      "scope": "C(b) bound on new ledgers per hour",
+      "fingerprint": "ac2dfe48ec42274f1c386593114438798790c08a03972705e423a0a512f62e42",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 96,
+      "code": "describe.skipIf(!live) openHold — atomicity, idempotence and caps",
+      "title": "openHold — atomicity, idempotence and caps",
+      "scope": "openHold — atomicity, idempotence and caps",
+      "fingerprint": "fd5b4e2c329f14dabea50f98bc3e458ba69da647bda32ae1fe811670ab3f8059",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 290,
+      "code": "describe.skipIf(!live) dispatch permission — one attempt, one upstream send",
+      "title": "dispatch permission — one attempt, one upstream send",
+      "scope": "dispatch permission — one attempt, one upstream send",
+      "fingerprint": "d6bddc98c84fd03aa0971de0bce1c20c021a7861ca91df2947c38d327cda63ea",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 335,
+      "code": "describe.skipIf(!live) terminal certainty is per accounting dimension",
+      "title": "terminal certainty is per accounting dimension",
+      "scope": "terminal certainty is per accounting dimension",
+      "fingerprint": "cd37213e380df614a2ac1ee8982ab232d54c5b54837eecb230d6a9d4432f66a6",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 361,
+      "code": "describe.skipIf(!live) settlement — idempotence and the stored estimate",
+      "title": "settlement — idempotence and the stored estimate",
+      "scope": "settlement — idempotence and the stored estimate",
+      "fingerprint": "f6f3097a8d75120495048e77f68498ec977237943ef87ad99323b9ff1938efa5",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 477,
+      "code": "describe.skipIf(!live) unresolved holds and operator resolution",
+      "title": "unresolved holds and operator resolution",
+      "scope": "unresolved holds and operator resolution",
+      "fingerprint": "f1556dbe038051de6795ca2191d118d560f5d467ae016f172133882d696a8128",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 528,
+      "code": "describe.skipIf(!live) budget state: first initialisation vs. loss",
+      "title": "budget state: first initialisation vs. loss",
+      "scope": "budget state: first initialisation vs. loss",
+      "fingerprint": "93a2ca3726484e9dd4e5867de2344420452e16c139362ec9e5a93b0b4de173e4",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 745,
+      "code": "describe.skipIf(!live) raiseSpentFloor — the cron's monotone raise",
+      "title": "raiseSpentFloor — the cron's monotone raise",
+      "scope": "raiseSpentFloor — the cron's monotone raise",
+      "fingerprint": "0f791653d91e2d41b7d86b69a16fbfd1ad25adf456b9abaada04b2eb3a26189d",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 795,
+      "code": "describe.skipIf(!live) what an abandoned hold tells its operator",
+      "title": "what an abandoned hold tells its operator",
+      "scope": "what an abandoned hold tells its operator",
+      "fingerprint": "f97d2b43388aee6552464e85d2fc0943813ba75acebf50ca1d893d6b6349aca3",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 834,
+      "code": "describe.skipIf(!live) rebuildBudgetState — the one sanctioned lowering",
+      "title": "rebuildBudgetState — the one sanctioned lowering",
+      "scope": "rebuildBudgetState — the one sanctioned lowering",
+      "fingerprint": "c534f698736015b38cdc59b452a29ec89578dba0d91f38f74caecd38f56bab31",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 960,
+      "code": "describe.skipIf(!live) a missing counter is loss, not a zero balance",
+      "title": "a missing counter is loss, not a zero balance",
+      "scope": "a missing counter is loss, not a zero balance",
+      "fingerprint": "e9833021cee696aef91850a67ca1097881629dc0a77a9710671ddd888f1f3c80",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 1093,
+      "code": "describe.skipIf(!live) a transition cannot cross a generation boundary",
+      "title": "a transition cannot cross a generation boundary",
+      "scope": "a transition cannot cross a generation boundary",
+      "fingerprint": "374c54ecd5dd5af2b5b2593f7918f12af76d667e0efeb404974cedb61caf2be8",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 1191,
+      "code": "describe.skipIf(!live) an expired terminal marker is not permission to run again",
+      "title": "an expired terminal marker is not permission to run again",
+      "scope": "an expired terminal marker is not permission to run again",
+      "fingerprint": "8290ffffcc783faa76f7c2f154ab8215e22c3f68a45ca5a3a80d15a81459b9b5",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 1238,
+      "code": "describe.skipIf(!live) Session 02 — partial state loss followed by settlement",
+      "title": "Session 02 — partial state loss followed by settlement",
+      "scope": "Session 02 — partial state loss followed by settlement",
+      "fingerprint": "026ea02c32d92b2fecc85356a62dd77a137a256ce727bca9d464553c1b62e338",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 1284,
+      "code": "describe.skipIf(!live) Session 02 — reservation-counter loss followed by settlement",
+      "title": "Session 02 — reservation-counter loss followed by settlement",
+      "scope": "Session 02 — reservation-counter loss followed by settlement",
+      "fingerprint": "ab0a527b6cdf54fe3e8be9387203af1164447a61ddd2ba452319cf9e85068951",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 1356,
+      "code": "describe.skipIf(!live) Session 02 — a degraded settle stays degraded on replay",
+      "title": "Session 02 — a degraded settle stays degraded on replay",
+      "scope": "Session 02 — a degraded settle stays degraded on replay",
+      "fingerprint": "814797d520d206fb22ae7bb84cb30b65ae3078cab5036e68d30ab6dc49866e4f",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 1383,
+      "code": "describe.skipIf(!live) Session 02 — operator overstatement reachability",
+      "title": "Session 02 — operator overstatement reachability",
+      "scope": "Session 02 — operator overstatement reachability",
+      "fingerprint": "168640243e64e789b2f3dbb2c48a2be0ed00cd139a831d26d8e9719614c16277",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/holds.redis.test.ts",
+      "kind": "skipIf",
+      "line": 1419,
+      "code": "describe.skipIf(!live) a stale 'not established' bit is not a licence to re-seed",
+      "title": "a stale 'not established' bit is not a licence to re-seed",
+      "scope": "a stale 'not established' bit is not a licence to re-seed",
+      "fingerprint": "7bd517f1209083ebbd0602890639c73179a2d45a9133d41a9625d2914afa74ca",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/injection-findings.db.test.ts",
+      "kind": "skipIf",
+      "line": 81,
+      "code": "describe.skipIf(!live) 0089 injection_findings, on a real Postgres",
+      "title": "0089 injection_findings, on a real Postgres",
+      "scope": "0089 injection_findings, on a real Postgres",
+      "fingerprint": "899c7da08734ea34915825a25f8619e33004a27878df9dc79b035ddd1d4bb4aa",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/injection-findings.db.test.ts",
+      "kind": "skipIf",
+      "line": 192,
+      "code": "describe.skipIf(!live) 0090 sidecar findings, on a real Postgres",
+      "title": "0090 sidecar findings, on a real Postgres",
+      "scope": "0090 sidecar findings, on a real Postgres",
+      "fingerprint": "3d4271b47219cbd9e1399943fdd383a9febef252fef189a87c2447cb6ac7f123",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/injection-findings.db.test.ts",
+      "kind": "skipIf",
+      "line": 237,
+      "code": "describe.skipIf(!live) 0091 gaps, on a real Postgres",
+      "title": "0091 gaps, on a real Postgres",
+      "scope": "0091 gaps, on a real Postgres",
+      "fingerprint": "0d46ec60b08a9e2f4501cacf12549902485cdfa810b148fc84226232098a2bcd",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/kill-switch-records.db.test.ts",
+      "kind": "skipIf",
+      "line": 78,
+      "code": "describe.skipIf(!live) 0083 kill_switch_records, on a real Postgres",
+      "title": "0083 kill_switch_records, on a real Postgres",
+      "scope": "0083 kill_switch_records, on a real Postgres",
+      "fingerprint": "be800a376526725453443ad2ddd62b78d85bf0089b720636339323446bc437d7",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/log-status-coverage.test.ts",
+      "kind": "early-return",
+      "line": 102,
+      "code": "if (derivesOnly) { expect(src).toMatch(/CALL_OUTCOME|callOutcome/); return; }",
+      "title": "",
+      "scope": "every log status has words on every surface > %s renders every status",
+      "fingerprint": "8a963ac6df5c14da32d61e93ac699a96fa857af941e94c268b889b76d9cb0e4f",
+      "reason": "Alternate rendering/status implementation branch performs its assertion before returning."
+    },
+    {
+      "file": "tests/loop-breaker.redis.test.ts",
+      "kind": "early-return",
+      "line": 48,
+      "code": "if (!live) return;",
+      "title": "",
+      "scope": "",
+      "fingerprint": "aaac148cd109ffda9a63d223efaf587f806ae7c323b86a794f91335b2b2d275a",
+      "reason": "Redis cleanup/setup hook only. Matching suites are gated; any strict-lane skip fails in the runtime reporter."
+    },
+    {
+      "file": "tests/loop-breaker.redis.test.ts",
+      "kind": "runIf",
+      "line": 52,
+      "code": "describe.runIf(live) checkLoop on real Redis",
+      "title": "checkLoop on real Redis",
+      "scope": "checkLoop on real Redis",
+      "fingerprint": "765c7e2c16a9ebc544487cba0b861e1466df8e4298cce3aad2ef59cdd9f565b0",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/mfa.test.ts",
+      "kind": "early-return",
+      "line": 318,
+      "code": "if (typeof prop === \"symbol\") return undefined;",
+      "title": "",
+      "scope": "MFA gate over real @supabase/ssr cookie storage > never consults session.user — the untrusted object is not read at all",
+      "fingerprint": "35bd60e7d8062f9f8a70c140946e52da84fd29ba8f644e20b128f372df326d5d",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/migration-ledger.test.ts",
+      "kind": "early-return",
+      "line": 357,
+      "code": "(dir: string) => { let entries; try { entries = readdirSync(join(repo, dir), { withFileTypes: true }); } catch { return; } for (const e of entries) { const p = join(dir, e.name); if (e.isDirectory()) walk(p); else if (/\\.(ts|tsx|mjs|js)$/.test(e.name) && read(p).includes(\"schema_migrations\")) { hits.push(p); } } }",
+      "title": "",
+      "scope": "the application never touches the ledger > is confined to scripts, migrations and this test",
+      "fingerprint": "f831e8063d2b56b928a97207f080dcd1fa6128b1a2fd29233d9f4db082952536",
+      "reason": "Recursive source walker tolerates absent optional directories. Does not skip a database or migration-ledger test."
+    },
+    {
+      "file": "tests/openai-responses-usage.test.ts",
+      "kind": "early-return",
+      "line": 11,
+      "code": "if (done) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "8ec8f1ab84c55533aaed1535e379d3fd947a39abe7ae2f10854a21dd75007eae",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/parse-stream.test.ts",
+      "kind": "early-return",
+      "line": 31,
+      "code": "if (next !== undefined) { controller.enqueue(enc(next)); return; }",
+      "title": "",
+      "scope": "breaksAfter",
+      "fingerprint": "b848e531d6155c875adb4d8a4af385fa0707a7c3991fd2c6777af97f1ec39134",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/passport-key-store-os.test.ts",
+      "kind": "skipIf",
+      "line": 24,
+      "code": "describe.skipIf(!onMac) macOS Keychain, against the real security(1) binary",
+      "title": "macOS Keychain, against the real security(1) binary",
+      "scope": "macOS Keychain, against the real security(1) binary",
+      "fingerprint": "2553a60c6d7add8b53eb77eccf363440660c3df9b78d4531f25d573633e8dd35",
+      "reason": "Platform selector inventoried for local use only. Every skipped case fails CI/release; no platform exemption is granted."
+    },
+    {
+      "file": "tests/passport-key-store-os.test.ts",
+      "kind": "skipIf",
+      "line": 75,
+      "code": "describe.skipIf(process.platform === \"win32\") runProcess, against a subprocess that really stalls",
+      "title": "runProcess, against a subprocess that really stalls",
+      "scope": "runProcess, against a subprocess that really stalls",
+      "fingerprint": "20fb588992ed08d0a718cddffd66960d62b7b93627d3c750239697f523c4fc72",
+      "reason": "Platform selector inventoried for local use only. Every skipped case fails CI/release; no platform exemption is granted."
+    },
+    {
+      "file": "tests/passport-key-store-os.test.ts",
+      "kind": "skipIf",
+      "line": 116,
+      "code": "describe.skipIf(!onMac) macOS Keychain, from a terminal that has a controlling tty",
+      "title": "macOS Keychain, from a terminal that has a controlling tty",
+      "scope": "macOS Keychain, from a terminal that has a controlling tty",
+      "fingerprint": "9c41e7facf3ec52b7b0667728c2b198bd3c053c1141dfa478a60ce54d0a64337",
+      "reason": "Platform selector inventoried for local use only. Every skipped case fails CI/release; no platform exemption is granted."
+    },
+    {
+      "file": "tests/proxy-cache-tokens.test.ts",
+      "kind": "early-return",
+      "line": 246,
+      "code": "if (!res.body) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "c893fa096ec73bb30b56d42e7b7cdeb2edbfd6d7fe11bb0b23172a6744ed74c8",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-cache-tokens.test.ts",
+      "kind": "early-return",
+      "line": 250,
+      "code": "if (done) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "8ec8f1ab84c55533aaed1535e379d3fd947a39abe7ae2f10854a21dd75007eae",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-embeddings.test.ts",
+      "kind": "early-return",
+      "line": 207,
+      "code": "if (batch.length === 0) return;",
+      "title": "",
+      "scope": "flushPending",
+      "fingerprint": "28bf39971eef1946bd91d4bccbb4f5c8263ef6c1eef51d68c848eb61af0fef8f",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-endpoint-postgrest.test.ts",
+      "kind": "skip",
+      "line": 51,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/proxy-gemini-thinking.test.ts",
+      "kind": "early-return",
+      "line": 230,
+      "code": "if (!res.body) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "c893fa096ec73bb30b56d42e7b7cdeb2edbfd6d7fe11bb0b23172a6744ed74c8",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-gemini-thinking.test.ts",
+      "kind": "early-return",
+      "line": 234,
+      "code": "if (done) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "8ec8f1ab84c55533aaed1535e379d3fd947a39abe7ae2f10854a21dd75007eae",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-openai-cached-input.test.ts",
+      "kind": "early-return",
+      "line": 243,
+      "code": "if (!res.body) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "c893fa096ec73bb30b56d42e7b7cdeb2edbfd6d7fe11bb0b23172a6744ed74c8",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-openai-cached-input.test.ts",
+      "kind": "early-return",
+      "line": 247,
+      "code": "if (done) return;",
+      "title": "",
+      "scope": "drain",
+      "fingerprint": "8ec8f1ab84c55533aaed1535e379d3fd947a39abe7ae2f10854a21dd75007eae",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-openai-server-side-tools.test.ts",
+      "kind": "early-return",
+      "line": 192,
+      "code": "if (batch.length === 0) return;",
+      "title": "",
+      "scope": "flushPending",
+      "fingerprint": "28bf39971eef1946bd91d4bccbb4f5c8263ef6c1eef51d68c848eb61af0fef8f",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-openrouter.test.ts",
+      "kind": "early-return",
+      "line": 230,
+      "code": "if (batch.length === 0) return;",
+      "title": "",
+      "scope": "flushPending",
+      "fingerprint": "28bf39971eef1946bd91d4bccbb4f5c8263ef6c1eef51d68c848eb61af0fef8f",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-responses.test.ts",
+      "kind": "early-return",
+      "line": 177,
+      "code": "if (batch.length === 0) return;",
+      "title": "",
+      "scope": "flushPending",
+      "fingerprint": "28bf39971eef1946bd91d4bccbb4f5c8263ef6c1eef51d68c848eb61af0fef8f",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-stream-break.test.ts",
+      "kind": "early-return",
+      "line": 202,
+      "code": "if (next !== undefined) { controller.enqueue(enc.encode(next)); return; }",
+      "title": "",
+      "scope": "sseThatBreaks",
+      "fingerprint": "83f7772e478e1dfd7ad42253cce1b0410dc4676137a614b47b91b36b46eac1ab",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/proxy-xai.test.ts",
+      "kind": "early-return",
+      "line": 211,
+      "code": "if (batch.length === 0) return;",
+      "title": "",
+      "scope": "flushPending",
+      "fingerprint": "28bf39971eef1946bd91d4bccbb4f5c8263ef6c1eef51d68c848eb61af0fef8f",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/public-verification-agrees-with-gateway.test.ts",
+      "kind": "early-return",
+      "line": 139,
+      "code": "if (expected === \"not_active\") { // The gateway collapses suspended and revoked into one refusal code; the // page keeps them apart, which is the whole reason its own gate order // puts status first. Either is a correct non-active answer. expect([\"suspended\", \"revoked\"]).toContain(view!.status); expect(view!.status).toBe(scenario.status); return; }",
+      "title": "",
+      "scope": "what /verify says matches what the gateway does > agrees about: $name",
+      "fingerprint": "60b994c9666e58623dff43b4fe7ae7168d79b1c29a6f0c12ce1b28b43d246b82",
+      "reason": "Alternate rendering/status implementation branch performs its assertion before returning."
+    },
+    {
+      "file": "tests/public-verification-migration.test.ts",
+      "kind": "early-return",
+      "line": 167,
+      "code": "if (!/drop function[^;]*verify_passport/i.test(migration)) return;",
+      "title": "",
+      "scope": "the public verification function > re-issues the revoke whenever it drops the function",
+      "fingerprint": "0a368ebef4c2960e73b6458b2f9beeeafaae3b1ffbff24753ad4b7153f4d7604",
+      "reason": "Checks revoke-after-drop only if the migration drops the function; ordinary migration-shape branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 75,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "verifying a genuine statement > accepts one the gateway actually signed",
+      "fingerprint": "efc00a82c49c45dd8a876f2b3a610729ab10087ae830ff9892a6088e73efe296",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 84,
+      "code": "if (!result.ok) return;",
+      "title": "",
+      "scope": "verifying a genuine statement > hands back what the statement admits it does not know",
+      "fingerprint": "ef390f3b5fe8446c58ea090b2225a307ea64333931ad6ff119e0a626ed2c2363",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 105,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "verifying a genuine statement > rejects a statement whose totals were altered after signing",
+      "fingerprint": "22fdef3917c53a6c47e03ae790955febf4013ba2195508fc31a0895e5d44b314",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 112,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "verifying a genuine statement > rejects one from an issuer the caller does not trust",
+      "fingerprint": "dd61fe47139eb2aa902ee910f382a7dc47c502aed5e268d4d487988028b1c377",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 120,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "verifying a genuine statement > rejects one signed by a key the issuer does not publish",
+      "fingerprint": "80722bbff7df5ab407c3cd162b2e279fbb06cd4642a37d79cdb54345d0a0e0fb",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 147,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "statements and receipts are not interchangeable > refuses a receipt presented as a statement",
+      "fingerprint": "b67c9f5dec0872e759f4d55629c24a2c961a490167fa0d598a0010c99f4453ff",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 155,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "statements and receipts are not interchangeable > refuses a statement presented as a receipt",
+      "fingerprint": "9f2ca90df318190d7024a83572eadfa8de46ecd2db539341b86b019763ecaa81",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 172,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "the statement version gate > refuses a statement newer than it understands",
+      "fingerprint": "7960df10d0955ba456d46ca999b23ffb2557a0fdd275789838adba662574592a",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/sdk-verify-statement.test.ts",
+      "kind": "early-return",
+      "line": 188,
+      "code": "if (result.ok) return;",
+      "title": "",
+      "scope": "the statement version gate > gates on the statement's own version line, not the receipt's",
+      "fingerprint": "b8bb06216cd444a0fda5829543ef95b6837271c5c50e4f1381358a35c83a074f",
+      "reason": "Type narrowing after an explicit expect(...ok) assertion; the assertion fails before this return on the unexpected branch."
+    },
+    {
+      "file": "tests/session-caps.redis.test.ts",
+      "kind": "early-return",
+      "line": 54,
+      "code": "if (!live) return;",
+      "title": "",
+      "scope": "",
+      "fingerprint": "aaac148cd109ffda9a63d223efaf587f806ae7c323b86a794f91335b2b2d275a",
+      "reason": "Redis cleanup/setup hook only. Matching suites are gated; any strict-lane skip fails in the runtime reporter."
+    },
+    {
+      "file": "tests/session-caps.redis.test.ts",
+      "kind": "runIf",
+      "line": 71,
+      "code": "describe.runIf(live) checkSessionCaps on real Redis",
+      "title": "checkSessionCaps on real Redis",
+      "scope": "checkSessionCaps on real Redis",
+      "fingerprint": "38989a6f23729617a9e5b07ceb08afd5f6f051b67e4d1b915cf5b5a88b04d021",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/session-caps.redis.test.ts",
+      "kind": "runIf",
+      "line": 127,
+      "code": "describe.runIf(live) the session's money ledger across lost state and restarts",
+      "title": "the session's money ledger across lost state and restarts",
+      "scope": "the session's money ledger across lost state and restarts",
+      "fingerprint": "d9c948b70062195abd1febb91f73888d5b9a64680213f6702b62212e80247f79",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/session-caps.redis.test.ts",
+      "kind": "runIf",
+      "line": 164,
+      "code": "describe.runIf(live) the session's money cap through the real hold script",
+      "title": "the session's money cap through the real hold script",
+      "scope": "the session's money cap through the real hold script",
+      "fingerprint": "86e8cb0134d895946c168c317f6f521e52fd42ea70c858f8bc48acccc172d14d",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/session-spend-alert.redis.test.ts",
+      "kind": "skipIf",
+      "line": 43,
+      "code": "describe.skipIf(!gate.run) addSessionSpend",
+      "title": "addSessionSpend",
+      "scope": "addSessionSpend",
+      "fingerprint": "4c7e7ae378b19f686e5d053a615e2bb79ecbfa81e9d44cf342226b01c0a22c35",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/signed-delegation.db.test.ts",
+      "kind": "skipIf",
+      "line": 45,
+      "code": "describe.skipIf(!live) 0081 signed delegation, on a real Postgres",
+      "title": "0081 signed delegation, on a real Postgres",
+      "scope": "0081 signed delegation, on a real Postgres",
+      "fingerprint": "adcd1d3a2d19c6bedfd27232bbff15467c575406a07758b4d0107033e927a74d",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "tests/stop-checks-dispatch-core.test.ts",
+      "kind": "early-return",
+      "line": 385,
+      "code": "if (!l) return;",
+      "title": "",
+      "scope": "runRoute",
+      "fingerprint": "322306abab1c2f4cef53c5eb68d129b242463123328cdab545c5d135ee6b25e4",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/support/skip-reporter.ts",
+      "kind": "early-return",
+      "line": 10,
+      "code": "if (!(process.env.CI && process.env.CI !== \"false\") && process.env.PASSCONTROL_RELEASE_GATE !== \"1\") return;",
+      "title": "",
+      "scope": "",
+      "fingerprint": "2105408fce9f4f93594f8ff408775d1820c365f7bcdb098a105fe3b19a8da95e",
+      "reason": "Reporter is strict on CI/release only. Local developers may skip missing infrastructure; static inventory still runs."
+    },
+    {
+      "file": "tests/taint.redis.test.ts",
+      "kind": "early-return",
+      "line": 61,
+      "code": "if (!gate.run) return;",
+      "title": "",
+      "scope": "",
+      "fingerprint": "114a2fc6aa216101c513f1e3aa85e7a431004a2a6d8413f88ee68b806eb07365",
+      "reason": "Redis cleanup/setup hook only. Matching suites are gated; any strict-lane skip fails in the runtime reporter."
+    },
+    {
+      "file": "tests/taint.redis.test.ts",
+      "kind": "skipIf",
+      "line": 121,
+      "code": "describe.skipIf(!gate.run) the taint store",
+      "title": "the taint store",
+      "scope": "the taint store",
+      "fingerprint": "cd7cc380e1922aa0b48e6cc952a789653560d4d079cc4a4355160f1abfbb217e",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/taint.redis.test.ts",
+      "kind": "skipIf",
+      "line": 167,
+      "code": "describe.skipIf(!gate.run) only a new high block taints",
+      "title": "only a new high block taints",
+      "scope": "only a new high block taints",
+      "fingerprint": "3a8ab5bd77a1bce57636842215c41955314e4dcecf2374b65c31024ad2dd3232",
+      "reason": "Local Redis availability gate; CI/release runtime reporter rejects every actual skipped case."
+    },
+    {
+      "file": "tests/workspace-alerts.db.test.ts",
+      "kind": "skip",
+      "line": 38,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Shared database gate: loud local skip only; unreachable or skipped CI/release database tests fail."
+    },
+    {
+      "file": "cli/__tests__/client-events-upload.test.mjs",
+      "kind": "early-return",
+      "line": 387,
+      "code": "if (req.url === \"/api/auth/challenge\") { res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "sidecarWithGateway > end",
+      "fingerprint": "bf8f606b7614f1ca090f6d7a0b48510ee688892db558cea76a476838c8e8cc7c",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/client-events-upload.test.mjs",
+      "kind": "early-return",
+      "line": 393,
+      "code": "if (req.url === CLIENT_EVENTS_PATH) { uploads.push({ method: req.method, headers: req.headers, raw: Buffer.concat(chunks).toString(\"utf8\") }); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ accepted: 1, rejected: 0 })); return; }",
+      "title": "",
+      "scope": "sidecarWithGateway > end",
+      "fingerprint": "60d1defab3dcdaf5fa195e6a95338f630ab5b9575613f6d6cf98c20786eeba36",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/menu-pty.test.mjs",
+      "kind": "early-return",
+      "line": 66,
+      "code": "if (!seen()) return;",
+      "title": "",
+      "scope": "launch",
+      "fingerprint": "9486a84ab17dfcc4203358151af5e808bf8f1e54b6e3cffc6be96ec3db123a2c",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/menu-pty.test.mjs",
+      "kind": "skipIf",
+      "line": 129,
+      "code": "describe.skipIf(process.platform === \"win32\" || !fs.existsSync(SCRIPT)) real PTY settings browser",
+      "title": "real PTY settings browser",
+      "scope": "real PTY settings browser",
+      "fingerprint": "987982ff27a3962c7457ffd64b8b71b3ccda0487f71afcec4b99edfc2839c668",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "cli/__tests__/menu-pty.test.mjs",
+      "kind": "early-return",
+      "line": 146,
+      "code": "if (process.platform === \"darwin\") { const output = await runDarwinScenario(` expect \"CONTROL\" send \"\\\\r\" expect \"Approve this machine\" send \"j\" expect \"Write a project\" send \"\\\\r\" expect \"Provider\" send \"not-a-provider\\\\r\" expect \"Unknown provider\" expect eof exit 0 `); expect(output).toContain(\"PassControl init\"); return; }",
+      "title": "",
+      "scope": "real PTY settings browser > waits for init's readline prompt before delivering provider input",
+      "fingerprint": "81e6995b91cf00edcfae9857e636ca5d6a1081adb1914124e1f29de9c4573524",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/menu-pty.test.mjs",
+      "kind": "early-return",
+      "line": 174,
+      "code": "if (process.platform === \"darwin\") { const output = await runDarwinScenario(` expect \"CONTROL\" send \"jjjjjjj\\\\r\" expect \"Show local configuration\" send \"\\\\r\" expect \"Press Enter to return to Settings\" send \"\\\\r\" expect \"Recent\" send \"q\" expect eof exit 0 `); expect(output.match(/CONTROL/g)?.length).toBeGreaterThanOrEqual(2); return; }",
+      "title": "",
+      "scope": "real PTY settings browser > cycles raw menu → read-only command → line prompt → raw menu",
+      "fingerprint": "f1d91e3ce729c32086412dcaf8cdfb9dbf7ccd639fb37291ea02737d41d9dd9b",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/sidecar-connect.test.mjs",
+      "kind": "early-return",
+      "line": 63,
+      "code": "if (!tunnelled) { socket.on(\"data\", (c) => chunks.push(c)); const done = () => resolve({ tunnelled: false, status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString(), }); socket.on(\"end\", done); socket.on(\"close\", done); return; }",
+      "title": "",
+      "scope": "connect > connect",
+      "fingerprint": "0afce1a14d0993c4d3a70b52be1467f505009ea4db6cb66a14f061219ba1c1d7",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/sidecar-connect.test.mjs",
+      "kind": "early-return",
+      "line": 69,
+      "code": "if (!payload) { socket.destroy(); resolve({ tunnelled: true, status: res.statusCode, headers: res.headers }); return; }",
+      "title": "",
+      "scope": "connect > connect",
+      "fingerprint": "cafcec0c5ae69838d10e459dc08d6094a604971373fc40afa9206957a529b84f",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/sidecar-connect.test.mjs",
+      "kind": "early-return",
+      "line": 123,
+      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "",
+      "fingerprint": "b59d8daaf498f3f287979a0e94f36e483364fda6aab2931379ac7d4fb1febe87",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/sidecar.test.mjs",
+      "kind": "early-return",
+      "line": 43,
+      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "",
+      "fingerprint": "b59d8daaf498f3f287979a0e94f36e483364fda6aab2931379ac7d4fb1febe87",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/sidecar.test.mjs",
+      "kind": "early-return",
+      "line": 164,
+      "code": "if (req.url === \"/api/auth/challenge\") { res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "service URLs in responses (any-API) > hands a 307 to the agent without sending credentials or body to its target > request",
+      "fingerprint": "510bfb45bcef54241b30606e60ed272ee435ea3a41f97decd0270c38f5d09f43",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/sidecar.test.mjs",
+      "kind": "early-return",
+      "line": 194,
+      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "service URLs in responses (any-API) > rewrites a gateway Link and Location to the sidecar, and leaves other hosts alone",
+      "fingerprint": "390494f69bbfb5a3257ba2c86d2f005f24c68e677ca6c725536ac2585bedb4e9",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/subscription-gate.test.mjs",
+      "kind": "early-return",
+      "line": 382,
+      "code": "if (req.url === \"/api/auth/challenge\") { setTimeout(() => { res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); }, challengeDelayMs); return; }",
+      "title": "",
+      "scope": "sidecarWithSelf > end",
+      "fingerprint": "32f7c7f339209e8e247a307ec91963d86ac57c0b9edc5683294ff7b002b45aaf",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/watch-feed.test.mjs",
+      "kind": "early-return",
+      "line": 40,
+      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
+      "title": "",
+      "scope": "startGateway",
+      "fingerprint": "75d6731d0228f9b39d6b17db088c2cb7bfe4f7c43eab7df4b390aebfe8febbd0",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "cli/__tests__/watch-pty.test.mjs",
+      "kind": "skipIf",
+      "line": 90,
+      "code": "describe.skipIf(process.platform === \"win32\" || !hasPython()) passcontrol watch under a real pty",
+      "title": "passcontrol watch under a real pty",
+      "scope": "passcontrol watch under a real pty",
+      "fingerprint": "44cde7bcff19a1d978cdc8f55393c84347dd5919ed4a5e5ee7b0cda295884554",
+      "reason": "Platform/tool prerequisite selector. Inventoried for local use; any CI/release skip remains a failure."
+    },
+    {
+      "file": "cli/__tests__/watch-pty.test.mjs",
+      "kind": "early-return",
+      "line": 161,
+      "code": "if (!line) return;",
+      "title": "",
+      "scope": "passcontrol watch under a real pty > fills live, shows a refusal's reason, survives a resize, and Ctrl-C leaves the terminal sane",
+      "fingerprint": "9adc738ff5e006f70eeeed383a6e0f3e1026a783a495ab0d6e6a608d8302a591",
+      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
+    },
+    {
+      "file": "tests/verify-passport-owned.db.test.ts",
+      "kind": "skip",
+      "line": 16,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Security-review database test (0106 verify_passport ownership): skips when the local migrated Docker stack is unreachable; databaseGate fails in CI/release. Migration runs in a rolled-back transaction."
+    },
+    {
+      "file": "tests/proved-keys-only.db.test.ts",
+      "kind": "skip",
+      "line": 17,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Security-review database test (0107 proved passport keys only): skips when the local migrated Docker stack is unreachable; databaseGate fails in CI/release. Migration runs in a rolled-back transaction."
+    },
+    {
+      "file": "tests/ownership-backfill-evidence.db.test.ts",
+      "kind": "skip",
+      "line": 17,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Security-review database test (0101 ownership backfill evidence): skips when the local migrated Docker stack is unreachable; databaseGate fails in CI/release. Statement runs in a rolled-back transaction."
+    },
+    {
+      "file": "tests/support/tenancy-database.ts",
+      "kind": "skip",
+      "line": 18,
+      "code": "it.skip()",
+      "title": "",
+      "scope": "",
+      "fingerprint": "906a03c6b14762fed416d12cc833682448342f8c5df6f3ac2c84aa4390d09770",
+      "reason": "Shared database gate for the tenant-isolation/catalog tests: loud local skip only; CI/release fails if the local Docker database is unreachable."
+    },
+    {
+      "file": "cli/__tests__/tool-rules-bash-oracle.test.mjs",
+      "kind": "skipIf",
+      "line": 78,
+      "code": "describe.skipIf(unavailable) tool rules against real Bash quote removal",
+      "title": "tool rules against real Bash quote removal",
+      "scope": "tool rules against real Bash quote removal",
+      "fingerprint": "2d3d7ce43c982d1701a4a529cee8c45ce433f59517be9221181dbacc07a91566",
+      "reason": "Owner-requested environment skip only when spawning bash returns ENOENT; every other probe or per-case failure fails the test. Real Bash oracle runs 2400 fixed-seed cases when available. CI/release reporter still rejects runtime skips."
+    },
+    {
+      "file": "cli/__tests__/tool-rules-git-oracle.test.mjs",
+      "kind": "skipIf",
+      "line": 13,
+      "code": "describe.skipIf(unavailable) tool rules against real Git global option arity",
+      "title": "tool rules against real Git global option arity",
+      "scope": "tool rules against real Git global option arity",
+      "fingerprint": "48b7bdf4f73cfb16f7adafa679f0c5cac996a23f71f50aa32bdb1e880f49eccc",
+      "reason": "Owner-requested environment skip only if git --version spawn returns ENOENT. Missing/broken manual, timeouts, and all other failures fail. Discovers every global from local git help git; push probes always end in push -h with transports disabled. CI/release reporter still rejects runtime skips."
+    }
+  ],
+  "expectedFailures": [
+    {
+      "id": "B3-06",
+      "file": "tests/audit-b3-identity.test.ts",
+      "title": "B3-06 a legacy proof without purpose must not mint a challenge visa",
+      "owner": "Kristiyan Ivanov",
+      "acceptance": "Product owner supplied these five accepted properties in the ship-gate rule 3 task, 2026-11-22.",
+      "disposition": "Owner accepted; re-confirmed by the owner for 2.0 (2026-11-27)."
+    },
+    {
+      "id": "B5-01",
+      "file": "tests/audit-b5-money.test.ts",
+      "title": "B5-01 a dollar-limited request cannot forward an unbounded default output",
+      "owner": "Kristiyan Ivanov",
+      "acceptance": "Product owner supplied these five accepted properties in the ship-gate rule 3 task, 2026-11-22.",
+      "disposition": "Owner accepted; re-confirmed by the owner for 2.0 (2026-11-27)."
+    },
+    {
+      "id": "B5-03",
+      "file": "tests/audit-b5-money.test.ts",
+      "title": "B5-03 the same child cannot escape its zero cap by omitting its declaration",
+      "owner": "Kristiyan Ivanov",
+      "acceptance": "Product owner supplied these five accepted properties in the ship-gate rule 3 task, 2026-11-22.",
+      "disposition": "Owner accepted; re-confirmed by the owner for 2.0 (2026-11-27)."
+    }
+  ]
+}

@@ -126,8 +126,10 @@ describe("provider credentials: stored is not tested", () => {
         ]}
       />
     );
-    expect(html).toContain('data-credential-check="stored-not-tested"');
-    expect(html).toMatch(/stored, not tested by\s+PassControl/);
+    expect(html).toContain('data-credential-check="stored"');
+    expect(html).toContain("Stored encrypted in Vault");
+    expect(html).not.toContain("not tested");
+    expect(readFileSync("app/dashboard/settings/page.tsx", "utf8")).not.toContain("stored, not tested");
     const source = readFileSync("components/ProviderKeysManager.tsx", "utf8");
     expect(source).toMatch(/unknown, not free/);
   });

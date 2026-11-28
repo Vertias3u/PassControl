@@ -46,6 +46,7 @@ const allowed = new Set([
   // only OS-shipped commands and Node built-ins; omitting it makes every
   // installed CLI fail before dispatch rather than merely disabling migration.
   "cli/passport-key-store.mjs",
+  "cli/passport-proof.mjs",
   // Imported by the workspace recovery commands. Keeping it explicit here
   // makes the package gate cover the same helper the executable loads.
   "cli/workspace-import-report.mjs",
@@ -56,6 +57,10 @@ const allowed = new Set([
   // The version capability matrix is imported by both the standalone verifier
   // and compiled SDK verifier; omitting it makes receipt verification fail only
   // after installation.
+  "cli/door-act.mjs",
+  "cli/door-act.d.mts",
+  "cli/mcp/door-signing.mjs",
+  "cli/mcp/door-signing.d.mts",
   "cli/protocols.mjs",
   "cli/protocols.d.mts",
   // Signed delegation (Bet D): the compiled SDK imports it for delegate(),
@@ -69,6 +74,8 @@ const allowed = new Set([
   // an install that cannot start. It carries no dependency of its own: the
   // clipboard is a `spawn` of pbcopy/clip/wl-copy, deliberately not a package.
   "cli/login.mjs",
+  "cli/mandate-currencies.mjs",
+  "cli/mandate-currencies.d.mts",
   "cli/logout.mjs",
   // One identity per coding tool (candidate 4): bin/passcontrol.mjs imports it
   // unconditionally, and cli/config.mjs reads `--profile` through it at load.
@@ -185,7 +192,13 @@ const allowed = new Set([
   "sdk/passcontrol.d.ts",
   "sdk/passcontrol.js",
   "sdk/verify.d.ts",
+  "sdk/agent-request.js",
+  "sdk/agent-request.d.ts",
+  "sdk/door.js",
+  "sdk/door.d.ts",
   "sdk/verify.js",
+  "sdk/check-mandate.mjs",
+  "sdk/check-mandate.d.mts",
 ]);
 
 const [pack] = JSON.parse(execFileSync(npm, ["pack", "--dry-run", "--json"], { cwd: packageDir, encoding: "utf8" }));

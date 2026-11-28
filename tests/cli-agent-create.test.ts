@@ -36,6 +36,7 @@ function stubControl() {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(obj));
       };
+      if (req.url === "/api/control/v1/account") return send(200, { data: { user_id: "00000000-0000-4000-8000-00000000000a" } });
       if (req.url === "/api/control/v1/agents" && req.method === "POST") {
         return send(200, { id: "agent-123", name: "ci-runner" });
       }

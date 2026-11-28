@@ -65,6 +65,7 @@ const {
   raiseSpentFloor,
   readEpoch,
   rebuildBudgetState,
+  readSpendCounters,
 } = await import("../lib/state/holds");
 const { redis } = await import("../lib/state/redis");
 
@@ -94,6 +95,17 @@ afterEach(async () => {
 });
 
 describe.skipIf(!live)("openHold — atomicity, idempotence and caps", () => {
+  // Whole-repo review 2026-11-25 (Gemini b3, CRITICAL), against the real script: an
+  // estimate that overflowed to Infinity used to reach Lua as 0 and pass every cap.
+  it("refuses a non-finite estimate under a token cap and under a money cap", async () => {
+    const tokens = agent();
+    expect((await openHold({ agentId: tokens, attemptId: "inf", estimate: Infinity, capTokens: 2000 })).ok).toBe(false);
+    expect(await num(`reserved:${tokens}`)).toBe(0);
+    const money = agent();
+    const r = await openHold({ agentId: money, attemptId: "inf", estimate: 10, estimateMicrocents: Infinity, capTokens: null, capMicrocents: 2_000_000 });
+    expect(r.ok).toBe(false);
+  });
+
   it("reserves under the cap and returns the running reservation", async () => {
     const agentId = agent();
     const r = await openHold({ agentId, attemptId: "a1", estimate: 40, capTokens: 100 });
@@ -832,6 +844,33 @@ describe.skipIf(!live)("what an abandoned hold tells its operator", () => {
 });
 
 describe.skipIf(!live)("rebuildBudgetState — the one sanctioned lowering", () => {
+  // Whole-repo review 2026-11-25 (Codex b3 #5): the ledger total is read, then a call
+  // settles, then the rebase wrote the earlier total over it: the settle vanished and
+  // its capacity came back. The route reads the counters before the ledger, and the
+  // rebase keeps whatever was added since that reading.
+  it("keeps a settle that landed between the ledger read and the rebase", async () => {
+    const agentId = agent();
+    await redis().set(`spent:${agentId}`, 100);
+    await redis().set(`spent_cost:${agentId}`, 1000);
+    await openHold({ agentId, attemptId: "mid", estimate: 80, estimateMicrocents: 800, capTokens: null, capMicrocents: null });
+    const observed = await readSpendCounters(agentId);
+    expect(observed).toEqual({ tokens: 100, microcents: 1000 });
+    await settleKnown({ agentId, attemptId: "mid", tokens: 80, microcents: 800 });
+    await rebuildBudgetState({ agentId, epoch: "e-mid", spentTokens: 0, spentMicrocents: 0, observedBefore: observed! });
+    expect(await num(`spent:${agentId}`)).toBe(80);
+    expect(await num(`spent_cost:${agentId}`)).toBe(800);
+    expect(await num(`reserved:${agentId}`)).toBe(0);
+  });
+  it("sets the ledger figure as before when nothing was observed or a counter fell", async () => {
+    const a = agent();
+    await redis().set(`spent:${a}`, 500);
+    await rebuildBudgetState({ agentId: a, epoch: "e1", spentTokens: 7, spentMicrocents: 7, observedBefore: { tokens: 900, microcents: 900 } });
+    expect(await num(`spent:${a}`)).toBe(7);
+    const b = agent();
+    await rebuildBudgetState({ agentId: b, epoch: "e2", spentTokens: 7, spentMicrocents: 7 });
+    expect(await num(`spent:${b}`)).toBe(7);
+  });
+
   it("rebases spent from the caller and reserved from the open holds", async () => {
     const agentId = agent();
     await redis().set(`spent:${agentId}`, 99_999);
@@ -1147,6 +1186,42 @@ describe.skipIf(!live)("a transition cannot cross a generation boundary", () => 
 
     expect(stale).toMatchObject({ applied: false, conflict: true });
     expect(await num(`spent:${agentId}`)).toBe(spentAfterRebuild);
+  });
+
+  // Whole-repo review 2026-11-25 (Gemini b3 #5, Codex b3 #6): the fence above also
+  // refused the OPERATOR, so a hold open across a rebuild could never be closed and its
+  // estimate stayed reserved forever. The rebuild keeps open holds' estimates in
+  // reserved:, so an operator's resolve of an older generation's hold is sound: it
+  // releases the estimate and charges what the operator says. A worker stays fenced.
+  it("an operator can still resolve a hold left open across a rebuild", async () => {
+    const { agentId, epoch } = await established();
+    await openHold({ agentId, attemptId: "gen-left", estimate: 50, estimateMicrocents: 9, capTokens: 10_000, budgetState: { epoch, established: true } });
+    await rebuildBudgetState({ agentId, epoch: "generation-two", spentTokens: 999, spentMicrocents: 100 });
+    expect(await num(`reserved:${agentId}`)).toBe(50);
+    expect((await settleKnown({ agentId, attemptId: "gen-left", tokens: 40, microcents: 7 })).conflict).toBe(true);
+
+    const resolved = await resolveHold({ agentId, attemptId: "gen-left", tokens: 30, microcents: 5 });
+    expect(resolved).toMatchObject({ applied: true });
+    expect(await num(`reserved:${agentId}`)).toBe(0);
+    expect(await num(`reserved_cost:${agentId}`)).toBe(0);
+    expect(await num(`spent:${agentId}`)).toBe(1029);
+    expect(await num(`spent_cost:${agentId}`)).toBe(105);
+    expect(await countOpenHolds(agentId)).toBe(0);
+  });
+
+  // The resolve route retries its record only for a replay of an OPERATOR's decision,
+  // never for a hold the gateway settled itself, so the script has to tell them apart.
+  it("a replay says whether the hold was closed by an operator", async () => {
+    const agentId = agent();
+    await openHold({ agentId, attemptId: "by-op", estimate: 10, capTokens: null });
+    await resolveHold({ agentId, attemptId: "by-op", tokens: 4, microcents: 3 });
+    expect(await resolveHold({ agentId, attemptId: "by-op", tokens: 9, microcents: 9 }))
+      .toEqual({ applied: false, appliedTokens: 4, appliedMicrocents: 3, operatorResolved: true });
+    await openHold({ agentId, attemptId: "by-gw", estimate: 10, capTokens: null });
+    await settleKnown({ agentId, attemptId: "by-gw", tokens: 4, microcents: 3 });
+    const replay = await resolveHold({ agentId, attemptId: "by-gw", tokens: 9, microcents: 9 });
+    expect(replay.applied).toBe(false);
+    expect(replay.operatorResolved).toBeUndefined();
   });
 
   it("a hold opened in the current generation settles normally", async () => {

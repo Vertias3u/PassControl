@@ -2,15 +2,15 @@
 //
 // One question, one answer: was this passport issued by us, and is it still
 // valid? Everything else about the agent stays private. The readable surface is
-// pinned in two places on purpose — db/migrations/0015 fixes what the database
-// will return, and PUBLIC_PASSPORT_FIELDS below fixes what the page can render.
-// Either alone would be enough to keep a private column off a public URL; both
-// means a mistake has to be made twice.
+// pinned by PUBLIC_PASSPORT_FIELDS and the explicit view builder below. The
+// service-only RPC also carries internal stop-check IDs; neither enters the view.
 //
 // This is the app's first unauthenticated route that reads the agents table, so
 // the limiter lives in lookupPublicPassport() rather than at the call site: a
 // page cannot forget to throttle a lookup it does not perform itself.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isBlocked, readKillState, type KillState } from "@/lib/state/killswitch";
+import { isSuspended } from "@/lib/state/redis";
 import { rateLimit } from "@/lib/ratelimit";
 import { effectivePassportStatus, type PassportValidity } from "@/lib/passport-validity";
 
@@ -335,9 +335,9 @@ function isAmbiguous(row: Record<string, unknown>): boolean {
 /**
  * Resolve one passport for an anonymous visitor.
  *
- * Order is deliberate: shape check, then limiter, then database. A malformed id
- * costs nothing, and a throttled caller never reaches Redis-backed state beyond
- * the counter that throttled them.
+ * Order is deliberate: limiter, then shape check, then database. Malformed ids
+ * spend the same anonymous rate budget as well-formed hits and misses. Neither
+ * malformed input nor a throttled caller reaches the database.
  *
  * A database failure reports `unavailable`, never `not_found`. Rendering "no
  * such passport" during an outage would be a false statement about someone's
@@ -349,16 +349,32 @@ export async function lookupPublicPassport(
   clientIp: string,
   bucket: PublicVerifyBucket = PAGE_BUCKET
 ): Promise<PublicPassportResult> {
-  if (!isPassportIdShape(passportId)) return { ok: false, reason: "not_found" };
-  const id = (passportId as string).trim();
-
+  // Fails CLOSED: this public lookup's only throttle is Redis, so an unreadable limiter
+  // must not hand the database to anyone (owner decision 2026-11-25, Codex b5 #2).
   const limit = await rateLimit(
     `${bucket.prefix}:${clientIp}`,
     bucket.limit,
-    PUBLIC_VERIFY_WINDOW_SECONDS
+    PUBLIC_VERIFY_WINDOW_SECONDS,
+    { failClosed: true }
   );
+  if (limit.unreadable) return { ok: false, reason: "unavailable" };
   if (!limit.success) return { ok: false, reason: "throttled" };
+  if (!isPassportIdShape(passportId)) return { ok: false, reason: "not_found" };
+  return resolvePublicPassport(db, (passportId as string).trim());
+}
 
+/** Server-side resolver for an ALREADY rate-limited lookup (passport or profile).
+ * public_operator_agents has no agent/user IDs: the profile resolves its active
+ * entries by public key here, through the same service-only RPC as /verify.
+ * Never call this directly from an unthrottled route.
+ */
+export async function resolvePublicPassport(
+  db: VerifyDatabase,
+  id: string,
+  /** One owner's kill state, shared across a profile's agents (same tenant): read once. */
+  killReads?: Map<string, Promise<KillState>>
+): Promise<PublicPassportResult> {
+  if (!isPassportIdShape(id)) return { ok: false, reason: "not_found" };
   const { data, error } = await db.rpc("verify_passport", { p_passport_id: id });
   if (error) return { ok: false, reason: "unavailable" };
 
@@ -368,5 +384,26 @@ export async function lookupPublicPassport(
 
   const view = buildPublicPassportView(row, id);
   if (!view) return { ok: false, reason: "not_found" };
+  if (view.status === "active") {
+    // 0113 must precede this code. Unknown ownership of a live stop is never valid.
+    if (typeof row.agent_id !== "string" || !UUID_RE.test(row.agent_id) ||
+        typeof row.user_id !== "string" || !UUID_RE.test(row.user_id)) {
+      return { ok: false, reason: "unavailable" };
+    }
+    try {
+      let killRead = killReads?.get(row.user_id);
+      if (!killRead) {
+        killRead = readKillState(row.user_id, { failClosed: true, throwOnError: true });
+        killReads?.set(row.user_id, killRead);
+      }
+      const [kill, suspended] = await Promise.all([
+        killRead,
+        isSuspended(row.agent_id, null, { failClosed: true, throwOnError: true }),
+      ]);
+      if (isBlocked(kill, row.agent_id) || suspended) view.status = "stopped";
+    } catch {
+      return { ok: false, reason: "unavailable" };
+    }
+  }
   return { ok: true, passport: view };
 }

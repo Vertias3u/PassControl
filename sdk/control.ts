@@ -42,6 +42,7 @@ export interface WriteOpts {
 }
 
 export interface ControlAccount {
+  user_id: string;
   email: string | null;
   control_key_scope: "read" | "write";
 }
@@ -152,7 +153,7 @@ export class ControlClient {
       this.req<any[]>("GET", "/agents", { query: params }),
     get: (id: string) => this.req<any>("GET", `/agents/${encodeURIComponent(id)}`),
     create: (
-      body: { name: string; passportPubkey: string; scopes: { provider: string; models: string[] }[]; budget_tokens?: number | null; budget_cents?: number | null; expiresAt?: string | null },
+      body: { name: string; passportPubkey: string; passportProof: string; scopes: { provider: string; models: string[] }[]; budget_tokens?: number | null; budget_cents?: number | null; expiresAt?: string | null },
       opts?: WriteOpts
     ) => this.req<{ id: string; name: string; expires_at: string | null }>("POST", "/agents", { body, idempotencyKey: opts?.idempotencyKey }),
     update: (

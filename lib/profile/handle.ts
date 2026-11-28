@@ -54,6 +54,7 @@ export const HANDLE_MAX_LENGTH = 30;
 export const RESERVED_HANDLES: ReadonlySet<string> = new Set([
   // Top-level routes, present and reasonably foreseeable.
   "actions",
+  "agents",
   "api",
   "auth",
   "avatar",
@@ -61,6 +62,11 @@ export const RESERVED_HANDLES: ReadonlySet<string> = new Set([
   "beta",
   "behest",
   "dashboard",
+  "developers",
+  "walkthrough",
+  "proofs",
+  "hijack",
+  "releases",
   "legal",
   "learn",
   "notices",

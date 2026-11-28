@@ -90,23 +90,21 @@ export function ServiceStopControl({
   };
 
   const view = {
-    running: { color: "var(--success)", Icon: CheckCircle2, label: "RUNNING", desc: `Agents' ${serviceLabel} calls are checked against their rules` },
-    stopped: { color: "var(--danger)", Icon: AlertTriangle, label: "STOPPED", desc: `Every ${serviceLabel} call from every agent in this workspace is refused. Model calls are not affected` },
-    stopping: { color: "var(--warning)", Icon: Loader2, label: "STOPPING…", desc: `Refusing ${serviceLabel} calls` },
-    resuming: { color: "var(--warning)", Icon: Loader2, label: "RESUMING…", desc: `Restoring ${serviceLabel} access` },
-    checking: { color: "var(--warning)", Icon: Loader2, label: "CHECKING…", desc: "Reading the stop switch" },
+    running: { Icon: CheckCircle2, label: "Running", desc: `Agents' ${serviceLabel} calls are checked against their rules` },
+    stopped: { Icon: AlertTriangle, label: "Stopped", desc: `Every ${serviceLabel} call from every agent in this workspace is refused. Model calls are not affected` },
+    stopping: { Icon: Loader2, label: "Stopping…", desc: `Refusing ${serviceLabel} calls` },
+    resuming: { Icon: Loader2, label: "Resuming…", desc: `Restoring ${serviceLabel} access` },
+    checking: { Icon: Loader2, label: "Checking…", desc: "Reading the stop switch" },
     unknown: {
-      color: "var(--warning)",
       Icon: HelpCircle,
-      label: "STATE UNREADABLE",
+      label: "State unreadable",
       desc: failClosed
         ? `PassControl cannot read this stop right now, and refuses every call until it can`
         : `PassControl cannot read this stop right now, and lets ${serviceLabel} calls through their rules while it cannot`,
     },
     unconfirmed: {
-      color: "var(--warning)",
       Icon: HelpCircle,
-      label: "NOT CONFIRMED",
+      label: "Not confirmed",
       desc: "The last change may or may not have applied. Refresh to read what the gateway enforces",
     },
   }[phase];
@@ -115,15 +113,14 @@ export function ServiceStopControl({
 
   return (
     <div
-      className="pc-kill-switch"
+      className="pc-kill-switch pc-service-stop"
       data-service-stop={phase}
       data-service={service}
-      style={{ borderColor: view.color, background: phase === "stopped" ? "rgba(239,68,68,0.08)" : "var(--card)" }}
     >
       <div className="pc-kill-switch__state">
-        <Icon className={pending ? "animate-spin" : ""} style={{ color: view.color }} aria-hidden="true" />
-        <div>
-          <div className="pc-kill-switch__label" style={{ color: view.color }}>
+        <Icon className={pending ? "animate-spin" : ""} aria-hidden="true" />
+        <div className="min-w-0">
+          <div className="pc-kill-switch__label">
             {serviceLabel} · {view.label}
           </div>
           <div className="pc-kill-switch__description" role="status">
@@ -146,7 +143,7 @@ export function ServiceStopControl({
           ) : null}
         </div>
       </div>
-      <div className="flex flex-wrap gap-2">
+      <div className="pc-service-stop__actions flex flex-wrap gap-2">
         {phase === "unknown" || phase === "unconfirmed" ? (
           <button type="button" className="ghost" disabled={pending} onClick={() => void refresh()} data-action="refresh-service-stop">
             <RefreshCw aria-hidden="true" /> Refresh status
@@ -158,7 +155,7 @@ export function ServiceStopControl({
           </button>
         ) : phase === "running" || phase === "unknown" ? (
           confirming ? (
-            <span className="flex flex-wrap items-center gap-2" data-confirm="stop-service">
+            <span className="pc-service-stop__confirm flex flex-wrap items-center gap-2" data-confirm="stop-service">
               <span className="text-sm">Refuse every {serviceLabel} call until you resume?</span>
               <button type="button" className="is-danger" disabled={pending} onClick={() => void apply(true)} data-action="confirm-stop-service">
                 Stop {serviceLabel} calls

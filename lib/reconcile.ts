@@ -215,8 +215,8 @@ export async function runReconcile(
  * every single challenge, by comparing timestamps. A cron that has not run —
  * because it was misconfigured, because CRON_SECRET rotated, because the
  * scheduler was paused — must NEVER be the reason an expired passport still
- * works. Everything here is convenience: clearing a retired key so it stops
- * occupying the unique constraint, and surfacing what is about to lapse. Delete
+ * works. Everything here is convenience: tidying a retired key off the
+ * agent row, and surfacing what is about to lapse. Delete
  * this function entirely and the security properties are unchanged.
  *
  * Both queries are bounded and run once per reconcile, not per agent.
@@ -224,9 +224,9 @@ export async function runReconcile(
 async function sweepPassports(db: SupabaseClient, result: ReconcileResult): Promise<void> {
   const now = new Date().toISOString();
 
-  // 1. Release retired keys whose window has closed. Without this a rotated-away
-  //    key holds the unique constraint forever, so an operator could not later
-  //    reinstate it, and no one else could ever register it.
+  // 1. Tidy retired keys whose window has closed off the agent row. This does
+  //    NOT free the key: 0101's tombstone keeps it reserved, for its old owner
+  //    and for everyone else.
   const { data: released } = await db
     .from("agents")
     .update({ previous_passport_pubkey: null, previous_valid_until: null })
@@ -239,13 +239,15 @@ async function sweepPassports(db: SupabaseClient, result: ReconcileResult): Prom
   //    expiring passport is explicitly out of scope, because a key that renews
   //    itself is a key that never actually expires.
   const horizon = new Date(Date.now() + PASSPORT_EXPIRY_WARNING_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  const { data: expiring } = await db
+  let expiryColumns = "id, expires_at";
+  let expiryQuery = db
     .from("agents")
-    .select("id, expires_at")
+    .select(expiryColumns)
     .eq("status", "active")
     .not("expires_at", "is", null)
     .gt("expires_at", now)
-    .lt("expires_at", horizon)
+    .lt("expires_at", horizon);
+  const { data: expiring } = await expiryQuery
     .order("expires_at", { ascending: true })
     .limit(EXPIRY_WARNING_LIMIT);
   result.expiringSoon = (Array.isArray(expiring) ? expiring : []).map((row) => ({

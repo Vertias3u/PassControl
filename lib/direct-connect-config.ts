@@ -38,15 +38,14 @@ const LOAD_COMMAND = `set -a; . ./${ENV_FILE_NAME}; set +a`;
 // model that `clientModelIsUsable` limits to [A-Za-z0-9._:/-].
 const HEREDOC_DELIMITER = "PASSCONTROL_ENV";
 
-// chmod after the write, not umask before it: a umask only shapes a NEW file,
-// and re-running the paste over a world-readable passcontrol.env must still
-// leave the bearer key readable by its owner only.
+// Set private creation mode, and tighten an existing file before writing secrets.
 function saveAndLoad(envBlock: string): string {
   return [
-    `cat > ${ENV_FILE_NAME} <<'${HEREDOC_DELIMITER}'`,
+    "(umask 077",
+    `touch ${ENV_FILE_NAME} && chmod 600 ${ENV_FILE_NAME} && cat > ${ENV_FILE_NAME} <<'${HEREDOC_DELIMITER}'`,
     envBlock,
     HEREDOC_DELIMITER,
-    `chmod 600 ${ENV_FILE_NAME}`,
+    ")",
     LOAD_COMMAND,
   ].join("\n");
 }

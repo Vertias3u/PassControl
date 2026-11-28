@@ -71,9 +71,10 @@ export default async function ApprovalsPage() {
     <DashboardShell
       userId={user.id}
       active="approvals"
-      eyebrow="Ask me first"
+      eyebrow=""
       title="Approvals"
-      description="Requests held by a rule set to “Ask me first” or by the injection guard wait here for your answer. Approving sends that exact request once; denying refuses it every time the agent retries."
+      description="Requests waiting for your yes or no."
+      contentClassName="pc-agent-content"
     >
       <ApprovalsPanel items={items} />
     </DashboardShell>

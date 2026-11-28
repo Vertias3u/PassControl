@@ -5,6 +5,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildPublicPassportView } from "@/lib/verify/passport";
 import { PRERENDERED_PUBLIC_PATHS, isPrerenderedPublicPath } from "@/lib/csp";
 
 const repo = process.cwd();
@@ -24,6 +25,9 @@ const liveMigrationFile = readdirSync(MIGRATIONS_DIR)
   .find((name) => CREATE_RE.test(readFileSync(join(MIGRATIONS_DIR, name), "utf8")));
 
 const migration = readFileSync(join(MIGRATIONS_DIR, liveMigrationFile!), "utf8");
+// A migration can redefine several functions. Inspect this function's own
+// return clause/body rather than the first function in the file.
+const definition = migration.slice(migration.search(CREATE_RE));
 
 describe("the public verification function", () => {
   it("is read from the migration that actually defines it", () => {
@@ -31,8 +35,8 @@ describe("the public verification function", () => {
     expect(migration).toMatch(CREATE_RE);
   });
 
-  it("returns only public columns", () => {
-    const returns = migration.match(/returns table \(([\s\S]*?)\n\)/i)?.[1] ?? "";
+  it("returns the exact public columns plus service-only stop-check IDs", () => {
+    const returns = definition.match(/returns table \(([\s\S]*?)\n\)/i)?.[1] ?? "";
     const columns = returns
       .split("\n")
       .map((line) => line.trim().split(/\s+/)[0])
@@ -48,9 +52,10 @@ describe("the public verification function", () => {
     // 0052 added four: the two deadlines a reader needs to judge validity for
     // themselves, the flag saying which key column was matched, and a COUNT of
     // how many agents answer to the key. That last one is deliberately a count
-    // and not the identities — the caller must be able to refuse a cross-tenant
-    // collision without learning whose it is.
+    // and not all the colliding identities. 0113 adds the selected row's agent
+    // and tenant IDs for service-only stop checks; the public view drops them.
     expect(columns.sort()).toEqual([
+      "agent_id",
       "created_at",
       "expires_at",
       "matched_current",
@@ -67,32 +72,23 @@ describe("the public verification function", () => {
       "passport_pubkey",
       "previous_valid_until",
       "status",
+      "user_id",
     ]);
   });
 
-  // The narrower claim that survives 0052: no internal identifier is returned,
-  // whatever else is. An agent uuid on an unauthenticated RPC would be a new
-  // disclosure, and an earlier draft of 0052 had one before this test pushed
-  // the ambiguity signal down to a count.
-  it("returns no internal identifier", () => {
-    const returns = migration.match(/returns table \(([\s\S]*?)\n\)/i)?.[1] ?? "";
-    expect(returns).not.toMatch(/\bagent_id\b/);
-    expect(returns).not.toMatch(/\buser_id\b/);
-    expect(returns).not.toMatch(/\bid\s+uuid\b/);
+  // 0113 carries internal IDs only to the service role for live stop reads.
+  // The public view still forbids every internal identifier, even when present.
+  it("returns no internal identifier in the public view", () => {
+    const view = buildPublicPassportView({ passport_pubkey: "A".repeat(43), status: "active",
+      agent_id: "agent-private", user_id: "user-private", id: "private" });
+    expect(view).not.toHaveProperty("agent_id");
+    expect(view).not.toHaveProperty("user_id");
+    expect(view).not.toHaveProperty("id");
+    expect(JSON.stringify(view)).not.toMatch(/agent-private|user-private/);
   });
 
-  // The returns clause is the surface; the body is allowed to touch a private
-  // column in a JOIN predicate. This used to assert the whole body contained no
-  // "user_id" — correct while the query read one table, but the owner join is
-  // `on o.user_id = a.user_id`, so the blunt check would fail on a correct
-  // function. Assert the narrower true thing: nothing private is RETURNED, and
-  // user_id appears only where it joins.
-  // Whole names, not substrings. The blunt `toContain` version failed on
-  // `owner_company_name` the moment a legitimately public column happened to end
-  // in "name" — the same false positive the `user_id` note above describes, and
-  // a guard that cries wolf on a correct function is a guard that gets relaxed.
-  it("never returns a private column", () => {
-    const returns = migration.match(/returns table \(([\s\S]*?)\n\)/i)?.[1] ?? "";
+  it("returns no private column beyond the two explicit service-only stop IDs", () => {
+    const returns = definition.match(/returns table \(([\s\S]*?)\n\)/i)?.[1] ?? "";
     const columns = new Set(
       returns
         .split("\n")
@@ -100,7 +96,6 @@ describe("the public verification function", () => {
         .filter(Boolean)
     );
     for (const column of [
-      "user_id",
       "name",
       "allowed_scopes",
       "policy",
@@ -117,20 +112,22 @@ describe("the public verification function", () => {
     }
   });
 
-  it("touches user_id only to join the owner, never to select it", () => {
-    const body = migration.match(/as \$\$([\s\S]*?)\$\$/)?.[1] ?? "";
+  it("reads only the stop-check IDs and the published owner join", () => {
+    const body = definition.match(/as \$\$([\s\S]*?)\$\$/)?.[1] ?? "";
     expect(body).toBeTruthy();
     const userIdMentions = [...body.matchAll(/user_id/g)].length;
     expect(body).toMatch(/on o\.user_id = a\.user_id/i);
-    // Exactly the two in that one join predicate.
-    expect(userIdMentions).toBe(2);
+    // Two in the join predicate and the service-only stop-check selection.
+    let expectedUserIdMentions = 3;
+    expect(userIdMentions).toBe(expectedUserIdMentions);
+    expect(body).toMatch(/a\.id,\s*a\.user_id/);
     for (const column of ["allowed_scopes", "policy", "budget_", "spent_", "agent_logs"]) {
       expect(body).not.toContain(column);
     }
   });
 
   it("shows an owner only once it has been published", () => {
-    const body = migration.match(/as \$\$([\s\S]*?)\$\$/)?.[1] ?? "";
+    const body = definition.match(/as \$\$([\s\S]*?)\$\$/)?.[1] ?? "";
     expect(body).toMatch(/and o\.published/i);
     // A WHERE would suppress the passport row entirely for an unpublished
     // owner; it must be part of the LEFT JOIN so the columns come back NULL.
@@ -138,8 +135,8 @@ describe("the public verification function", () => {
   });
 
   it("looks a passport up by its public key, never by the internal agent id", () => {
-    expect(migration).toMatch(/where a\.passport_pubkey = p_passport_id/i);
-    expect(migration).not.toMatch(/where[\s\S]{0,80}a\.id\s*=/i);
+    expect(definition).toMatch(/where \(?a\.passport_pubkey = p_passport_id/i);
+    expect(definition).not.toMatch(/where[\s\S]{0,80}a\.id\s*=/i);
   });
 
   it("is service_role-only, so anon and authenticated gain no new database surface", () => {
@@ -247,4 +244,12 @@ describe("the public verification route", () => {
     let source = page;
     expect(source).toMatch(/robots:\s*\{\s*index:\s*false/);
   });
+});
+
+it('0113 is exactly 0106 plus the two internal ID columns (including unchanged comment and grants)', () => {
+  const previous = readFileSync(join(MIGRATIONS_DIR, '0106_verify_passport_owned.sql'), 'utf8');
+  const next = readFileSync(join(MIGRATIONS_DIR, '0113_verify_passport_ids.sql'), 'utf8');
+  const definition = (s: string) => s.slice(s.indexOf('drop function'));
+  expect(definition(next).replace('  agent_id             uuid,\n  user_id              uuid,\n', '')
+    .replace('    a.id,\n    a.user_id,\n', '')).toBe(definition(previous));
 });

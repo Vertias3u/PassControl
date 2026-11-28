@@ -2,6 +2,7 @@
 
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { passportProofMessage, proofAudience } from "@/lib/auth/passport-proof";
 import { ed25519 } from "@noble/curves/ed25519";
 import { ArrowRight, Check, KeyRound, Plus, ShieldCheck, Upload, X } from "lucide-react";
 import { completeKeyImport, completeKeyImportDirect, probeProviderKey } from "@/app/dashboard/actions-client";
@@ -219,6 +220,7 @@ export function KeyImportOnramp({
         label: label.trim() || "imported",
         name,
         passportPubkey: publicId,
+        passportProof: bytesToBase64url(ed25519.sign(passportProofMessage(userId, publicId, proofAudience() ?? ""), privateKey)),
         models: selectedModels,
         ...limit,
       });

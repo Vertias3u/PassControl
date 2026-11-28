@@ -83,7 +83,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
   // A warm "no stored address" answer keeps this file on the plain key path.
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   // The proxy reads this before the endpoint row and again before dispatch.
   // Omitted, it is undefined, the call throws, and the route 500s.
@@ -393,11 +393,30 @@ describe.each([
     expect(writeLogMock.mock.calls[0]?.[0]?.attemptId).toBe(opened);
   });
 
+  it("passes the settlement attempt id to the mirror, unique across calls on one visa", async () => {
+    for (let i = 0; i < 2; i++) {
+      fetchMock.mockResolvedValueOnce(upstream());
+      const res = await callProxy(upstream === anthropicStream);
+      expect(res.status).toBe(200);
+      await drain(res);
+      await flushDeferred();
+    }
+    expect(mirrorSpendMock).toHaveBeenCalledTimes(2);
+    const ids = openHoldMock.mock.calls.map(([p]) => p.attemptId);
+    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(ids[1]).not.toBe(ids[0]);
+    for (let i = 0; i < 2; i++) {
+      expect(settleHoldMock.mock.calls[i]?.[0]?.attemptId).toBe(ids[i]);
+      expect(writeLogMock.mock.calls[i]?.[0]?.attemptId).toBe(ids[i]);
+      expect(mirrorSpendMock.mock.calls[i]).toEqual(["agent-id", TOTAL_TOKENS, EXPECTED_COST, ids[i]]);
+    }
+  });
+
   it("mirrors the same total to the dashboard, so the two cannot disagree", async () => {
     await drain(await callProxy(upstream === anthropicStream));
     await flushDeferred();
 
-    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", TOTAL_TOKENS, EXPECTED_COST);
+    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", TOTAL_TOKENS, EXPECTED_COST, expect.any(String));
   });
 });
 
@@ -419,7 +438,7 @@ describe("an uncached call is unaffected", () => {
     expect(settleHoldMock).toHaveBeenCalledWith(
       expect.objectContaining({ tokens: 1_000 })
     );
-    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", 1_000, expect.any(Number));
+    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", 1_000, expect.any(Number), expect.any(String));
   });
 });
 
@@ -445,5 +464,33 @@ describe("Session 02 — genuine zero discovery accounting", () => {
     expect(row.enforcedMicrocents).toBeUndefined();
     expect(row.attemptId).toEqual(expect.any(String));
     expect(row.attemptId).toBe(openHoldMock.mock.calls[0]?.[0]?.attemptId);
+  });
+});
+
+// Whole-repo review 2026-11-25 (Gemini b3 #6): the advisor's tokens are charged (billedTokens
+// includes hostedToolTokens) but the audit row's observed figures leave them out, and the
+// "enforced differs" check compared against the billed total. They were equal, so
+// enforced_tokens was omitted and every spend reader (COALESCE(enforced, observed)) and a
+// budget rebuild saw the call without its advisor tokens, refunding them.
+describe("an Anthropic call that used the advisor", () => {
+  it("records what was enforced, advisor tokens included, for the spend readers", async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      usage: {
+        input_tokens: CACHED.input, cache_read_input_tokens: CACHED.cacheRead,
+        cache_creation_input_tokens: CACHED.cacheWrite, output_tokens: CACHED.output,
+        iterations: [{ type: "advisor_message", model: "claude-opus-5-5", input_tokens: 823, cache_read_input_tokens: 100, cache_creation_input_tokens: 0, output_tokens: 1612 }],
+      },
+      content: [{ type: "text", text: "hello" }],
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    settleHoldMock.mockImplementation(async (p: { tokens: number; microcents: number }) => ({
+      applied: true, appliedTokens: p.tokens, appliedMicrocents: p.microcents,
+    }));
+    await drain(await callProxy(false));
+    await flushDeferred();
+    const charged = settleHoldMock.mock.calls[0]?.[0]?.tokens as number;
+    expect(charged).toBeGreaterThan(TOTAL_TOKENS);
+    const row = writeLogMock.mock.calls[0]?.[0];
+    expect(row.inputTokens + row.outputTokens).toBe(TOTAL_TOKENS);
+    expect(row.enforcedTokens ?? row.inputTokens + row.outputTokens).toBe(charged);
   });
 });

@@ -98,7 +98,8 @@ describe("account lifecycle", () => {
       source("components/AccountLifecycle.tsx"),
     ]);
     expect(settings).toContain("<AccountLifecycle");
-    expect(settings).toContain('href="#account-data"');
+    expect(settings).toContain('id="account-data"');
+    expect(settings).toContain('href="#settings-advanced"');
     expect(component).toContain('href="/api/account/export"');
     expect(component).toContain("DELETE MY ACCOUNT");
     expect(component).toContain("This cannot be undone");

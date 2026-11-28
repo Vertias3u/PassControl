@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -29,7 +30,7 @@ import { describe, expect, it } from "vitest";
  * over when either is busy. It never waits while holding one, so it is never
  * part of a deadlock cycle; the others only wait for its short transaction.
  */
-const CONTAINER = process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
+const CONTAINER = process.env.TEST_DB_CONTAINER ?? process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
 const MIGRATION_URL = new URL("../db/migrations/0083_kill_switch_records.sql", import.meta.url);
 const MIGRATION = existsSync(MIGRATION_URL) ? readFileSync(MIGRATION_URL, "utf8") : "select 'missing 0083' :: int;";
 
@@ -55,7 +56,7 @@ function psql(sql: string): { ok: boolean; out: string } {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 + Math.floor(Math.random() * 150));
   }
 }
-const live = psql("select 1 from public.agents limit 1;").ok;
+const live = databaseGate({ reachable: psql("select 1 from public.agents limit 1;").ok, target: `${CONTAINER}/postgres` });
 
 const STOCK_DEFAULTS =
   "alter default privileges in schema public grant all on tables to public, anon, authenticated;\n";

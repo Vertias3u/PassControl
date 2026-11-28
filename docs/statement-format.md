@@ -222,7 +222,8 @@ Receipt version 4 records a gateway ending on the owner's stop, with no passport
 
 This trips implementations that share one verifier between both artifact types. Gating a
 statement on the receipt's maximum would let a statement claiming `v: 2` through a verifier
-that only understands statement v1, because the receipt line is already at 4. Gate each
+that only understands statement v1, because the receipt maximum advances independently (see `RECEIPT_PROTOCOL` in
+[`cli/protocols.mjs`](../cli/protocols.mjs)). Gate each
 artifact on its own claim.
 
 A verifier for version 1 must refuse `v` greater than 1.

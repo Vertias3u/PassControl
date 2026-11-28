@@ -19,9 +19,9 @@ export default async function MfaVerifyPage() {
 
   return (
     <AuthShell
-      eyebrow="Security checkpoint"
-      title="Two-factor verification"
-      description="Confirm this operator session with your authenticator or a recovery code."
+      eyebrow="Two-factor check"
+      title="Verify your sign-in"
+      description="Enter a code from your authenticator app, or use a recovery code."
     >
       <MfaLoginForm />
     </AuthShell>

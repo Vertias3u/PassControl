@@ -99,11 +99,19 @@ describe("agent operating header", () => {
     const html = renderToStaticMarkup(<AgentOperatingHeader {...base} hasPassport={false} activeDirectKeys={1} />);
     expect(html).toContain('id="agent-operate"');
     expect(html).toContain('data-control="suspend"');
-    expect(html).toContain("openai: gpt-5-mini");
+    expect(html).toContain('data-operate="access">1 provider · 1 model</dd>');
     expect(html).toMatch(/No token cap/);
     expect(html).toMatch(/\$0\.12 of \$5\.00 cost used \(cumulative cap\)/);
     expect(html).toContain('href="#agent-setup"');
     expect(html).toContain('href="#agent-access"');
+  });
+
+  it("places budget editing beside the spend summary", () => {
+    const html = renderToStaticMarkup(
+      <AgentOperatingHeader {...base} hasPassport={false} activeDirectKeys={1}
+        budgetEdit={<button type="button" aria-label="Edit budgets for Scout">Edit</button>} />
+    );
+    expect(html).toMatch(/<dt[^>]*>Spend and limits <button[^>]*aria-label="Edit budgets for Scout"[^>]*>Edit<\/button><\/dt>/);
   });
 
   it("states scope timing for the credential actually in use", () => {
@@ -149,6 +157,130 @@ describe("agent operating header", () => {
     expect(html).toMatch(/fleet kill switch stops every\s+agent/);
     expect(html).toMatch(/None of them recalls a call already sent/);
   });
+
+  it("summarizes provider, model and service counts on one line without a Show summary element", () => {
+    const multi = renderToStaticMarkup(
+      <AgentOperatingHeader
+        {...base}
+        hasPassport
+        activeDirectKeys={0}
+        scopes={[
+          { provider: "openai", models: ["gpt-5-mini", "gpt-4.1-mini", "o4-mini"] },
+          { provider: "anthropic", models: ["claude-sonnet-4-5", "claude-haiku-4-5"] },
+        ]}
+        serviceAccess={[{ label: "GitHub", rules: 3 }]}
+      />
+    );
+    const multiAccess = multi.match(/data-operate="access">([\s\S]*?)<\/dd>/)?.[1] ?? "";
+    expect(multiAccess).toBe("2 providers · 5 models · GitHub: 3 rules");
+    expect(multi).not.toContain("<details");
+    expect(multi).not.toContain("<summary");
+    expect(multi).not.toContain("Show ");
+
+    const single = renderToStaticMarkup(
+      <AgentOperatingHeader
+        {...base}
+        hasPassport
+        activeDirectKeys={0}
+        scopes={[{ provider: "openai", models: ["gpt-5-mini"] }]}
+      />
+    );
+    const singleAccess = single.match(/data-operate="access">([\s\S]*?)<\/dd>/)?.[1] ?? "";
+    expect(singleAccess).toBe("1 provider · 1 model");
+    expect(single).not.toContain("<summary");
+
+    const emptyModelsProvider = renderToStaticMarkup(
+      <AgentOperatingHeader
+        {...base}
+        hasPassport
+        activeDirectKeys={0}
+        scopes={[
+          { provider: "openai", models: ["gpt-5-mini"] },
+          { provider: "anthropic", models: [] },
+        ]}
+      />
+    );
+    expect(emptyModelsProvider.match(/data-operate="access">([\s\S]*?)<\/dd>/)?.[1]).toBe(
+      "2 providers · 1 model"
+    );
+
+    const css = readFileSync("app/globals.css", "utf8");
+    expect(css).toContain(".pc-agent-hero__facts { grid-template-columns: minmax(0, 1fr); }");
+    expect(css).not.toContain(".pc-agent-hero__facts { grid-template-columns: 1fr; }");
+    expect(css).toMatch(/\.pc-agent-hero__fact\s*\{\s*min-width:\s*0;\s*\}/);
+  });
+
+  it("keeps header action links at least 24px tall (WCAG 2.5.8) and renders no model disclosure summary", () => {
+    const html = renderToStaticMarkup(
+      <AgentOperatingHeader
+        {...base}
+        hasPassport
+        activeDirectKeys={1}
+        scopes={[
+          {
+            provider: "openrouter",
+            models: ["m1", "m2", "m3", "m4", "m5"],
+          },
+        ]}
+      />
+    );
+
+    expect(html).not.toContain("<summary");
+    expect(html).not.toContain("Show ");
+    expect(html.match(/data-operate="access">([\s\S]*?)<\/dd>/)?.[1]).toBe("1 provider · 5 models");
+
+    for (const [href, label] of [
+      ["#agent-access", "Edit access"],
+      ["#agent-setup", "Setup"],
+      ["#agent-activity", "Activity"],
+    ] as const) {
+      const linkMatch = html.match(new RegExp(`<a[^>]*href="${href}"[^>]*>${label}<\\/a>`))?.[0] ?? "";
+      expect(linkMatch, label).toContain("inline-flex");
+      expect(linkMatch, label).toContain("min-h-6");
+      expect(linkMatch, label).toContain("items-center");
+    }
+  });
+});
+
+describe("fleet table tap targets (WCAG 2.5.8)", () => {
+  it("gives desktop/mobile agent name links and the Details summary at least 24px height classes", () => {
+    const html = renderToStaticMarkup(
+      <AgentFleetTable
+        agents={[
+          {
+            id: "a1",
+            name: "claude-code-test",
+            passport_pubkey: "pk_1234567890abcdef",
+            status: "active",
+            budget_tokens: null,
+            budget_cents: 500,
+            spent_tokens: 0,
+            spent_microcents: 0,
+            last_seen_at: null,
+            allowed_scopes: [],
+          },
+        ]}
+        agentsAvailable
+        visaTtlSeconds={300}
+        logsAvailable
+      />
+    );
+
+    expect(html).toContain('class="pc-agent-name"');
+    expect(html).toContain('class="pc-fleet-card__name"');
+    expect(html).toContain('<details class="pc-fleet-details"><summary>Details</summary>');
+
+    const css = readFileSync("app/globals.css", "utf8");
+    const agentNameRule = css.slice(css.indexOf(".pc-agent-name {"));
+    expect(agentNameRule.slice(0, agentNameRule.indexOf("}"))).toMatch(/min-height:\s*24px/);
+
+    const cardNameRule = css.slice(css.indexOf(".pc-fleet-card__name {"));
+    expect(cardNameRule.slice(0, cardNameRule.indexOf("}"))).toMatch(/min-height:\s*24px/);
+    expect(cardNameRule.slice(0, cardNameRule.indexOf("}"))).toMatch(/display:\s*inline-flex/);
+
+    const detailsSummaryRule = css.slice(css.indexOf(".pc-fleet-details > summary {"));
+    expect(detailsSummaryRule.slice(0, detailsSummaryRule.indexOf("}"))).toMatch(/min-height:\s*24px/);
+  });
 });
 
 describe("fleet table read failure", () => {
@@ -189,7 +321,7 @@ describe("the access summary with services", () => {
     budgets: { tokens: { spentTokens: 0, capTokens: null }, cost: { spentCents: 0, capCents: null } },
     visaTtlSeconds: 900,
   };
-  const access = (html: string) => html.match(/data-operate="access">([^<]*)</)?.[1];
+  const access = (html: string) => html.match(/data-operate="access">([\s\S]*?)<\/dd>/)?.[1];
 
   it("names service access when there is no model access", () => {
     const html = renderToStaticMarkup(
@@ -207,6 +339,6 @@ describe("the access summary with services", () => {
     const html = renderToStaticMarkup(
       <AgentOperatingHeader {...props} scopes={[{ provider: "openai", models: ["gpt-4.1-mini"] }]} serviceAccess={[{ label: "GitHub", rules: 1 }]} />
     );
-    expect(access(html)).toBe("openai: gpt-4.1-mini · GitHub: 1 rule");
+    expect(access(html)).toBe("1 provider · 1 model · GitHub: 1 rule");
   });
 });

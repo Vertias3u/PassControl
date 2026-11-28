@@ -1,7 +1,6 @@
 // POST /api/control/v1/keys/self/revoke — revoke the control key that
 // authenticated this request. There is deliberately no key id in the request:
 // possession grants authority over this key and no other one.
-export const runtime = "edge";
 
 import { recordAdminAction } from "@/lib/audit";
 import { control } from "@/lib/control/handler";

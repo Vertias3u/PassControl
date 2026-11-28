@@ -430,20 +430,22 @@ export async function writeLog(entry: LogEntry): Promise<void> {
   }
 }
 
-/** Best-effort mirror of cumulative spend onto the agents row. Cost is in µ¢. */
+/** Best-effort spend mirror in µ¢; attemptId deduplicates an immediate RPC retry (0110). */
 export async function mirrorSpend(
   agentId: string,
   addTokens: number,
-  addMicrocents: number
+  addMicrocents: number,
+  attemptId: string
 ): Promise<void> {
   const db = serviceClient();
   const params = {
+    p_attempt_id: attemptId,
     p_agent_id: agentId,
     p_tokens: addTokens,
     p_microcents: Math.round(addMicrocents),
   };
-  let { error } = await db.rpc("increment_agent_spend", params);
-  if (error) ({ error } = await db.rpc("increment_agent_spend", params));
+  let { error } = await db.rpc("increment_agent_spend_once", params);
+  if (error) ({ error } = await db.rpc("increment_agent_spend_once", params));
   if (error) {
     await captureError(new Error("agent spend mirror failed after retry"), {
       route: "lib.log.mirrorSpend",

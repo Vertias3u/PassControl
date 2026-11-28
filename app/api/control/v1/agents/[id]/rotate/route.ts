@@ -1,14 +1,14 @@
 // POST /api/control/v1/agents/{id}/rotate — retire this passport's key and
 // install a new one, keeping the agent (write scope).
 //
-// body: { passportPubkey: string, graceSeconds?: number, expiresAt?: string | null }
+// body: { passportPubkey: string, passportProof: string, graceSeconds?: number, expiresAt?: string | null }
 //
 // The gateway never sees the private half, and there is nothing here that could
 // generate one: the caller creates the keypair on its own machine and sends the
 // PUBLIC key. That is the whole product, and it is why this route takes a key
 // rather than returning one.
-export const runtime = "edge";
 
+import { readJsonBody } from "@/lib/control/body";
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";
 import { rotatePassport, MAX_ROTATION_GRACE_S } from "@/lib/fleet";
@@ -27,21 +27,26 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId, 
   const id = params.id ?? "";
   if (!UUID_RE.test(id)) return errorResponse(400, "invalid_id", requestId);
 
-  let body: { passportPubkey?: unknown; graceSeconds?: unknown; expiresAt?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return errorResponse(400, "invalid_json", requestId);
-  }
+  const parsed = await readJsonBody(req);
+  if (!parsed.ok) return errorResponse(parsed.status, parsed.code === "invalid_request" ? "invalid_json" : parsed.code, requestId);
+  const body = parsed.body;
 
-  const grace = body.graceSeconds === undefined ? DEFAULT_GRACE_S : Number(body.graceSeconds);
+  if ((body.passportPubkey != null && typeof body.passportPubkey !== "string") ||
+      (body.graceSeconds != null && typeof body.graceSeconds !== "number" && typeof body.graceSeconds !== "string") ||
+      (body.expiresAt != null && typeof body.expiresAt !== "string")) {
+    return errorResponse(422, "invalid_request", requestId);
+  }
+  const grace = body.graceSeconds == null ||
+    (typeof body.graceSeconds === "string" && body.graceSeconds.trim() === "")
+    ? DEFAULT_GRACE_S : Number(body.graceSeconds);
   const r = await rotatePassport(
     db,
     userId,
     id,
-    String(body.passportPubkey ?? ""),
+    body.passportPubkey ?? "",
     grace,
-    body.expiresAt === undefined ? undefined : body.expiresAt === null ? null : String(body.expiresAt)
+    body.expiresAt,
+    body.passportProof
   );
   // The message comes from respond.ts MESSAGES, keyed by code — no library
   // string is reflected into a response.

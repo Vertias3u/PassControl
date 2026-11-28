@@ -1,5 +1,7 @@
 # Passport SDK
 
+`passcontrol/verify` exports the `SeenNonce` type for custom nonce stores and the `MandateIntent` type, `mandateIntentValue` helper and `MANDATE_INTENT_HEADER` constant for canonical mandate intent headers.
+
 Use this path when you control JavaScript or TypeScript application code — it needs no local
 process at all.
 
@@ -63,8 +65,8 @@ const response = await client.chat.completions.create({
 });
 ```
 
-The same wrapper supports `groq`, `mistral`, `together`, `deepseek` and `gemini` by changing the literal
-passed to `clientOptions`. The request remains in the OpenAI chat-completions shape.
+The same wrapper supports the providers in `OPENAI_SHAPE_PROVIDERS` in
+[`cli/config.mjs`](../../cli/config.mjs) by changing the literal passed to `clientOptions`. The request remains in the OpenAI chat-completions shape.
 
 ## Anthropic
 
@@ -168,8 +170,8 @@ const worker = PassControl.fromDelegation({ gateway, chain, workerPrivateKey: wo
 
 ## Compatibility and assurance
 
-`clientOptions` accepts `openai`, `anthropic`, `groq`, `mistral`, `together`, `deepseek`,
-`gemini`, `xai`, `openrouter` and `azure`. OpenAI POST Responses works through `pc.fetch`/the OpenAI SDK as well as
+`clientOptions` accepts the provider IDs defined by `Provider` in
+[`sdk/passcontrol.ts`](../../sdk/passcontrol.ts). OpenAI POST Responses works through `pc.fetch`/the OpenAI SDK as well as
 Chat Completions. xAI is served through its Responses API only (`client.responses.create`);
 its legacy Chat Completions endpoint is refused. Gemini uses Google's OpenAI-compatible endpoint; native
 `generateContent` is not supported. Azure OpenAI takes the plain OpenAI client (not

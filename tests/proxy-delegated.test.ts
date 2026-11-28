@@ -215,7 +215,7 @@ beforeEach(() => {
   settleHoldMock.mockResolvedValue(undefined);
   getCachedKeyMock.mockResolvedValue(null);
   // Cloud review A1: read on every deployment; a warm "no stored address" answer.
-  getCachedEndpointMock.mockResolvedValue("|");
+  getCachedEndpointMock.mockResolvedValue("cccccccc-cccc-4ccc-8ccc-cccccccccccc|");
   setCachedEndpointMock.mockResolvedValue(undefined);
   setCachedKeyMock.mockResolvedValue(undefined);
   getCachedAgentPolicyMock.mockResolvedValue(JSON.stringify({ p: {}, s: null }));

@@ -1,4 +1,8 @@
+import { ChevronDown } from "lucide-react";
 import { SectionHeader } from "@/components/dashboard/SectionHeader";
+
+const REPORTED_PREVIEW_LIMIT = 5;
+const DECISIONS_PREVIEW_LIMIT = 5;
 
 // Subscription mode, Phase 1b (migration 0084): the model calls Claude Code REPORTED
 // from a Pro/Max login. The gateway never saw them, so nothing here is proof: no
@@ -137,7 +141,7 @@ export function ReportedCallsPanel({ read }: { read: ReportedCallsRead }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
+              {rows.slice(0, REPORTED_PREVIEW_LIMIT).map((row) => (
                 <tr key={row.event_key} data-kind={row.kind} className="border-t border-border align-top">
                   <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">{when(row)}</td>
                   <td className="py-2 pr-4">
@@ -168,6 +172,60 @@ export function ReportedCallsPanel({ read }: { read: ReportedCallsRead }) {
             </tbody>
           </table>
         </div>
+        {rows.length > REPORTED_PREVIEW_LIMIT ? (
+          <details className="pc-disclosure pc-disclosure--inline">
+            <summary className="pc-disclosure__summary">
+              <span className="pc-disclosure__text">
+                <strong>Show all ({rows.length})</strong>
+              </span>
+              <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+            </summary>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-xs uppercase tracking-wide text-muted-foreground">
+                  <tr>
+                    <th className="py-2 pr-4 font-medium">When</th>
+                    <th className="py-2 pr-4 font-medium">Model</th>
+                    <th className="py-2 pr-4 font-medium">Session</th>
+                    <th className="py-2 pr-4 font-medium">Tokens in / out</th>
+                    <th className="py-2 pr-4 font-medium">API-equivalent</th>
+                    <th className="py-2 pr-4 font-medium">Time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.slice(REPORTED_PREVIEW_LIMIT).map((row) => (
+                    <tr key={row.event_key} data-kind={row.kind} className="border-t border-border align-top">
+                      <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">{when(row)}</td>
+                      <td className="py-2 pr-4">
+                        <code className="text-xs">{row.model ?? "—"}</code>
+                        {row.kind === "model_error" ? (
+                          <span className="ml-2 text-amber-600 dark:text-amber-400">
+                            error{row.status_code !== null ? ` ${row.status_code}` : ""}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="py-2 pr-4">
+                        {row.client_session ? <code className="text-xs" title={row.client_session}>{row.client_session.slice(0, 8)}</code> : "—"}
+                        {row.client_agent ? <span className="ml-2 text-xs text-muted-foreground">sub-agent {row.client_agent}</span> : null}
+                        {row.auth_method === "direct_key" ? (
+                          <span className="ml-2 text-xs text-muted-foreground">via Direct Agent Key</span>
+                        ) : null}
+                      </td>
+                      <td className="py-2 pr-4 whitespace-nowrap">
+                        {count(row.input_tokens)} / {count(row.output_tokens)}
+                        {cacheLine(row) ? <span className="block text-xs text-muted-foreground">{cacheLine(row)}</span> : null}
+                      </td>
+                      <td className="py-2 pr-4 whitespace-nowrap">{formatApiEquivalent(row.reported_cost_usd_micros)}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">
+                        {row.duration_ms === null ? "—" : `${(row.duration_ms / 1000).toFixed(1)} s`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        ) : null}
       </div>
     </section>
   );
@@ -188,42 +246,91 @@ export function ToolDecisionsPanel({ read }: { read: ToolDecisionsRead }) {
           </>
         }
       />
-      <div className="pc-section__body overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="text-xs uppercase tracking-wide text-muted-foreground">
-            <tr>
-              <th className="py-2 pr-4 font-medium">When</th>
-              <th className="py-2 pr-4 font-medium">Tool</th>
-              <th className="py-2 pr-4 font-medium">Decision</th>
-              <th className="py-2 pr-4 font-medium">Session</th>
-              <th className="py-2 pr-4 font-medium">Waited</th>
-            </tr>
-          </thead>
-          <tbody>
-            {read.rows.map((row) => {
-              const label = DECISION_LABELS[row.decision ?? ""] ?? { text: row.decision ?? "—", tone: "muted" as const };
-              return (
-                <tr key={row.event_key} data-decision={row.decision ?? ""} className="border-t border-border align-top">
-                  <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">{when(row)}</td>
-                  <td className="py-2 pr-4">
-                    <code className="text-xs">{row.tool_name ?? "—"}</code>
-                  </td>
-                  <td className="py-2 pr-4">
-                    <span className={TONE_CLASS[label.tone]}>{label.text}</span>
-                    {row.rule_index !== null ? <span className="ml-2 text-xs text-muted-foreground">rule {row.rule_index + 1}</span> : null}
-                  </td>
-                  <td className="py-2 pr-4">
-                    {row.client_session ? <code className="text-xs" title={row.client_session}>{row.client_session.slice(0, 8)}</code> : "—"}
-                    {row.client_agent ? <span className="ml-2 text-xs text-muted-foreground">sub-agent {row.client_agent}</span> : null}
-                  </td>
-                  <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">
-                    {row.duration_ms ? `${(row.duration_ms / 1000).toFixed(1)} s` : "—"}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      <div className="pc-section__body grid gap-3">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="text-xs uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="py-2 pr-4 font-medium">When</th>
+                <th className="py-2 pr-4 font-medium">Tool</th>
+                <th className="py-2 pr-4 font-medium">Decision</th>
+                <th className="py-2 pr-4 font-medium">Session</th>
+                <th className="py-2 pr-4 font-medium">Waited</th>
+              </tr>
+            </thead>
+            <tbody>
+              {read.rows.slice(0, DECISIONS_PREVIEW_LIMIT).map((row) => {
+                const label = DECISION_LABELS[row.decision ?? ""] ?? { text: row.decision ?? "—", tone: "muted" as const };
+                return (
+                  <tr key={row.event_key} data-decision={row.decision ?? ""} className="border-t border-border align-top">
+                    <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">{when(row)}</td>
+                    <td className="py-2 pr-4">
+                      <code className="text-xs">{row.tool_name ?? "—"}</code>
+                    </td>
+                    <td className="py-2 pr-4">
+                      <span className={TONE_CLASS[label.tone]}>{label.text}</span>
+                      {row.rule_index !== null ? <span className="ml-2 text-xs text-muted-foreground">rule {row.rule_index + 1}</span> : null}
+                    </td>
+                    <td className="py-2 pr-4">
+                      {row.client_session ? <code className="text-xs" title={row.client_session}>{row.client_session.slice(0, 8)}</code> : "—"}
+                      {row.client_agent ? <span className="ml-2 text-xs text-muted-foreground">sub-agent {row.client_agent}</span> : null}
+                    </td>
+                    <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">
+                      {row.duration_ms ? `${(row.duration_ms / 1000).toFixed(1)} s` : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {read.rows.length > DECISIONS_PREVIEW_LIMIT ? (
+          <details className="pc-disclosure pc-disclosure--inline">
+            <summary className="pc-disclosure__summary">
+              <span className="pc-disclosure__text">
+                <strong>Show all ({read.rows.length})</strong>
+              </span>
+              <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+            </summary>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-xs uppercase tracking-wide text-muted-foreground">
+                  <tr>
+                    <th className="py-2 pr-4 font-medium">When</th>
+                    <th className="py-2 pr-4 font-medium">Tool</th>
+                    <th className="py-2 pr-4 font-medium">Decision</th>
+                    <th className="py-2 pr-4 font-medium">Session</th>
+                    <th className="py-2 pr-4 font-medium">Waited</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {read.rows.slice(DECISIONS_PREVIEW_LIMIT).map((row) => {
+                    const label = DECISION_LABELS[row.decision ?? ""] ?? { text: row.decision ?? "—", tone: "muted" as const };
+                    return (
+                      <tr key={row.event_key} data-decision={row.decision ?? ""} className="border-t border-border align-top">
+                        <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">{when(row)}</td>
+                        <td className="py-2 pr-4">
+                          <code className="text-xs">{row.tool_name ?? "—"}</code>
+                        </td>
+                        <td className="py-2 pr-4">
+                          <span className={TONE_CLASS[label.tone]}>{label.text}</span>
+                          {row.rule_index !== null ? <span className="ml-2 text-xs text-muted-foreground">rule {row.rule_index + 1}</span> : null}
+                        </td>
+                        <td className="py-2 pr-4">
+                          {row.client_session ? <code className="text-xs" title={row.client_session}>{row.client_session.slice(0, 8)}</code> : "—"}
+                          {row.client_agent ? <span className="ml-2 text-xs text-muted-foreground">sub-agent {row.client_agent}</span> : null}
+                        </td>
+                        <td className="py-2 pr-4 whitespace-nowrap text-muted-foreground">
+                          {row.duration_ms ? `${(row.duration_ms / 1000).toFixed(1)} s` : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        ) : null}
       </div>
     </section>
   );

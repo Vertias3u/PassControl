@@ -69,7 +69,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
   return { ...actual, readKillState: (...args: unknown[]) => readKillStateMock(...args) };
 });
 vi.mock("@/lib/state/redis", () => ({
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   readCredentialFence: vi.fn(async () => null),
   isSuspended: (...args: unknown[]) => isSuspendedMock(...args),
@@ -222,6 +222,47 @@ it("B1-03a Unicode-escaped provider error", async () => {
   assertDispatch();
   expect(res.status).toBe(429);
   expect((await res.json()).error.message).not.toContain(KEY);
+});
+// Whole-repo review 2026-11-25 (Codex b1): a 401 is not a status the failover reads,
+// so its body used to stream through the byte redactor, which never decodes escapes.
+it.each([401, 400, 403, 404])("B1-03c Unicode-escaped provider error on a %i", async (status) => {
+  fetchMock.mockResolvedValue(upstream(`{"error":{"message":"${escapedKey()}"}}`, status));
+  const res = await call(CHAT);
+  assertDispatch();
+  expect(res.status).toBe(status);
+  expect(JSON.stringify(await res.json())).not.toContain(KEY);
+});
+// Gemini re-review of b1, 2026-11-25 (#1): the JSON test was a case-sensitive substring, so
+// a mixed-case type, an RFC 9457 problem+json body or a body with no type streamed through
+// the byte redactor and handed the client an escaped key.
+const streamOf = (text: string) => new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close(); } });
+it.each(["Application/JSON", "application/problem+json", "application/vnd.api+json; charset=utf-8", null])(
+  "B1-03d Unicode-escaped provider error typed %s", async (type) => {
+    const body = `{"error":{"message":"${escapedKey()}"}}`;
+    fetchMock.mockResolvedValue(type === null
+      ? new Response(streamOf(body), { status: 401 })
+      : upstream(body, 401, { "content-type": type }));
+    const res = await call(CHAT);
+    assertDispatch();
+    expect(res.status).toBe(401);
+    expect(JSON.stringify(JSON.parse(await res.text()))).not.toContain(KEY);
+  });
+it("B1-03e a chunked JSON error larger than the inspection bound is still forwarded whole", async () => {
+  const filler = "x".repeat(200 * 1024);
+  const body = `{"error":{"message":"${filler}"}}`;
+  fetchMock.mockResolvedValue(new Response(streamOf(body), { status: 400, headers: { "content-type": "application/json" } }));
+  const res = await call(CHAT);
+  expect(res.status).toBe(400);
+  expect(await res.text()).toBe(body);
+});
+it("B1-03f a chunked JSON error past the 1 MiB bound is replaced, never streamed with an escaped key", async () => {
+  const body = `{"error":{"message":"${"x".repeat(1100 * 1024)}${escapedKey()}"}}`;
+  fetchMock.mockResolvedValue(new Response(streamOf(body), { status: 401, headers: { "content-type": "application/json" } }));
+  const res = await call(CHAT);
+  expect(res.status).toBe(401);
+  const text = await res.text();
+  expect(text).not.toContain(KEY);
+  expect(JSON.parse(text).error.type).toBe("upstream_error_too_large");
 });
 it("B1-03b Unicode-escaped service body", async () => {
   fetchMock.mockResolvedValue(upstream(`{"message":"${escapedKey(SERVICE_TOKEN)}"}`, 200));

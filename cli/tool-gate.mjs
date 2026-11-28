@@ -46,7 +46,7 @@ function verdict(permissionDecision, reason) {
 /**
  * @param {{
  *   askOwner: (input: object, ask: { ruleIndex: number, subject: string, session: string | null, waitMs: number }) =>
- *     Promise<{ state: "approved" | "denied" | "timeout" | "unavailable" | "full" | "refused" | "too_large" }>,
+ *     Promise<{ state: "approved" | "denied" | "timeout" | "unavailable" | "full" | "refused" | "too_large", effect?: null | "ask" | "deny" | "ask_owner" }>,
  *   onDecision?: (record: { session: string | null, agent: string | null, tool: string, decision: string, ruleIndex: number | null, waitMs: number }) => void,
  *   onHold?: (record: { tool: string, outcome: string }) => void,
  *   refresh?: () => Promise<object | null>,
@@ -208,9 +208,16 @@ export function createToolGate({ askOwner, onDecision = () => {}, now = () => Da
     if (escalated) {
       const state = answer?.state;
       if (state === "refused") {
-        // Not an owner outcome: the tool goes ahead on its own rules, so the agent's page
-        // gets the record those rules give (only an "ask"), never "owner unavailable".
+        // This is not an owner answer. Fall back only after confirming that the
+        // gateway's rules agree; otherwise preserve the hold as a refusal.
         needsRefresh = true;
+        // A refusal is safe to fall back from only when the gateway agrees with
+        // our local rules. Older gateways omit the verdict: unknown fails closed.
+        if (answer.effect !== original.effect) {
+          holdRecord("unavailable");
+          record(input, "owner_unavailable", null, waited);
+          return verdict("deny", `PassControl: ${guardText} The gateway's tool-rule verdict could not be confirmed against this sidecar's, so this was not run. Try again after refreshing the rules.`);
+        }
         holdRecord("through");
         if (original.effect === "ask") {
           record(input, "ask", original.ruleIndex, 0);

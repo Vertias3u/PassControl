@@ -4,6 +4,7 @@
 // token are write-only from here: they go to Vault and never come back; the
 // page only ever holds the hint.
 import { useState, useTransition } from "react";
+import { Switch } from "@base-ui/react/switch";
 
 import {
   removeAlertDestination,
@@ -65,30 +66,30 @@ export function WorkspaceAlerts({
 
   return (
     <section
-      className="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6"
+      className="grid gap-3"
       data-panel="workspace-alerts"
       data-state={state}
       data-destination={destination?.kind ?? "none"}
     >
-      <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+      <p className="m-0 text-xs font-medium text-muted-foreground">
         Slack, Discord or Telegram
       </p>
-      <h2 className="mt-2 mb-0 text-lg font-bold">Alerts for your agents</h2>
-      <p className="mt-2 mb-0 text-sm leading-6 text-muted-foreground">
-        A message in your channel when something needs you, so you do not have to keep this
+      <h3 className="m-0 text-base font-semibold">Alerts for your agents</h3>
+      <p className="m-0 text-sm leading-6 text-muted-foreground">
+        A message in your channel when something needs your attention, so you do not have to keep this
         dashboard open. Each kind is sent at most once per agent every 10 minutes. Calls refused
         because you suspended an agent or used the kill switch never alert: you already know.
       </p>
 
       {state !== "ready" ? (
-        <p className="mt-4 mb-0 text-sm leading-6" style={{ color: "var(--warning)" }}>
+        <p className="m-0 text-sm leading-6" style={{ color: "var(--warning)" }}>
           {state === "unmigrated"
             ? "This instance has not applied migration 0078, so alerts cannot be saved yet. Everything else on this page is unaffected."
             : "Your alert settings could not be read just now. Nothing has changed. Try again in a moment."}
         </p>
       ) : (
         <form
-          className="mt-4 grid gap-4"
+          className="mt-2 grid gap-4"
           onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
@@ -128,8 +129,8 @@ export function WorkspaceAlerts({
           </div>
 
           {service === "webhook" ? (
-            <label className="grid gap-2">
-              <span className="text-sm font-semibold">
+            <label className="pc-field">
+              <span>
                 {destination ? "Replace the webhook URL (leave blank to keep the current one)" : "Webhook URL"}
               </span>
               <input
@@ -140,19 +141,19 @@ export function WorkspaceAlerts({
                 spellCheck={false}
                 required={!destination}
                 placeholder="https://hooks.slack.com/services/… or https://discord.com/api/webhooks/…"
-                className="rounded-lg border border-border bg-background p-2 font-mono text-xs"
+                className="font-mono text-xs"
                 disabled={pending}
               />
-              <span className="text-xs leading-5 text-muted-foreground">
+              <small>
                 In Slack, add an Incoming Webhook to a channel. In Discord, open the channel&rsquo;s
                 settings, then Integrations, then Webhooks. The URL is stored in the Vault and never
                 shown again.
-              </span>
+              </small>
             </label>
           ) : (
             <div className="grid gap-3">
-              <label className="grid gap-2">
-                <span className="text-sm font-semibold">
+              <label className="pc-field">
+                <span>
                   {destination?.kind === "telegram" ? "Bot token (leave both blank to keep the current ones)" : "Bot token"}
                 </span>
                 <input
@@ -162,12 +163,12 @@ export function WorkspaceAlerts({
                   spellCheck={false}
                   required={destination?.kind !== "telegram"}
                   placeholder="123456789:AA…"
-                  className="rounded-lg border border-border bg-background p-2 font-mono text-xs"
+                  className="font-mono text-xs"
                   disabled={pending}
                 />
               </label>
-              <label className="grid gap-2">
-                <span className="text-sm font-semibold">Chat ID</span>
+              <label className="pc-field">
+                <span>Chat ID</span>
                 <input
                   name="telegramChatId"
                   type="text"
@@ -175,30 +176,40 @@ export function WorkspaceAlerts({
                   spellCheck={false}
                   required={destination?.kind !== "telegram"}
                   placeholder="-1001234567890 or @yourchannel"
-                  className="rounded-lg border border-border bg-background p-2 font-mono text-xs"
+                  className="font-mono text-xs"
                   disabled={pending}
                 />
               </label>
-              <span className="text-xs leading-5 text-muted-foreground">
+              <p className="m-0 text-xs leading-5 text-muted-foreground">
                 Create a bot with @BotFather and add it to the group or channel (as an admin, for a
                 channel). The chat ID of a group or channel starts with -100; a public channel can use
                 its @name. The token is stored in the Vault and never shown again. Use a bot made for
                 alerts, not one your agents use.
-              </span>
+              </p>
             </div>
           )}
 
-          <fieldset className="m-0 grid gap-3 border-0 p-0">
-            <legend className="mb-2 p-0 text-sm font-semibold">Send me</legend>
-            {KINDS.map((kind) => (
-              <label key={kind.value} className="flex items-start gap-3 text-sm">
-                <input type="checkbox" name={kind.value} defaultChecked={enabled.has(kind.value)} disabled={pending} />
-                <span className="grid gap-0.5">
-                  <span className="font-semibold">{kind.label}</span>
-                  <span className="text-xs leading-5 text-muted-foreground">{kind.detail}</span>
-                </span>
-              </label>
-            ))}
+          <fieldset className="pc-perm-list">
+            <legend className="pc-perm-list__legend">Send me</legend>
+            <div className="pc-perm-list__rows">
+              {KINDS.map((kind) => (
+                <label key={kind.value} className="pc-perm-row">
+                  <span className="pc-perm-row__label">
+                    <span className="pc-perm-row__title">{kind.label}</span>
+                    <span className="pc-perm-row__hint">{kind.detail}</span>
+                  </span>
+                  <Switch.Root
+                    className="pc-switch"
+                    name={kind.value}
+                    value="on"
+                    defaultChecked={enabled.has(kind.value)}
+                    disabled={pending}
+                  >
+                    <Switch.Thumb className="pc-switch__thumb" />
+                  </Switch.Root>
+                </label>
+              ))}
+            </div>
           </fieldset>
 
           <div className="flex flex-wrap gap-2">

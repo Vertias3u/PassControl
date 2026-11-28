@@ -453,7 +453,7 @@ describe("azure as a fallback", () => {
   // provider: the OpenAI key has no stored address, the Azure one has its resource.
   const azureResourceOnly = () =>
     getCachedEndpointMock.mockImplementation(async (_agent: unknown, provider: unknown) =>
-      provider === "azure" ? `${CRED}|${RESOURCE}` : "|"
+      provider === "azure" ? `${CRED}|${RESOURCE}` : "dddddddd-dddd-4ddd-8ddd-dddddddddddd|"
     );
   afterEach(() => {
     readFallbacksMock.mockResolvedValue([]);

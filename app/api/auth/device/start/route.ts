@@ -9,7 +9,6 @@
 // gate themselves. `middleware.ts` excludes /api/* (agents authenticate with a
 // Bearer visa, not a cookie), so nothing upstream gates them either. Read the
 // limiter below as the whole perimeter, because it is.
-export const runtime = "edge";
 
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { clientIp } from "@/lib/http/client-ip";
@@ -36,7 +35,7 @@ const CLIENT_NAME_MAX = 60;
  * phishing prompt with punctuation that looks like chrome.
  */
 function cleanClientName(value: unknown): string {
-  const name = String(value ?? "")
+  const name = (typeof value === "string" ? value : "")
     .replace(/[^A-Za-z0-9 ._-]/gu, " ")
     // Collapse runs. Stripping characters to nothing leaves the gaps they sat in,
     // and "Chrome        official" is the same visual trick as the punctuation
@@ -75,6 +74,11 @@ export async function POST(req: Request): Promise<Response> {
     } catch {
       return NextResponse.json({ error: "invalid_request" }, { status: 400 });
     }
+  }
+
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      (body.client_name != null && typeof body.client_name !== "string")) {
+    return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
 
   // BOTH codes are minted here, server-side. A client-chosen user_code would let

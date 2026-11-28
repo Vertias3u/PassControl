@@ -1,3 +1,4 @@
+import { testPassport } from "./support/passport-proof";
 // F1 (plans/tonight-2026-10-09.md): a new agent made from the dashboard carries
 // a hard spending limit unless its owner explicitly removes it.
 //
@@ -21,7 +22,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const PASSPORT_ID = randomBytes(32).toString("base64url");
+const { passportPubkey: PASSPORT_ID, passportProof: PASSPORT_PROOF } = testPassport("tenant-a");
 
 const m = vi.hoisted(() => {
   let sealed = "";
@@ -240,7 +241,7 @@ function auditActions() {
 }
 
 describe("the dashboard's passport form", () => {
-  const form = { name: "bot", passportPubkey: PASSPORT_ID, scopes: ANTHROPIC };
+  const form = { name: "bot", passportPubkey: PASSPORT_ID, passportProof: PASSPORT_PROOF, scopes: ANTHROPIC };
 
   it("creates the agent with $20 a day when nothing is said", async () => {
     await createAgent(form);
@@ -323,9 +324,10 @@ describe("the key-import on-ramp", () => {
       provider: "anthropic",
       label: "imported",
       name: "Imported agent",
-      passportPubkey: PASSPORT_ID,
+      passportPubkey: PASSPORT_ID, passportProof: PASSPORT_PROOF,
       models: ["claude-a"],
     });
+    expect(m.createAgent).toHaveBeenCalledWith(expect.anything(), "tenant-a", expect.objectContaining({passportProof:PASSPORT_PROOF}), expect.anything());
     expect(periodPassedTo(m.createAgent)).toEqual(DAY_20);
   });
 

@@ -14,7 +14,7 @@ passcontrol sidecar
 ```
 
 - **Base URL:** `http://127.0.0.1:8788/api/v1/openrouter` (`/v1` is accepted too).
-- **API key:** any value. The sidecar replaces it with a signed visa.
+- **API key:** the derived `pcs_` sidecar key printed by `passcontrol env openrouter`. The sidecar checks it, then forwards with a signed visa.
 - **Model:** a model id as OpenRouter lists it (`vendor/model`), or `openrouter/free`, which
   picks only free models and is the default for a new OpenRouter agent.
 

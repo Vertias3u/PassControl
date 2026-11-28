@@ -73,7 +73,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   // Cloud review A1: the proxy reads the stored endpoint on every deployment now.
   // A warm "no stored address" answer keeps this file on the plain key path.
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   // The proxy reads this before the endpoint row and again before dispatch.
   // Omitted, it is undefined, the call throws, and the route 500s.
@@ -304,6 +304,6 @@ describe.each([
         costMicrocents: EXPECTED_COST,
       })
     );
-    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", OBSERVED.total_tokens, EXPECTED_COST);
+    expect(mirrorSpendMock).toHaveBeenCalledWith("agent-id", OBSERVED.total_tokens, EXPECTED_COST, expect.any(String));
   });
 });

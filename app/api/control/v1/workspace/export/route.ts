@@ -2,7 +2,6 @@
 // (read scope). Tenant-scoped. Same document the dashboard hands back at
 // /api/workspace/export; this is the surface `passcontrol export` talks to, so
 // an operator can put a recovery snapshot in a cron job.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

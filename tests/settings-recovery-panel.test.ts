@@ -20,14 +20,14 @@ async function recoveryNoticeSource(): Promise<string> {
 }
 
 describe("settings — recovery panel", () => {
-  it("is mounted on the settings page with a nav entry", async () => {
+  it("is mounted on the settings page inside Your account, ahead of Advanced account deletion", async () => {
     const page = await source("app/dashboard/settings/page.tsx");
     expect(page).toContain("<RecoveryPanel");
-    expect(page).toContain('href="#recovery"');
+    expect(page).toContain('href="#settings-account"');
     expect(page).toContain('id="recovery"');
-    // The nav mirrors DOM order, so the destructive account-data section must
-    // stay above the new one rather than being pushed down the page.
-    expect(page.indexOf('id="account-data"')).toBeLessThan(page.indexOf('id="recovery"'));
+    // Recovery lives in Your account (group 1); destructive account-data sits
+    // at the very end inside Advanced (group 4).
+    expect(page.indexOf('id="recovery"')).toBeLessThan(page.indexOf('id="account-data"'));
   });
 
   it("reads the last export from the audit trail", async () => {

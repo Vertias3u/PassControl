@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 
@@ -18,8 +19,8 @@ import { execFileSync } from "node:child_process";
  * when that is not running, because a test nobody can run is how this recurs.
  */
 
-const REST = "http://supabase_rest_PassControl:3000";
-const DB_CONTAINER = "supabase_db_PassControl";
+const REST = `http://${process.env.TEST_REST_CONTAINER ?? "supabase_rest_PassControl"}:3000`;
+const DB_CONTAINER = process.env.TEST_DB_CONTAINER ?? "supabase_db_PassControl";
 /** No such tenant. Planning is what is under test, not what comes back. */
 const ABSENT_TENANT = "11111111-1111-4111-8111-111111111111";
 
@@ -46,7 +47,7 @@ function ask(query: string): { status: number; body: string } {
   return { status: Number(out.slice(cut + 1).trim()), body: out.slice(0, cut) };
 }
 
-const up = stackIsUp();
+const up = databaseGate({ reachable: stackIsUp(), target: `${DB_CONTAINER} / PostgREST` });
 const when = up ? it : it.skip;
 
 /** psql against the same stack, for the grants PostgREST itself cannot show. */

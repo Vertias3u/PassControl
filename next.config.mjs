@@ -137,6 +137,11 @@ const nextConfig = {
     if (config.cache && typeof config.cache === "object") {
       config.cache.buildDependencies = { ...config.cache.buildDependencies, reactLostPing: [reactLostPingLoader] };
     }
+    // The SDK is written for NodeNext: sdk/verify.ts imports "./door.js", which
+    // is door.ts until npm compiles it. tsc and vitest resolve that; webpack
+    // does not, and every page loading the SDK then fails to build.
+    config.resolve = config.resolve ?? {};
+    config.resolve.extensionAlias = { ...config.resolve.extensionAlias, ".js": [".ts", ".tsx", ".js"] };
     return config;
   },
   async headers() {

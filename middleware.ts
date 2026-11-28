@@ -7,6 +7,7 @@
 // only the human-facing dashboard pages.
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { decodeProtectedHeader } from "jose";
 import {
   buildContentSecurityPolicy,
   createCspNonce,
@@ -67,6 +68,7 @@ export type SignedOutAnswer = "public" | "login" | "not-found";
 
 /** What a signed-out request for this path gets. Exported for the route-walk test. */
 export function signedOutAnswer(pathname: string): SignedOutAnswer {
+  if (/^\/agents\/[^/]+\/keys$/.test(pathname)) return "public";
   if (isPublic(pathname)) return "public";
   if (GATED_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"))) return "login";
   return "not-found";
@@ -136,6 +138,92 @@ export function isProbePath(pathname: string): boolean {
 
 
 
+/**
+ * Rejection filter only: this header is UNVERIFIED and cannot sign anyone in.
+ * Read the SSR session cookie directly, before constructing the auth client:
+ * getSession/client initialization can refresh an expired forged session.
+ * Match SSR's default storage key and base-cookie/contiguous-chunk precedence.
+ */
+function asymmetricSessionToken(request: NextRequest): string | null {
+  try {
+    const project = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split(".")[0];
+    const name = `sb-${project}-auth-token`;
+    let value = request.cookies.get(name)?.value;
+    if (!value) {
+      const chunks: string[] = [];
+      for (let i = 0; ; i++) {
+        const chunk = request.cookies.get(`${name}.${i}`)?.value;
+        if (!chunk) break;
+        chunks.push(chunk);
+      }
+      value = chunks.join("");
+    }
+    if (value.startsWith("base64-")) {
+      const encoded = value.slice(7).replace(/-/g, "+").replace(/_/g, "/");
+      const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+      value = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    }
+    const session: unknown = JSON.parse(value);
+    if (!session || typeof session !== "object" || !("access_token" in session)
+      || typeof session.access_token !== "string") return null;
+    const { alg } = decodeProtectedHeader(session.access_token);
+    // Installed auth-js JwtHeader explicitly names ES256/RS256/HS256; its
+    // open string extension is not evidence of local EdDSA support.
+    return alg === "ES256" || alg === "RS256" ? session.access_token : null;
+  } catch {
+    return null;
+  }
+}
+
+// Cache even an unknown-kid response, and cool down failures. Otherwise the SDK's
+// fallback on a missing key can refetch JWKS for every fabricated page session.
+const precheckJwks = new Map<string, { until: number; response: Promise<Response> }>();
+const JWKS_TTL_MS = 10 * 60_000;
+const JWKS_FAILURE_COOLDOWN_MS = 30_000;
+
+async function verifyAsymmetricSession(accessToken: string): Promise<boolean> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const jwksUrl = `${url.replace(/\/$/, "")}/auth/v1/.well-known/jwks.json`;
+  const verifier = createServerClient(url, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    // Never expose the cookie session to this client: SDK initialization itself
+    // can refresh it, even when getClaims receives an explicit JWT.
+    cookies: { getAll: () => [], setAll: () => {} },
+    global: {
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(input instanceof Request ? input.url : input);
+        // getClaims falls back to getUser for an unknown kid or unavailable
+        // WebCrypto. The precheck may ONLY read JWKS; fail closed on fallback.
+        if (target !== jwksUrl || (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() !== "GET") {
+          return Response.json({ message: "Session signature precheck permits only JWKS reads" }, { status: 401 });
+        }
+        let entry = precheckJwks.get(jwksUrl);
+        if (!entry || entry.until <= Date.now()) {
+          entry = {
+            until: Date.now() + JWKS_TTL_MS,
+            response: fetch(input, init),
+          };
+          precheckJwks.set(jwksUrl, entry);
+          const current = entry;
+          current.response = current.response.then(response => {
+            if (!response.ok) current.until = Date.now() + JWKS_FAILURE_COOLDOWN_MS;
+            return response;
+          }, error => {
+            current.until = Date.now() + JWKS_FAILURE_COOLDOWN_MS;
+            throw error;
+          });
+        }
+        return (await entry.response).clone();
+      },
+    },
+  });
+  try {
+    const { data, error } = await verifier.auth.getClaims(accessToken, { allowExpired: true });
+    return !!(!error && data?.claims.sub && data.claims.iss === `${url.replace(/\/$/, "")}/auth/v1`);
+  } catch {
+    return false;
+  }
+}
+
 export async function middleware(request: NextRequest) {
 
   // One nonce per request. Setting the policy on the REQUEST headers as well as
@@ -185,7 +273,7 @@ export async function middleware(request: NextRequest) {
   // `app/@x` is Next's parallel-route syntax and cannot be a literal `@`
   // segment, so the page lives at /u/[handle] and this rewrites onto it.
   //
-  // It returns BEFORE createServerClient/getUser, which is the entire point: a
+  // It returns BEFORE createServerClient/getClaims, which is the entire point: a
   // logged-out stranger is the whole audience for this page, and running the
   // gate would both cost a network round trip on every visit and 302 them to
   // /login. Same reasoning that keeps .well-known out of the matcher.
@@ -194,6 +282,14 @@ export async function middleware(request: NextRequest) {
   // is the easy mistake here, and it fails in a way that looks like a styling
   // problem: with no nonce under 'strict-dynamic', every framework script is
   // refused and the page simply never hydrates.
+  // A profile has ONE public address (owner, 2026-11-24). /u/<handle> is only the
+  // page's internal home; requested directly it permanently redirects, so no
+  // duplicate address circulates. Rewrites below do not re-enter middleware.
+  const internalProfile = /^\/u\/([^/]+)\/?$/.exec(request.nextUrl.pathname);
+  if (internalProfile && REWRITABLE_HANDLE.test(internalProfile[1]!.toLowerCase())) {
+    const url = new URL(`/@${internalProfile[1]!.toLowerCase()}${request.nextUrl.search}`, request.nextUrl.origin);
+    return withCsp(NextResponse.redirect(url, 308));
+  }
   if (request.nextUrl.pathname.startsWith("/@")) {
     const handle = request.nextUrl.pathname.slice(2).toLowerCase();
     if (REWRITABLE_HANDLE.test(handle)) {
@@ -208,36 +304,42 @@ export async function middleware(request: NextRequest) {
 
   let supabaseResponse = NextResponse.next({ request: { headers: forwardedHeaders() } });
 
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
+  let signedIn = false;
+  const asymmetricOnly = process.env.PASSCONTROL_AUTH_ASYMMETRIC_ONLY === "true";
+  const accessToken = asymmetricOnly ? asymmetricSessionToken(request) : null;
+  if (!asymmetricOnly || (accessToken && await verifyAsymmetricSession(accessToken))) {
+    const supabase = createServerClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      {
+        cookies: {
+          getAll() {
+            return request.cookies.getAll();
+          },
+          setAll(
+            cookiesToSet: { name: string; value: string; options?: Record<string, unknown> }[]
+          ) {
+            cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+            supabaseResponse = NextResponse.next({ request: { headers: forwardedHeaders() } });
+            cookiesToSet.forEach(({ name, value, options }) =>
+              supabaseResponse.cookies.set(name, value, options)
+            );
+          },
         },
-        setAll(
-          cookiesToSet: { name: string; value: string; options?: Record<string, unknown> }[]
-        ) {
-          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          supabaseResponse = NextResponse.next({ request: { headers: forwardedHeaders() } });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-        },
-      },
-    }
-  );
+      }
+    );
 
-  // Do not add logic between createServerClient and getUser() — this call
-  // refreshes the session cookie; reordering it breaks silent token refresh.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    // Preverification only proves signature, never admission: ordinary claims
+    // still enforce expiry and refresh genuinely signed expired sessions.
+    // With the opt-in off, symmetric projects keep their Auth-server fallback.
+    // Navigation only; actions and API handlers retain strict user checks.
+    const { data, error } = await supabase.auth.getClaims();
+    signedIn = !!(!error && data?.claims.sub);
+  }
 
   const pathname = request.nextUrl.pathname;
 
-  if (!user) {
+  if (!signedIn) {
     const answer = signedOutAnswer(pathname);
     if (answer === "login") {
       return withCsp(NextResponse.redirect(new URL("/login", request.url)));
@@ -253,7 +355,7 @@ export async function middleware(request: NextRequest) {
       return withCsp(NextResponse.rewrite(url, { request: { headers: forwardedHeaders() } }));
     }
   }
-  if (user && (pathname === "/login" || pathname === "/signup")) {
+  if (signedIn && (pathname === "/login" || pathname === "/signup")) {
     return withCsp(NextResponse.redirect(new URL("/dashboard", request.url)));
   }
 
@@ -265,8 +367,8 @@ export const config = {
   // .well-known is excluded for the same reason as llms.txt: it is a public
   // machine-readable document. Gating the JWKS would 302 every verifier of our
   // receipts and agent tokens to /login. Excluded here rather than added to
-  // PUBLIC_PATHS because a PUBLIC_PATHS entry still runs supabase.auth.getUser()
-  // — a network round trip on a document meant to be fetched and cached.
+  // PUBLIC_PATHS because a PUBLIC_PATHS entry still runs supabase.auth.getClaims()
+  // — potentially an Auth/JWKS fetch on a document meant to be fetched and cached.
   //
   // `avatars/` joins them, and the trailing slash is load-bearing: it excludes
   // /avatars/<key> without also excluding some future /avatarsomething page. An
@@ -277,7 +379,9 @@ export const config = {
   // It carries its own sandbox policy (next.config.mjs). The nonce policy from here
   // would be enforced alongside it, and the map's inline scripts have no nonce, so
   // the page would load blank. scripts/__tests__/public-map-hosting.test.ts pins it.
+  // Per-agent key directories are anonymous machine documents too. Exclude only
+  // their exact route shape so unrelated /agents paths keep the ordinary gate.
   matcher: [
-    "/((?!api|\\.well-known|avatars/|learn/map(?:\\.html)?$|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|llms.txt|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!agents/[^/]+/keys$|api|\\.well-known|avatars/|learn/map(?:\\.html)?$|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|llms.txt|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

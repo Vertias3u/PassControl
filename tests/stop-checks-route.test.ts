@@ -77,7 +77,7 @@ vi.mock("@/lib/state/redis", () => ({
   redis: () => {
     throw new Error("redis unreachable");
   },
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   readCredentialFence: vi.fn(async () => null),
   isSuspended: (...args: unknown[]) => isSuspendedMock(...args),

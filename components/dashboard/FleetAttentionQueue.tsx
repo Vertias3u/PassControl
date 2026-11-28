@@ -2,15 +2,34 @@
 
 import Link from "next/link";
 import { AlertTriangle, ArrowUpRight, CheckCircle2 } from "lucide-react";
-import { attentionItemTone, type FleetAttentionItem } from "@/lib/dashboard-attention";
+import { attentionItemTone, type AttentionReason, type FleetAttentionItem } from "@/lib/dashboard-attention";
 import { DashboardTimestamp } from "@/components/dashboard/DashboardTime";
+
+export function AttentionReasons({
+  reasons,
+  className = "pc-attention-reasons",
+}: {
+  reasons: readonly AttentionReason[];
+  className?: string;
+}) {
+  if (!reasons.length) return null;
+  return (
+    <div className={className}>
+      {reasons.map((reason) => (
+        <span key={reason.kind} data-tone={reason.tone} title={reason.detail}>
+          {reason.tone === "danger" ? <AlertTriangle aria-hidden="true" /> : null}
+          {reason.label}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 export function FleetAttentionQueue({ items }: { items: FleetAttentionItem[] }) {
   return (
     <section className="pc-attention-queue" aria-labelledby="fleet-attention-heading" data-state={items.length ? "attention" : "clear"}>
       <div className="pc-attention-queue__heading">
         <div>
-          <p className="pc-kicker">Operator queue</p>
           <h3 id="fleet-attention-heading">What needs attention</h3>
         </div>
         <span>{items.length ? `${items.length} ranked` : "All clear"}</span>
@@ -35,14 +54,7 @@ export function FleetAttentionQueue({ items }: { items: FleetAttentionItem[] }) 
                   <Link href={`/dashboard/agents/${item.agentId}`}>{item.agentName}</Link>
                   <span>{Math.round(item.budgetRatio * 100)}% tighter budget used</span>
                 </div>
-                <div className="pc-attention-reasons">
-                  {item.reasons.map((reason) => (
-                    <span key={reason.kind} data-tone={reason.tone} title={reason.detail}>
-                      {reason.tone === "danger" ? <AlertTriangle aria-hidden="true" /> : null}
-                      {reason.label}
-                    </span>
-                  ))}
-                </div>
+                <AttentionReasons reasons={item.reasons} />
                 <dl>
                   <div>
                     <dt>Projected budget exhaustion</dt>

@@ -55,6 +55,8 @@ const ORIGINAL = {
 beforeEach(() => {
   process.env.VISA_SECRET = BASE32;
   delete process.env.VISA_SECRET_PREV;
+  // Pins the unconfigured (legacy-namespace) visa; the suite sets an issuer for proofs.
+  delete process.env.PASSCONTROL_ISSUER;
   process.env.VISA_TTL_SECONDS = "300";
 });
 

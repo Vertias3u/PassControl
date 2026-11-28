@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -14,7 +15,7 @@ import { describe, expect, it } from "vitest";
  *
  * Every test runs inside begin … rollback; the database is never changed.
  */
-const CONTAINER = process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
+const CONTAINER = process.env.TEST_DB_CONTAINER ?? process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
 const MIGRATION_URL = new URL("../db/migrations/0084_client_reported_calls.sql", import.meta.url);
 const MIGRATION = existsSync(MIGRATION_URL) ? readFileSync(MIGRATION_URL, "utf8") : "select 'missing 0084' :: int;";
 
@@ -40,7 +41,7 @@ function psql(sql: string): { ok: boolean; out: string } {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 + Math.floor(Math.random() * 150));
   }
 }
-const live = psql("select 1 from public.agents limit 1;").ok;
+const live = databaseGate({ reachable: psql("select 1 from public.agents limit 1;").ok, target: `${CONTAINER}/postgres` });
 
 const MIGRATION_0085 = (() => {
   const url = new URL("../db/migrations/0085_agent_tool_rules.sql", import.meta.url);

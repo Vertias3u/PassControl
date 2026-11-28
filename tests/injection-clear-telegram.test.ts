@@ -58,7 +58,7 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 const TEXT = 'PassControl: "bot" asks to call GitHub:';
 const tapOf = (data: string, extra: Record<string, unknown> = {}) => ({
   update_id: 9,
-  callback_query: { id: "q9", data, message: { message_id: 42, chat: { id: 555 }, text: TEXT, ...extra } },
+  callback_query: { id: "q9", from: { id: 555 }, data, message: { message_id: 42, chat: { id: 555, type: "private" }, text: TEXT, ...extra } },
 });
 const sent = (method: string) =>
   fetchMock.mock.calls.filter(([url]) => String(url).endsWith(`/${method}`)).map(([, init]) => JSON.parse(init.body));

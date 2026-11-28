@@ -75,12 +75,86 @@ describe("parseToolRules", () => {
 
 describe("evaluateToolRules", () => {
   it.each([
+    "git $verb origin", 'git "${verb}" origin', '$executable push',
+    'git pu${middle}sh', 'git "pu$middle"sh', 'git $"pu$middle"sh',
+    'git "push', "git 'push", "git " + "\\",
+  ])("treats unresolved or malformed words strictly: %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+      .toMatchObject({ effect: "deny" });
+  });
+
+  it.each([
+    [String.raw`git 'pu\sh'`, String.raw`git pu\sh`],
+    [String.raw`git "pu\sh"`, String.raw`git pu\sh`],
+    [String.raw`git "a\$b"`, 'git a$b'],
+    ['git "a\\`b"', 'git a`b'],
+    [String.raw`git "a\"b"`, 'git a"b'],
+    [String.raw`git "a\\b"`, String.raw`git a\b`],
+    [String.raw`git '$verb'`, 'git $verb'],
+    [String.raw`git \$verb`, 'git $verb'],
+    [String.raw`git "pu\sh"'x'`, String.raw`git pu\shx`],
+    [String.raw`git $"pu\sh"`, String.raw`git pu\sh`],
+    ['git "pu\\\nsh"', 'git push'],
+    [String.raw`g'it' p"u"$'\163'$"h"`, 'git push'],
+    [String.raw`git -C 'a\b' status`, 'git status'],
+  ])("removes quotes exactly for %s", (command, decoded) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: decoded, effect: "deny" }]), bash(command)))
+      .toMatchObject({ effect: "deny" });
+    if (decoded !== "git push" && !decoded.includes("`")) {
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+        .toEqual({ effect: null });
+    }
+  });
+
+  it.each([
+    String.raw`git pu\sh origin`, String.raw`git \push origin`, 'git $"push" origin',
+    "git pu\\\nsh origin", String.raw`g\it push`,
+  ])("denies Bash quote-removal probe %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+      .toMatchObject({ effect: "deny" });
+  });
+
+  it.each([
     "true & git push", "(git push)", "echo $(git push)", "echo `git push`",
     "FOO=1 git push", "FOO=1 BAR=two git push", "FOO='two words' git push",
     'FOO="two words" BAR=1 git push', "git  push", "git\t push",
   ])("denies the cheap Bash form %s", (command) => {
     expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
       .toMatchObject({ effect: "deny", subject: "git push" });
+  });
+
+  it.each(['echo "$(git push origin)"', 'echo "`git push origin`"', 'x="$(git push)"', 'git commit -m "a; git push"'])(
+    "checks quoted substitutions conservatively: %s", (command) => {
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+        .toMatchObject({ effect: "deny" });
+    }
+  );
+
+  it.each([
+    String.raw`git $'push' origin`, String.raw`git $'pu\x73h' origin`, String.raw`git $'pu\163h' origin`,
+    String.raw`$'g\151t' $'pu\u0073h' origin`, String.raw`git pu$'sh' origin`,
+    String.raw`git $'pu\U00000073h' origin`, String.raw`git $'pu\qsh' origin`,
+    String.raw`git $'pu\xZZh' origin`, String.raw`git $'pu\uD800h' origin`,
+  ])("decodes ANSI-C tokens or treats unreadable subcommands strictly: %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+      .toMatchObject({ effect: "deny" });
+  });
+
+  it.each([String.raw`git $'status'`, String.raw`git -C $'a\tb' status`, String.raw`git -C $'push' status`])(
+    "preserves readable ANSI-C non-push controls: %s", (command) => {
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+        .toEqual({ effect: null });
+    }
+  );
+
+  it.each([
+    [String.raw`\a`, "\x07"], [String.raw`\b`, "\b"], [String.raw`\e`, "\x1b"], [String.raw`\E`, "\x1b"],
+    [String.raw`\f`, "\f"], [String.raw`\n`, "\n"], [String.raw`\r`, "\r"], [String.raw`\t`, "\t"],
+    [String.raw`\v`, "\v"], [String.raw`\\`, "\\"], [String.raw`\'`, "'"], [String.raw`\"`, '"'],
+    [String.raw`\?`, "?"], [String.raw`\cA`, "\x01"], [String.raw`\c?`, "\x7f"],
+  ])("decodes ANSI-C escape %s before matching", (escape, decoded) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: `git a${decoded}b`, effect: "deny" }]),
+      bash(`git $'a${escape}b'`))).toMatchObject({ effect: "deny" });
   });
 
   it("keeps the strictest rule across newly split command pieces", () => {
@@ -105,7 +179,102 @@ describe("evaluateToolRules", () => {
     }
   );
 
-  it.todo("known gap: git push* does not catch git -C . push (Git global options)");
+  describe.each(["deny", "ask_owner"])("Git re-review regressions under %s", (effect) => {
+    it.each([
+      "git --literal-pathspecs push origin main",
+      "git --no-optional-locks push origin main",
+      "git --no-replace-objects push origin main",
+      "git --exec-path=/tmp push origin main",
+      "git --config-env=foo.bar=PATH push origin main",
+      "git -C . 'push' origin main",
+      'git -C . "push" origin main',
+      "'git' push",
+    ])("matches the explicit push in %s", (command) => {
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect }]), bash(command)))
+        .toMatchObject({ effect });
+    });
+
+    it("matches even a quoted literal when strictness adds friction", () => {
+      // The legacy split catches quoted substitutions; its false positives are accepted.
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect }]),
+        bash("git -C . rev-parse --sq-quote 'x;git -C . push'"))).toMatchObject({ effect });
+    });
+  });
+
+  it.each(["deny", "ask_owner"])("handles option arity and token quotes under %s", (effect) => {
+    const rules = parsed([{ tool: "Bash", command: "git push*", effect }]);
+    for (const options of ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"]) {
+      expect(evaluateToolRules(rules, bash(`git ${options} push status`))).toEqual({ effect: null });
+      expect(evaluateToolRules(rules, bash(`git ${options}`))).toEqual({ effect: null });
+      expect(evaluateToolRules(rules, bash(`git ${options} value push origin`))).toMatchObject({ effect });
+      expect(evaluateToolRules(rules, bash(`git ${options}=value push origin`))).toMatchObject({ effect });
+    }
+    for (const command of [
+      '"git" "push" origin', "g'it' pu'sh' origin", "git '--no-optional-locks' 'push' origin",
+      "git --unknown push", "git --unknown=value --literal-pathspecs push origin",
+    ]) expect(evaluateToolRules(rules, bash(command))).toMatchObject({ effect });
+  });
+
+  it.each([";", "&&", "||", "|", "&", "\n", "(", ")", "`"])(
+    "checks quoted separator %s conservatively alongside real commands", (separator) => {
+      const rules = parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]);
+      for (const quote of separator === "`" ? ["'"] : ["'", '"']) {
+        const literal = `git -C . rev-parse --sq-quote ${quote}x${separator}git -C . push${quote}`;
+        // Rules only add friction: strictness wins over quoted-literal false positives.
+        expect(evaluateToolRules(rules, bash(literal))).toMatchObject({ effect: "deny" });
+        expect(evaluateToolRules(rules, bash(`${literal}; git -C . push`))).toMatchObject({ effect: "deny" });
+      }
+    }
+  );
+
+  it.each([
+    ">/dev/null FOO=1 git push", "FOO=1 >x BAR=2 git push",
+    "env git push", "env -i A=1 git push", "command git push",
+    "exec git push", "nohup git push", "time git push", "nice -n 5 git push",
+    "sudo git push", "/usr/bin/git push", "./git push",
+  ])("denies a git-basename candidate anywhere in %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+      .toMatchObject({ effect: "deny" });
+  });
+
+  it.each(["echo git push", "man git push", "echo git -C . push", "git -C git push", "env git status git -C . push", "'/usr/bin/'g'it' --no-pager push"])(
+    "accepts conservative candidate matches: %s", (command) => {
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+        .toMatchObject({ effect: "deny" });
+    }
+  );
+  it.each(["echo 'git push'", 'env "git push"', "env /usr/bin/notgit push", "env ./git -C push status"])(
+    "keeps word boundaries and option arity: %s", (command) => {
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+        .toEqual({ effect: null });
+    }
+  );
+
+  it.each(["git -c alias.x=push x origin main"])(
+    "retains the documented alias limitation: %s", (command) => {
+      expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)))
+        .toEqual({ effect: null });
+    }
+  );
+
+  it.each([
+    "-C .", "-C push", "-C 'a path'", '-C "a path"', "-C=push", "-Cpush",
+    "-c alias.x=status", "-c=alias.x=status", "-calias.x=status",
+    "--git-dir=.git", "--git-dir push", "--work-tree=push", "--work-tree push",
+    "--namespace=push", "--namespace push", "--no-pager", "-P", "--bare",
+    "-C push -c x.y=push --git-dir=.git --work-tree . --namespace=ns --no-pager -P --bare",
+  ])("matches the Git subcommand after %s", (options) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(`git ${options} push origin`)))
+      .toMatchObject({ effect: "deny" });
+  });
+
+  it.each([
+    "git -C push status", "git --git-dir push status", "git --work-tree=push status",
+    "git --namespace push status", "git -c x.y=push status", "git -C 'push' status",
+    "git -C push",
+  ])("does not mistake a Git option value for the subcommand: %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command))).toEqual({ effect: null });
+  });
 
   it.each([
     ["evil.com", "evil.com."],
@@ -223,5 +392,20 @@ describe("path rules on a filesystem that ignores case (SC-E)", () => {
   it("defaults to the platform it runs on", () => {
     const hit = evaluateToolRules(rules, read("/users/NAS/.SSH/id_ed25519")).effect;
     expect(hit).toBe(process.platform === "darwin" || process.platform === "win32" ? "deny" : null);
+  });
+});
+
+describe("run 4 regression probes", () => {
+  it.each(["git >/dev/null push origin", "git 2>err push", "git <in push", "git --attr-source HEAD push"])("denies %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command))).toMatchObject({ effect: "deny" });
+  });
+});
+
+describe("redirection and unknown option boundaries", () => {
+  it.each(["git >", "git > >out status", "git <'$input' push", "git <<<word push", "git --future-option VALUE push origin", "git --future-option push origin", "git --a --b VALUE push origin"])("denies conservatively: %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command))).toMatchObject({ effect: "deny" });
+  });
+  it.each(["git log '>' push", "git log \\> push", "git --attr-source push status", "git --future-option=push status", "git >out log push", "git '2'>out status"])("keeps literal and known-arity precision: %s", (command) => {
+    expect(evaluateToolRules(parsed([{ tool: "Bash", command: "git push*", effect: "deny" }]), bash(command)).effect).toBeNull();
   });
 });

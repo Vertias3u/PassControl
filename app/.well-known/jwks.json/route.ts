@@ -1,6 +1,6 @@
+import { PUBLIC_API_META, publicDocumentEtag } from "@/lib/public-api";
 import { loadInstanceVerifiers, publicJwk } from "@/lib/crypto/instanceKey";
 
-export const runtime = "edge";
 
 // Served at /.well-known/jwks.json (RFC 8615 + RFC 7517).
 //
@@ -24,15 +24,19 @@ function maxAgeSeconds(): number {
   return Math.floor(raw);
 }
 
-export async function GET(): Promise<Response> {
+export async function GET(req?: Request): Promise<Response> {
   // An unconfigured deployment publishes an empty key set with 200. That is a
   // true and machine-readable statement; a 500 would read as an outage and
   // invite verifiers to retry against a deployment that is working as intended.
   const keys = loadInstanceVerifiers().map((verifier) => publicJwk(verifier.publicKey));
 
-  return new Response(JSON.stringify({ keys }), {
-    status: 200,
+  const body = JSON.stringify({ keys, ...PUBLIC_API_META });
+  const etag = publicDocumentEtag(body);
+  const unchanged = req?.headers.get("if-none-match") === etag;
+  return new Response(unchanged ? null : body, {
+    status: unchanged ? 304 : 200,
     headers: {
+      etag,
       "content-type": "application/jwk-set+json; charset=utf-8",
       "cache-control": `public, max-age=${maxAgeSeconds()}, stale-while-revalidate=86400`,
       // next.config.mjs sets Cross-Origin-Resource-Policy: same-origin globally,

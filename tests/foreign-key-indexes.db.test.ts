@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -18,7 +19,7 @@ import { describe, expect, it } from "vitest";
  * Runs inside begin … rollback against any local stack at 0083 or later
  * (LIMITS_DB_CONTAINER); the database is never changed.
  */
-const CONTAINER = process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
+const CONTAINER = process.env.TEST_DB_CONTAINER ?? process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
 const MIGRATION_URL = new URL("../db/migrations/0086_foreign_key_indexes.sql", import.meta.url);
 const MIGRATION = existsSync(MIGRATION_URL) ? readFileSync(MIGRATION_URL, "utf8") : "select 'missing 0086' :: int;";
 
@@ -35,7 +36,7 @@ function psql(sql: string): { ok: boolean; out: string } {
     return { ok: false, out: String(e.stderr ?? "") + String(e.stdout ?? "") };
   }
 }
-const live = psql("select 1 from public.agents limit 1;").ok;
+const live = databaseGate({ reachable: psql("select 1 from public.agents limit 1;").ok, target: `${CONTAINER}/postgres` });
 
 const UNINDEXED =
   "select c.conrelid::regclass || '.' || c.conname from pg_constraint c " +

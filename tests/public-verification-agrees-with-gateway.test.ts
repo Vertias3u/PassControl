@@ -16,10 +16,10 @@
 // out of findAuthenticatablePassport is the better long-term fix, but it would
 // put a public-surface change into the mint path — see the note in
 // lib/passport-validity.ts.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { findAuthenticatablePassport } from "@/lib/auth/passport";
-import { buildPublicPassportView } from "@/lib/verify/passport";
+import { buildPublicPassportView, lookupPublicPassport } from "@/lib/verify/passport";
 
 const PASSPORT_ID = "Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyc28";
 const AGENT_UUID = "11111111-1111-1111-1111-111111111111";
@@ -163,4 +163,33 @@ describe("what /verify says matches what the gateway does", () => {
     expect(view!.retired).toEqual({ notValidAfter: FUTURE });
     vi.useRealTimers();
   });
+});
+
+// The live proxy uses these same readers and evaluator after authentication.
+const stops = vi.hoisted(() => ({ mget: vi.fn(), smembers: vi.fn(), exists: vi.fn() }));
+vi.mock('@upstash/redis', () => ({ Redis: { fromEnv: () => stops } }));
+vi.mock('@/lib/ratelimit', () => ({ rateLimit: async () => ({ success: true }) }));
+import { readKillState } from '@/lib/state/killswitch';
+import { isSuspended } from '@/lib/state/redis';
+import { evaluateGate } from '@/lib/gate';
+const USER_UUID = '22222222-2222-4222-8222-222222222222';
+beforeEach(() => {
+  stops.mget.mockReset().mockResolvedValue([null, null, 'loaded']);
+  stops.smembers.mockReset().mockResolvedValue([]);
+  stops.exists.mockReset().mockResolvedValue(0);
+});
+afterEach(() => vi.useRealTimers());
+it.each(['tenant', 'platform', 'denylist', 'suspension'])('public lookup agrees with the live gateway stop evaluator: %s', async stop => {
+  if (stop === 'tenant') stops.mget.mockResolvedValue([null, 1, 'loaded']);
+  if (stop === 'platform') stops.mget.mockResolvedValue([1, null, 'loaded']);
+  if (stop === 'denylist') stops.smembers.mockResolvedValue([AGENT_UUID]);
+  if (stop === 'suspension') stops.exists.mockResolvedValue(1);
+  const scenario = { name: stop, status: 'active', expiresAt: null };
+  expect((await findAuthenticatablePassport(gatewayDb(scenario), PASSPORT_ID, 'id', NOW)).ok).toBe(true);
+  const [killState, suspended] = await Promise.all([readKillState(USER_UUID), isSuspended(AGENT_UUID)]);
+  const gate = evaluateGate({ agentId: AGENT_UUID, killState, suspended, provider: 'openai', method: 'POST', path: ['chat', 'completions'], model: '' });
+  expect(gate.deniedBy).toBe(stop === 'suspension' ? 'suspend' : 'kill');
+  const db = { rpc: vi.fn(async () => ({ error: null, data: [{ ...publicRow(scenario), agent_id: AGENT_UUID, user_id: USER_UUID }] })) };
+  expect(await lookupPublicPassport(db as never, PASSPORT_ID, '203.0.113.7'))
+    .toMatchObject({ ok: true, passport: { status: 'stopped' } });
 });

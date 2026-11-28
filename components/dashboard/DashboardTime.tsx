@@ -71,8 +71,14 @@ function options(kind: DashboardTimeKind, timeZone: string): Intl.DateTimeFormat
   };
 }
 
-export function DashboardTimeProvider({ children }: { children: ReactNode }) {
-  const [mode, setModeState] = useState<DashboardTimeMode>("utc");
+export function DashboardTimeProvider({
+  children,
+  initialMode = "utc",
+}: {
+  children: ReactNode;
+  initialMode?: DashboardTimeMode;
+}) {
+  const [mode, setModeState] = useState<DashboardTimeMode>(initialMode);
   const localZone = useMemo(safeLocalZone, []);
 
   useEffect(() => {
@@ -124,7 +130,7 @@ export function TimeZoneToggle() {
         <button type="button" aria-pressed={mode === "utc"} onClick={() => setMode("utc")}>UTC</button>
         <button type="button" aria-pressed={mode === "local"} onClick={() => setMode("local")}>Local</button>
       </div>
-      <span className="pc-time-zone__label">{zoneLabel}</span>
+      {mode === "local" && <span className="pc-time-zone__label">{zoneLabel}</span>}
     </div>
   );
 }

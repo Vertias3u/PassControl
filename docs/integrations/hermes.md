@@ -18,7 +18,8 @@ happened, rotate the passport.
 
 ## PassControl Cloud — Direct Agent Key
 
-Choose an OpenAI-shaped provider (OpenAI, Groq, Mistral, Together, DeepSeek, or Gemini) in
+Choose an OpenAI-shaped provider (see `OPENAI_SHAPE_PROVIDERS` in
+[`cli/config.mjs`](../../cli/config.mjs); local is self-host only) in
 **Connect an agent**. After the reveal-once key is issued, the dashboard prints the exact
 Hermes block:
 

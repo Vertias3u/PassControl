@@ -45,6 +45,26 @@ describe("planAgentImports — the pure decision", () => {
     expect(plan[0]).not.toHaveProperty("row");
   });
 
+  // Round 4b (Codex): a skip that cannot read its links used to report success without them.
+  it("refuses a skip whose revoked links are malformed, as it would refuse the create", () => {
+    const valid = { jti: "jti_0123456789abcdef", revoked_at: "2026-11-01T00:00:00.000Z" };
+    const plan = planAgentImports([agent({ delegation_revocations: [valid, {}] })], [PUBKEY_A]);
+    expect(plan[0]).toEqual({ action: "reject", name: "billing-bot", reason: "invalid_delegation_revocations" });
+  });
+
+  // Round 4c (Codex): two entries for one held key both became skips, so a failed link write
+  // on one still left the other naming the same agent for re-attach.
+  it("refuses a second entry for a key the workspace already holds", () => {
+    const plan = planAgentImports([agent(), agent({ name: "retry-alias" })], [PUBKEY_A]);
+    expect(plan[0]).toMatchObject({ action: "skip", reason: "already_exists" });
+    expect(plan[1]).toEqual({ action: "reject", name: "retry-alias", reason: "duplicate_passport_in_file" });
+  });
+
+  it("carries the file's status on a skip, for a key held only as a note too", () => {
+    const plan = planAgentImports([agent({ passport_pubkey: null, restored_passport_pubkey: PUBKEY_A, status: "active" })], [PUBKEY_A]);
+    expect(plan[0]).toMatchObject({ action: "skip", reason: "already_exists", passportPubkey: PUBKEY_A, fileStatus: "active" });
+  });
+
   it("does not treat a shared name as a collision", () => {
     const plan = planAgentImports([agent({ passport_pubkey: PUBKEY_B })], [PUBKEY_A]);
     expect(plan[0]).toMatchObject({ action: "create" });
@@ -105,6 +125,27 @@ describe("planAgentImports — the pure decision", () => {
   it("rejects an agent with an invalid passport key", () => {
     const plan = planAgentImports([agent({ passport_pubkey: "not-a-key" })], []);
     expect(plan[0]).toMatchObject({ action: "reject" });
+  });
+
+  // Owner decision 2026-11-24 (round-3 review): a file proves nothing about who holds a key,
+  // and every way of letting it back into the login lookup was abused (block the holder,
+  // re-squat, revoke-to-keep, have the holder's own sign-in "prove" the squatter's row). So
+  // EVERY restored agent comes back keyless, the key kept as a note (0107), and its owner
+  // re-attaches it with a signed proof.
+  it.each(["active", "suspended", "revoked"])("restores a %s agent keyless, with its key as a note", (status) => {
+    const entry = agent({ status });
+    const plan = planAgentImports([entry], []);
+    expect(plan[0]).toMatchObject({ action: "create", passportPubkey: entry.passport_pubkey });
+    const row = (plan[0] as { row: Record<string, unknown> }).row;
+    expect(row.passport_pubkey).toBeNull();
+    expect(row.restored_passport_pubkey).toBe(entry.passport_pubkey);
+  });
+
+  it("reads the note back from an export of a keyless restored agent, so round trips work", () => {
+    const key = (agent({}) as { passport_pubkey: string }).passport_pubkey;
+    const plan = planAgentImports([agent({ passport_pubkey: null, restored_passport_pubkey: key })], []);
+    expect(plan[0]).toMatchObject({ action: "create", passportPubkey: key });
+    expect(planAgentImports([agent({ passport_pubkey: null, restored_passport_pubkey: key })], [key])[0]).toMatchObject({ action: "skip" });
   });
 
   it("preserves a restrictive status rather than resurrecting the agent as active", () => {

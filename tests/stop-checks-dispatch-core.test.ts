@@ -72,7 +72,7 @@ vi.mock("@/lib/state/killswitch", async (importOriginal) => {
 vi.mock("@/lib/state/redis", () => ({
   redis: () => ({ get: async () => null, smembers: async () => [], mget: (...keys: string[]) => h.mget(...keys) }),
   touchLastSeen: async () => undefined,
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   readCredentialFence: vi.fn(async () => null),
   isSuspended: (...args: unknown[]) => h.isSuspended(...args),
@@ -429,7 +429,7 @@ async function runRoute(s: Scenario) {
         allowed_scopes: s.route === "service" ? [] : SCOPES, budget_tokens: null, budget_cents: null, spent_tokens: 0, spent_microcents: 0,
       }], error: null };
     }
-    if (name !== "get_provider_key") return { data: null, error: null };
+    if (name !== "get_provider_key" && name !== "get_provider_key_for_credential") return { data: null, error: null };
     if (s.route === "service") { land(`key${serviceKeyReads++}`); return { data: SERVICE_TOKEN, error: null }; }
     return { data: KEY, error: null };
   });

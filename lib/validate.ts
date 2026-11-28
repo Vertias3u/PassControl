@@ -3,6 +3,7 @@
 // Error with a safe, generic message (no internals) on bad input; callers let it
 // surface to the action's error boundary.
 import { LOCAL_NO_KEY, isProvider, isScopeProvider } from "./providers";
+import { MIN_SECRET_LENGTH } from "./providers/secret-redaction";
 import {
   MAX_FALLBACKS,
   MAX_FALLBACK_MODEL_LEN,
@@ -51,7 +52,7 @@ export function validateAgentProfileInput(input: {
     name,
     scopes: validateScopes(input.scopes),
     budget_tokens: input.budget_tokens === undefined ? null : budget(input.budget_tokens, "budget_tokens"),
-    budget_cents: input.budget_cents === undefined ? null : budget(input.budget_cents, "budget_cents"),
+    budget_cents: input.budget_cents === undefined ? null : budget(input.budget_cents, "budget_cents", MAX_PERIOD_CENTS),
   };
 }
 
@@ -177,15 +178,15 @@ export function validatePolicy(raw: unknown): unknown {
 }
 
 /** A non-negative integer budget, or null (= unlimited / no cap). Throws otherwise. */
-function budget(v: unknown, label: string): number | null {
+function budget(v: unknown, label: string, max = Number.MAX_SAFE_INTEGER): number | null {
   if (v === null) return null;
-  if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > max) {
     throw new Error(`${label} must be a non-negative integer or null.`);
   }
   return v;
 }
 
-/** The largest periodic limit `budget_period_cents` (an `integer` column) holds. */
+/** The largest limit `budget_cents` and `budget_period_cents` (integer columns) hold. */
 const MAX_PERIOD_CENTS = 2_147_483_647;
 
 /**
@@ -262,7 +263,7 @@ export function validateAgentUpdate(input: {
   }
   if (input.scopes !== undefined) patch.allowed_scopes = validateScopes(input.scopes);
   if (input.budget_tokens !== undefined) patch.budget_tokens = budget(input.budget_tokens, "budget_tokens");
-  if (input.budget_cents !== undefined) patch.budget_cents = budget(input.budget_cents, "budget_cents");
+  if (input.budget_cents !== undefined) patch.budget_cents = budget(input.budget_cents, "budget_cents", MAX_PERIOD_CENTS);
   // The periodic limit moves as a pair or not at all: half of it would be a
   // limit nobody set, and the database refuses one.
   if (input.budget_period !== undefined || input.budget_period_cents !== undefined) {
@@ -326,8 +327,14 @@ export function validateProviderKeyInput(input: {
 
   // A local server usually takes no key (Ollama, LM Studio). Rather than asking
   // for a made-up one, store the marker that tells the proxy to send none.
-  const key = provider === "local" && str(input.key) === "" ? LOCAL_NO_KEY : str(input.key);
-  if (key.length < 1 || key.length > LIMITS.providerKey) {
+  // Trimmed, because that is what is SENT: Fetch strips a header value's surrounding
+  // whitespace, so a padded key reached the upstream as its short core while the
+  // redactor looked for the padded one (Gemini re-review of b1, 2026-11-25, #3).
+  const key = provider === "local" && str(input.key).trim() === "" ? LOCAL_NO_KEY : str(input.key).trim();
+  // The echo redactor protects nothing shorter than MIN_SECRET_LENGTH (masking a
+  // value that short would scramble ordinary output), so such a key is refused here
+  // rather than stored without protection (whole-repo review 2026-11-25, Codex b1).
+  if ((key !== LOCAL_NO_KEY && key.length < MIN_SECRET_LENGTH) || key.length > LIMITS.providerKey) {
     throw new Error("Invalid provider key.");
   }
   return { provider, label, key };
@@ -341,8 +348,8 @@ export function validateRotateInput(input: {
   const credentialId = str(input.credentialId).trim();
   if (!UUID_RE.test(credentialId)) throw new Error("Invalid credential id.");
 
-  const key = str(input.key);
-  if (key.length < 1 || key.length > LIMITS.providerKey) {
+  const key = str(input.key).trim(); // as sent; see validateProviderKeyInput
+  if (key.length < MIN_SECRET_LENGTH || key.length > LIMITS.providerKey) {
     throw new Error("Invalid provider key.");
   }
   return { credentialId, key };

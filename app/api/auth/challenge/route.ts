@@ -3,7 +3,6 @@
 //
 // POST /api/auth/challenge
 // body: { payload: base64url(JSON{passport_id, ts, nonce, purpose?: "challenge"}), signature: base64url }
-export const runtime = "edge";
 
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { clientIp } from "@/lib/http/client-ip";
@@ -11,7 +10,7 @@ import { waitUntil } from "@vercel/functions";
 import { NextResponse } from "next/server";
 import { canonicalBase64urlToBytes, base64urlToBytes, bytesToUtf8 } from "@/lib/encoding";
 import { verifySignature, passportIdToPublicKey } from "@/lib/crypto/ed25519";
-import { wrongProofPurpose } from "@/lib/auth/proof-purpose";
+import { proofNoncePurpose, wrongProofPurpose } from "@/lib/auth/proof-purpose";
 import { claimNonce, redis, touchLastSeen } from "@/lib/state/redis";
 import { serviceClient } from "@/lib/supabase";
 import { mintVisa, scopeIsMintable, type ScopeEntry } from "@/lib/auth/visa";
@@ -37,7 +36,7 @@ import {
 const SKEW_MS = 90_000;
 const NONCE_TTL_S = 180;
 // The challenge payload (passport_id + ts + nonce + a signature) is tiny; cap the
-// body hard so a giant request can't waste edge CPU/memory before validation.
+// body hard so a giant request can't waste CPU/memory before validation.
 const MAX_BODY_BYTES = 8 * 1024;
 // Per-IP throttle on this unauthenticated endpoint (brute-force / cost-DoS guard).
 // Generous for legit agents (visas last 5 min, so a fleet re-mints rarely); tune as needed.
@@ -206,7 +205,9 @@ async function handlePost(req: Request) {
   } catch {
     return fail(400, "invalid_json");
   }
-  if (!body.payload || !body.signature) return fail(400, "missing_fields");
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      typeof body.payload !== "string" || typeof body.signature !== "string" ||
+      !body.payload || !body.signature) return fail(400, "missing_fields");
 
   // 1. Decode + parse the canonical payload.
   let payload: ChallengePayload;
@@ -215,7 +216,9 @@ async function handlePost(req: Request) {
   } catch {
     return fail(400, "invalid_payload");
   }
-  if (!payload.passport_id || !payload.nonce || typeof payload.ts !== "number") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+      typeof payload.passport_id !== "string" || typeof payload.nonce !== "string" ||
+      !payload.passport_id || !payload.nonce || typeof payload.ts !== "number") {
     return fail(400, "invalid_payload");
   }
   // A proof made for another passport door is refused, before its nonce is spent
@@ -227,10 +230,7 @@ async function handlePost(req: Request) {
   // 2. Clock-skew window.
   if (Math.abs(Date.now() - payload.ts) > SKEW_MS) return securityFail(401, "stale_timestamp");
 
-  // 3. Burn the nonce (replay protection). Must precede expensive work.
-  if (!(await claimNonce(payload.nonce, NONCE_TTL_S))) return securityFail(401, "replay_detected");
-
-  // 4. Look up the agent by passport, and decide whether it may authenticate at
+  // 3. Look up the agent by passport, and decide whether it may authenticate at
   // all — status, expiry, and (after a rotation) the retired key's deadline.
   // Shared with /api/auth/agent-token so the two doors cannot drift; see
   // lib/auth/passport.ts for why the two columns are matched sequentially and
@@ -239,7 +239,7 @@ async function handlePost(req: Request) {
   const found = await findAuthenticatablePassport(
     db,
     payload.passport_id,
-    "id, user_id, status, allowed_scopes, budget_tokens, budget_cents, spent_tokens, spent_microcents"
+    "id, user_id, status, allowed_scopes, budget_tokens, budget_cents, spent_tokens, spent_microcents, passport_owned_at, previous_owned"
   );
   if (!found.ok) {
     if (found.code === "lookup_failed") {
@@ -276,7 +276,7 @@ async function handlePost(req: Request) {
   }
   const agent = found.agent;
 
-  // 5. Verify the Ed25519 signature over the raw payload bytes.
+  // 4. Verify the Ed25519 signature over the raw payload bytes.
   //
   // Against the key the CALLER PRESENTED, which is the key the lookup matched
   // on — never against a field of the row. After a rotation both the current
@@ -286,6 +286,13 @@ async function handlePost(req: Request) {
   const signature = presentedSignatureStatus(body.signature, body.payload, payload.passport_id);
   if (signature === "bad_passport_id") return securityFail(400, signature);
   if (signature === "bad_signature") return securityFail(401, signature, { agentId: agent.id });
+
+  // 5. Only a verified signature may spend this passport's nonce. Keep the
+  // status/expiry gates above in their existing order. SET NX still chooses one
+  // atomic winner, including concurrent valid copies, before minting or writes.
+  if (!(await claimNonce({ purpose: proofNoncePurpose(payload as unknown as Record<string, unknown>, "challenge"), principal: payload.passport_id, nonce: payload.nonce }, NONCE_TTL_S))) {
+    return securityFail(401, "replay_detected");
+  }
 
   // 6. Mint the visa.
   //
@@ -378,10 +385,25 @@ async function handlePost(req: Request) {
     spentMicrocents: Number(agent.spent_microcents ?? 0),
   });
 
+  // Ownership follows the key that signed, including a still-valid grace key.
+  // The key/status predicates prevent a concurrent rotation or revoke from
+  // attributing this signature to a replacement. Already-owned rows do no write.
+  const retired = found.usedRetiredKey;
+  if (retired ? agent.previous_owned === false : agent.passport_owned_at === null) {
+    let ownership = db.from("agents")
+      .update(retired ? { previous_owned: true } : { passport_owned_at: new Date().toISOString() })
+      .eq("id", agent.id).eq("user_id", agent.user_id).eq("status", "active")
+      .eq(retired ? "previous_passport_pubkey" : "passport_pubkey", payload.passport_id);
+    ownership = retired ? ownership.eq("previous_owned", false) : ownership.is("passport_owned_at", null);
+    const { data: marked, error } = await ownership.select("id").maybeSingle();
+    if (error) return fail(500, "ownership_update_failed");
+    if (!marked) return fail(409, "passport_changed");
+  }
+
   // Coalesced last-seen (flushed to Postgres by the reconcile cron).
   waitUntil(Promise.resolve(touchLastSeen(agent.id)).catch(() => undefined));
 
-  // Evidence about custody, recorded only now — after step 5 proved the caller
+  // Evidence about custody, recorded only now — after step 4 proved the caller
   // holds the key. A passport id is public (`/verify/[passportId]`, the
   // published fleet listing), so a write any earlier would let a stranger who
   // merely knows an agent's id decide what its operator's dashboard reports.

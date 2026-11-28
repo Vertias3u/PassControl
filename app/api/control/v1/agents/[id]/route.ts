@@ -1,5 +1,4 @@
 // GET /api/control/v1/agents/{id} — fetch one of the caller's agents (read scope).
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

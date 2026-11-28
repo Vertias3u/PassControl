@@ -1,3 +1,4 @@
+import { databaseGate } from "./support/database-gate";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -18,7 +19,7 @@ import { retryOnDeadlock, retryThrowingOnDeadlock } from "./db-deadlock-retry";
  *
  * SKIPS only when the database is unreachable.
  */
-const CONTAINER = process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
+const CONTAINER = process.env.TEST_DB_CONTAINER ?? process.env.LIMITS_DB_CONTAINER ?? "supabase_db_PassControl";
 const DB = process.env.LIMITS_DB ?? "postgres";
 const MIGRATION = readFileSync(
   new URL("../db/migrations/0076_account_object_limits.sql", import.meta.url),
@@ -57,7 +58,7 @@ function live(): boolean {
   }
 }
 
-const up = live();
+const up = databaseGate({ reachable: live(), target: `${CONTAINER}/${DB}` });
 const when = up ? it : it.skip;
 
 /** One rolled-back transaction: 0076, a fresh account, limits, then `body`. */

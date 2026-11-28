@@ -15,8 +15,8 @@ const mcpPresets: string[] = MCP_PRESETS;
 //
 // These are the three docs a stranger actually reads (PUBLIC_README becomes the
 // public repo's README.md), so an integration missing here is an integration
-// that effectively does not exist. Naming a preset is cheap; discovering months
-// later that nobody knew it existed is not.
+// that effectively does not exist. The owner also permits pointing readers at
+// the canonical source and generated CLI list instead of repeating that list.
 // The readme is PUBLIC_README.md here and README.md in the curated public repo
 // (scripts/curate-public.sh renames it), so it is named by both. Hardcoding the
 // private name passed here and failed in the public tree — the one place the
@@ -37,11 +37,16 @@ async function doc(name: string): Promise<string> {
 }
 
 describe("public docs advertise every integration the CLI accepts", () => {
-  it.each(PUBLIC_DOCS)("%s names every sidecar preset", async (path) => {
+  it.each(PUBLIC_DOCS)("%s names sidecar presets or points to their canonical generated list", async (path) => {
     const text = (await doc(path)).toLowerCase();
-    const missing = sidecarPresets.filter((preset) => !text.includes(preset.toLowerCase()));
-
-    expect(missing, `${path} never mentions: ${missing.join(", ")}`).toEqual([]);
+    if (path === "readme") {
+      expect(text).toContain("[`cli/presets.mjs`](./cli/presets.mjs)");
+      expect(text).toContain("`passcontrol env` with an unknown name");
+      expect(text).toContain("generated list");
+    } else {
+      const missing = sidecarPresets.filter((preset) => !text.includes(preset.toLowerCase()));
+      expect(missing, `${path} never mentions: ${missing.join(", ")}`).toEqual([]);
+    }
   });
 
   // The MCP clients are documented in the same breath and drifted for the same

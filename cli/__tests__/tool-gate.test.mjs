@@ -186,10 +186,17 @@ describe("injection holds", () => {
     expect((await g.decide(bash("x"), none, 600, state)).systemMessage).toBe(out.systemMessage);
     expect(askOwner).not.toHaveBeenCalled();
   });
+  it.each(["deny", "ask_owner", undefined])("denies an escalated refusal with a differing or unknown gateway verdict %s", async (effect) => {
+    const onHold = vi.fn();
+    const { g, onDecision } = gate({ onHold, askOwner: async () => ({ state: "refused", effect }) });
+    expect(decision(await g.decide(bash("x"), none, 600, "tainted"))).toBe("deny");
+    expect(onHold).toHaveBeenCalledWith({ tool: "Bash", outcome: "unavailable" });
+    expect(onDecision.mock.calls.map(([r]) => r.decision)).toEqual(["owner_unavailable"]);
+  });
   it.each([null, "ask"])("falls back to %s after refused and refreshes before the next decision", async (effect) => {
     const refresh = vi.fn();
     const onHold = vi.fn();
-    const { g, onDecision } = gate({ refresh, onHold, askOwner: async () => ({ state: "refused" }) });
+    const { g, onDecision } = gate({ refresh, onHold, askOwner: async () => ({ state: "refused", effect }) });
     const entry = effect ? rules([{ tool: "Bash", effect }]) : none;
     expect(decision(await g.decide(bash("x"), entry, 600, "tainted"))).toBe(effect);
     // The tool goes ahead on its own rules: the page gets their record, never "owner unavailable".

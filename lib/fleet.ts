@@ -1,3 +1,4 @@
+import { passportProofProblem, passportProofStatus } from "@/lib/auth/passport-proof";
 // Canonical fleet mutations — the SINGLE implementation of the security/money-
 // touching agent operations, used by BOTH the dashboard server actions and the
 // public control-plane API so behavior is identical across surfaces.
@@ -66,7 +67,9 @@ function passportExpiry(value: unknown, now: number = Date.now()): string | null
     return new Date(now + DEFAULT_PASSPORT_LIFETIME_DAYS * DAY_MS).toISOString();
   }
   if (value === null) return null;
-  const at = Date.parse(String(value));
+  // A string only: String() would turn ["2099-…"] or 2099 into a date (round 4).
+  if (typeof value !== "string") throw new Error("Invalid expiry date.");
+  const at = Date.parse(value);
   if (!Number.isFinite(at)) throw new Error("Invalid expiry date.");
   if (at <= now) throw new Error("Passport expiry must be in the future.");
   return new Date(at).toISOString();
@@ -84,6 +87,7 @@ export type CreationPeriodLimit = {
 };
 
 /** Create an agent for a tenant (validates input; passport_pubkey must be unique). */
+
 export async function createAgent(
   db: SupabaseClient,
   userId: string,
@@ -99,12 +103,15 @@ export async function createAgent(
   } catch (e) {
     return { ok: false, status: 422, code: "invalid_request", message: (e as Error).message };
   }
+  const proofProblem = passportProofProblem(userId, clean.passportPubkey, (input as Record<string, unknown>).passportProof);
+  if (proofProblem) return { ok: false, status: passportProofStatus(proofProblem), code: proofProblem, message: proofProblem };
   const { data, error } = await db
     .from("agents")
     .insert({
       user_id: userId,
       name: clean.name,
       passport_pubkey: clean.passportPubkey,
+      passport_owned_at: new Date().toISOString(),
       allowed_scopes: clean.scopes,
       budget_tokens: clean.budget_tokens,
       budget_cents: clean.budget_cents,
@@ -297,16 +304,20 @@ export async function attachAgentPassport(
   db: DirectKeyDatabase,
   userId: string,
   agentId: string,
-  passportPubkeyInput: unknown
+  passportPubkeyInput: unknown,
+  passportProof?: unknown
 ): Promise<FleetResult<{ id: string; passportPubkey: string }>> {
   const passportPubkey = typeof passportPubkeyInput === "string" ? passportPubkeyInput.trim() : "";
   if (!passportPubkey || !passportIdToPublicKey(passportPubkey)) {
     return { ok: false, status: 422, code: "invalid_request", message: "Invalid passport public key." };
   }
+  const proofProblem = passportProofProblem(userId, passportPubkey, passportProof);
+  if (proofProblem) return { ok: false, status: passportProofStatus(proofProblem), code: proofProblem, message: proofProblem };
   const { data, error } = await db.rpc("attach_agent_passport", {
     p_user_id: userId,
     p_agent_id: agentId,
     p_passport_pubkey: passportPubkey,
+    p_passport_owned_at: new Date().toISOString(),
   });
   if (error) {
     const code = rpcErrorCode(error);
@@ -336,7 +347,7 @@ export async function updateAgent(
   userId: string,
   agentId: string,
   patch: unknown,
-  options: { auditBudgetChange?: boolean } = {}
+  options: { auditBudgetChange?: boolean; expectedPolicy?: Record<string, unknown> } = {}
 ): Promise<FleetResult<{
   id: string;
   budgetsLive?: boolean;
@@ -391,8 +402,13 @@ export async function updateAgent(
     } catch { /* Save normally; do not invent an earlier value. */ }
   }
   let written = clean;
-  const write = (patch: typeof clean) =>
-    db.from("agents").update(patch).eq("user_id", userId).eq("id", agentId).select("id").maybeSingle();
+  const write = (patch: typeof clean) => {
+    let query = db.from("agents").update(patch).eq("user_id", userId).eq("id", agentId);
+    for (const [field, value] of Object.entries(options.expectedPolicy ?? {})) {
+      query = value == null ? query.is(field, null) : query.eq(field, typeof value === "object" ? JSON.stringify(value) : value);
+    }
+    return query.select("id").maybeSingle();
+  };
   let { data, error } = await write(clean);
   // A database without 0088 has no switch columns. A patch that only CLEARS them
   // (no line, or "pause") means the same thing there without them, so it is saved
@@ -626,7 +642,8 @@ export async function rotatePassport(
   agentId: string,
   newPassportPubkey: string,
   graceSeconds: number,
-  expiresAtInput?: string | null
+  expiresAtInput?: string | null,
+  passportProof?: unknown
 ): Promise<
   FleetResult<{
     id: string;
@@ -636,7 +653,7 @@ export async function rotatePassport(
     expiresAt: string | null;
   }>
 > {
-  if (!passportIdToPublicKey(String(newPassportPubkey ?? "").trim())) {
+  if (typeof newPassportPubkey !== "string" || !passportIdToPublicKey(newPassportPubkey.trim())) {
     return {
       ok: false,
       status: 422,
@@ -645,6 +662,8 @@ export async function rotatePassport(
     };
   }
   const newKey = String(newPassportPubkey).trim();
+  const proofProblem = passportProofProblem(userId, newKey, passportProof);
+  if (proofProblem) return { ok: false, status: passportProofStatus(proofProblem), code: proofProblem, message: proofProblem };
 
   if (
     typeof graceSeconds !== "number" ||
@@ -683,6 +702,16 @@ export async function rotatePassport(
       message: "Only an active passport can be rotated.",
     };
   }
+  // A keyless agent (a restore, or 0107's conversion) has nothing to rotate FROM; the
+  // conditional write below would miss and answer "changed in flight, retry" forever.
+  if (!agent.passport_pubkey) {
+    return {
+      ok: false,
+      status: 409,
+      code: "no_passport",
+      message: "This agent has no passport to rotate. Attach one with a signed proof instead.",
+    };
+  }
   if (agent.passport_pubkey === newKey) {
     return {
       ok: false,
@@ -713,6 +742,7 @@ export async function rotatePassport(
     // not yet installed.
     .update({
       passport_pubkey: newKey,
+      passport_owned_at: new Date().toISOString(),
       previous_passport_pubkey: agent.passport_pubkey,
       previous_valid_until: previousValidUntil,
       expires_at: expiresAt,
@@ -723,6 +753,10 @@ export async function rotatePassport(
     // first changes passport_pubkey, and this then matches nothing rather than
     // overwriting a key it never saw.
     .eq("passport_pubkey", agent.passport_pubkey)
+    // And only while it is still active. A revoke that commits between the read
+    // above and this write must win: otherwise the rotation reports success on a
+    // revoked agent, and 0101 retires the brand-new key with it, permanently.
+    .eq("status", "active")
     .select("id")
     .maybeSingle();
   if (error) {
@@ -740,12 +774,10 @@ export async function rotatePassport(
   }
   if (!data) return { ok: false, status: 409, code: "rotation_conflict" };
 
-  // The retired key is returned because the audit row is the only place it
-  // survives: lib/reconcile.ts clears previous_passport_pubkey once the grace
-  // window closes, and after that nothing in the database can name the key that
-  // was retired. The public revocation list is built from that audit row, so a
-  // rotation that does not record it is a key no verifier can ever be told
-  // about. Taken from the row we read, never from the argument.
+  // The retired key is returned for the audit row, which says who retired it:
+  // lib/reconcile.ts clears previous_passport_pubkey once the grace window
+  // closes, and 0101's tombstone keeps the key and its time but, on purpose, no
+  // agent or account. Taken from the row we read, never from the argument.
   return {
     ok: true,
     value: {
@@ -775,8 +807,12 @@ export async function setPassportExpiry(
   expiresAt: string | null
 ): Promise<FleetResult<{ id: string; expiresAt: string | null }>> {
   let value: string | null = null;
-  if (expiresAt !== null && expiresAt !== undefined) {
-    const at = Date.parse(String(expiresAt));
+  // undefined has always meant "never", like null; only another type is refused.
+  if (expiresAt != null) {
+    if (typeof expiresAt !== "string") {
+      return { ok: false, status: 422, code: "invalid_request", message: "Invalid expiry date." };
+    }
+    const at = Date.parse(expiresAt);
     if (!Number.isFinite(at)) {
       return { ok: false, status: 422, code: "invalid_request", message: "Invalid expiry date." };
     }
@@ -936,7 +972,7 @@ export async function grantBreakGlass(
   // Mandatory, and mandatory at the schema level too. An elevation with no
   // stated reason is an elevation nobody can review, which is the failure this
   // whole feature is built around avoiding.
-  const reason = String(input.reason ?? "").trim();
+  const reason = typeof input.reason === "string" ? input.reason.trim() : "";
   if (reason.length < 1 || reason.length > BREAK_GLASS_REASON_MAX) {
     return {
       ok: false,
@@ -946,7 +982,8 @@ export async function grantBreakGlass(
     };
   }
 
-  const ttl = Number(input.ttlSeconds);
+  const ttl = typeof input.ttlSeconds === "number" || typeof input.ttlSeconds === "string"
+    ? Number(input.ttlSeconds) : NaN;
   if (
     !Number.isFinite(ttl) ||
     !Number.isInteger(ttl) ||

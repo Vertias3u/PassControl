@@ -1,14 +1,12 @@
 "use server";
 // "Ask me first": the owner's answer from the dashboard.
 //
-// Signed in is enough, with no two-factor step-up: the same bar as a Telegram
-// tap, which this is the dashboard's equal of. An approval admits ONE request
-// the owner can read in full on this page, for ten minutes; it widens nothing
-// else. The user id comes from the verified session, never from the client,
-// and decideApproval refuses an approval that belongs to another workspace.
+// Approving releases a restriction for one request, so it needs the strict
+// second-factor gate. Denial remains reachable with the authenticated session.
 import { recordAdminAction } from "@/lib/audit";
 import { closeTelegramPrompt } from "@/lib/alerts/approvals";
 import { decideApproval, readApproval, type ApprovalDecision } from "@/lib/state/approvals";
+import { mfaAuthorizedUser } from "@/lib/mfa";
 import { userClient } from "@/lib/supabase/server";
 
 export type DecideResult = { state: ApprovalDecision | "used" | "pending" | "missing" } | { error: string };
@@ -20,6 +18,12 @@ export async function decideApprovalAction(id: string, decision: ApprovalDecisio
     data: { user },
   } = await db.auth.getUser();
   if (!user) return { error: "Sign in again to answer this." };
+  if (decision === "approved") {
+    const gate = await mfaAuthorizedUser(db);
+    if (!gate.ok || gate.user.id !== user.id) return { error: !gate.ok && gate.reason === "step_up_required"
+      ? "Complete two-factor verification before approving this request."
+      : "Your authentication assurance could not be verified. Try again." };
+  }
 
   let before;
   let result;

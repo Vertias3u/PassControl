@@ -19,6 +19,39 @@ interface Target {
   scrollIntoView(options: { block: "start"; behavior: "instant" }): void;
 }
 
+export interface DetailsNode {
+  tagName?: string;
+  open?: boolean;
+  parentElement: DetailsNode | null;
+}
+
+/**
+ * Opens every enclosing <details> element (including the target itself if it is
+ * one) for an in-page hash so deep links to folded sections land visibly.
+ */
+export function openEnclosingDetails<T extends DetailsNode>(
+  hash: string,
+  doc: { getElementById(id: string): T | null }
+): T | null {
+  let id: string;
+  try {
+    id = decodeURIComponent(hash.replace(/^#/, ""));
+  } catch {
+    return null;
+  }
+  if (!id) return null;
+  const target = doc.getElementById(id);
+  if (!target) return null;
+  let current: DetailsNode | null = target;
+  while (current) {
+    if (current.tagName?.toUpperCase() === "DETAILS") {
+      current.open = true;
+    }
+    current = current.parentElement;
+  }
+  return target;
+}
+
 export interface HashLandingWindow {
   location: { hash: string };
   document: { getElementById(id: string): Target | null; body: unknown };
@@ -56,4 +89,29 @@ export function holdHashTarget(win: HashLandingWindow): () => void {
   for (const type of LET_GO_ON) win.addEventListener(type, stop, { passive: true });
   const timer = win.setTimeout(stop, HOLD_MS);
   return stop;
+}
+
+/**
+ * The hash a click should land on, when it is a plain click on a link to this
+ * same page; null otherwise.
+ *
+ * It deliberately does NOT look at `defaultPrevented`. Next's <Link> prevents
+ * every click it handles, and React listens on `document`, so a listener that
+ * skipped prevented clicks skipped every Link click: the dashboard's collapsed
+ * sections never opened from the sidebar.
+ */
+export function samePageHashOf(
+  event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean },
+  href: string,
+  location: { origin: string; pathname: string; href: string }
+): string | null {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
+  let url: URL;
+  try {
+    url = new URL(href, location.href);
+  } catch {
+    return null;
+  }
+  if (url.origin !== location.origin || url.pathname !== location.pathname || !url.hash) return null;
+  return url.hash;
 }

@@ -23,7 +23,6 @@ import {
   type StepRow,
 } from "@/lib/verify/receipt-view";
 import {
-  STATEMENT_LIMITS,
   describeChain,
   describeCoverage,
   describeStatementFailure,
@@ -47,6 +46,14 @@ const STEP_LABEL: Record<(typeof STEP_ORDER)[number], string> = {
   jwks: "Issuer published its keys",
   key: "Signing key is one the issuer publishes",
   signature: "Signature matches the contents",
+};
+
+const STATE_WORD: Record<StepRow["state"], string> = {
+  waiting: "not started",
+  active: "checking",
+  pass: "passed",
+  fail: "failed",
+  "not-reached": "not reached",
 };
 
 export function StatementVerifier() {
@@ -107,10 +114,10 @@ export function StatementVerifier() {
   }, [input, running]);
 
   return (
-    <section className="grid gap-6">
-      <div className="grid gap-3">
+    <div className="grid min-w-0 gap-6">
+      <section className="grid min-w-0 gap-3 rounded-xl border border-border bg-card p-5 sm:p-6">
         <label htmlFor="statement" className="text-sm font-semibold text-foreground">
-          Paste a spend statement
+          Signed spend statement
         </label>
         {/*
           The placeholder is truncated on purpose, exactly as ReceiptVerifier's
@@ -125,58 +132,155 @@ export function StatementVerifier() {
           rows={5}
           spellCheck={false}
           placeholder="eyJhbGciOiJFZERTQSIs… (one long line, two dots in it)"
-          className="w-full rounded-lg border border-border bg-background p-3 font-mono text-xs"
+          className="w-full min-w-0 resize-y rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs leading-5 text-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         />
-        <div>
-          <button type="button" onClick={run} disabled={running || !input.trim()} className="pc-button">
-            {running ? "Checking…" : "Check it"}
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={run}
+            disabled={running || !input.trim()}
+            className="inline-flex min-h-10 w-fit items-center justify-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            {running ? "Checking…" : "Check statement"}
           </button>
         </div>
-      </div>
+      </section>
 
-      {outcome ? (
-        <ol className="grid gap-1 text-sm" data-state="steps">
-          {rows.map((row) => (
-            <li key={row.name} data-step={row.name} data-state={row.state} className="flex gap-2">
-              <span aria-hidden>
-                {row.state === "pass" ? "✓" : row.state === "fail" ? "✗" : "·"}
-              </span>
-              <span className={row.state === "not-reached" ? "text-muted-foreground" : undefined}>
-                {STEP_LABEL[row.name]}
-              </span>
-              {row.ms !== null ? (
-                <span className="ml-auto text-xs text-muted-foreground">{row.ms}ms</span>
-              ) : null}
-            </li>
-          ))}
-        </ol>
-      ) : null}
-
-      {outcome?.kind === "invalid" ? (
-        <div
-          className="rounded-lg border border-[var(--danger)] p-4 text-sm"
-          data-state="invalid"
-          data-failure={outcome.presentation.kind}
-        >
-          <p className="m-0 font-bold text-foreground">{outcome.presentation.title}</p>
-          <p className="mt-2 mb-0 text-muted-foreground">{outcome.presentation.body}</p>
-        </div>
+      {!running && !outcome && !input.trim() ? (
+        <p className="m-0 max-w-prose text-sm text-muted-foreground" data-empty-state="statement">
+          Nothing checked yet. Paste a signed spend statement above to verify it.
+        </p>
       ) : null}
 
       {outcome?.kind === "valid" ? <ValidStatement claims={outcome.claims} /> : null}
+      {outcome?.kind === "invalid" ? <InvalidStatement presentation={outcome.presentation} /> : null}
 
-      <section className="rounded-xl border border-border bg-secondary/50 p-6 text-sm leading-6 text-muted-foreground">
-        <h2 className="m-0 text-base font-bold text-foreground">
-          What this page does and does not say
+      {outcome ? (
+        <StatementChecks
+          rows={rows}
+          kind={outcome.kind === "invalid" ? outcome.presentation.kind : null}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function StatementChecks({
+  rows,
+  kind,
+}: {
+  rows: StepRow[];
+  kind: FailurePresentation["kind"] | null;
+}) {
+  const rail =
+    kind === "forged"
+      ? "bg-destructive"
+      : kind === "unchecked"
+        ? "bg-muted-foreground"
+        : "bg-emerald-500/80";
+
+  return (
+    <section className="overflow-hidden rounded-xl border border-border bg-card">
+      <div className={`h-1 w-full ${rail}`} aria-hidden="true" />
+      <div className="p-5 sm:p-6">
+        <h2 className="m-0 text-sm font-semibold text-foreground">Checks</h2>
+        <ol
+          className="mt-3 mb-0 grid list-none divide-y divide-border p-0 text-sm"
+          data-state="steps"
+          aria-label="Verification checks"
+        >
+          {rows.map((row) => {
+            const uncheckedFail = kind === "unchecked" && row.state === "fail";
+            return (
+              <li
+                key={row.name}
+                data-step={row.name}
+                data-state={row.state}
+                className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-3 py-2.5 first:pt-1 last:pb-0"
+              >
+                <span
+                  aria-hidden="true"
+                  className={
+                    row.state === "pass"
+                      ? "text-center text-emerald-400"
+                      : uncheckedFail
+                        ? "text-center text-muted-foreground"
+                        : row.state === "fail"
+                          ? "text-center text-destructive"
+                          : "text-center text-muted-foreground"
+                  }
+                >
+                  {row.state === "pass"
+                    ? "✓"
+                    : uncheckedFail
+                      ? "!"
+                      : row.state === "fail"
+                        ? "✗"
+                        : "·"}
+                </span>
+                <span
+                  className={
+                    row.state === "not-reached"
+                      ? "min-w-0 break-words text-muted-foreground"
+                      : row.state === "fail" && !uncheckedFail
+                        ? "min-w-0 break-words font-semibold text-destructive"
+                        : "min-w-0 break-words text-foreground"
+                  }
+                >
+                  {STEP_LABEL[row.name]}
+                  <span className="sr-only"> — {STATE_WORD[row.state]}</span>
+                </span>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {row.state === "not-reached"
+                    ? "not reached"
+                    : row.ms !== null
+                      ? `${row.ms} ms`
+                      : ""}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+function InvalidStatement({ presentation }: { presentation: FailurePresentation }) {
+  const forged = presentation.kind === "forged";
+  return (
+    <section
+      className={`overflow-hidden rounded-xl border bg-card text-sm ${
+        forged ? "border-destructive/65" : "border-border"
+      }`}
+      data-state="invalid"
+      data-failure={presentation.kind}
+    >
+      <div
+        className={`w-full ${forged ? "h-2 bg-destructive" : "h-1.5 bg-muted-foreground"}`}
+        aria-hidden="true"
+      />
+      <div className={`p-5 sm:p-6 ${forged ? "bg-destructive/15" : "bg-secondary"}`}>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+            forged
+              ? "border-destructive/50 bg-destructive/15 text-red-400"
+              : "border-border bg-background text-muted-foreground"
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${forged ? "bg-red-400" : "bg-muted-foreground"}`}
+            aria-hidden="true"
+          />
+          {forged ? "Do not rely on this" : "Could not check"}
+        </span>
+        <h2 className="mt-2.5 mb-0 text-xl font-semibold leading-7 text-foreground">
+          {presentation.title}
         </h2>
-        <ul className="mt-3 mb-0 grid list-disc gap-2 pl-5">
-          {STATEMENT_LIMITS.map((limit) => (
-            <li key={limit.body}>
-              <strong className="text-foreground">{limit.claim}</strong> {limit.body}
-            </li>
-          ))}
-        </ul>
-      </section>
+        <p className="mt-2 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
+          {presentation.body}
+        </p>
+      </div>
     </section>
   );
 }
@@ -186,46 +290,73 @@ function ValidStatement({ claims }: { claims: StatementClaims }) {
   const chain = describeChain(claims);
 
   return (
-    <div className="grid gap-4 rounded-lg border border-[var(--success)] p-4 text-sm" data-state="valid">
-      <p className="m-0 font-bold text-foreground">
-        Signed by {claims.iss}, and unchanged since.
-      </p>
+    <section
+      className="overflow-hidden rounded-xl border border-border bg-card text-sm"
+      data-state="valid"
+    >
+      <div className="h-1 w-full bg-emerald-500/80" aria-hidden="true" />
+      <div className="border-b border-border p-5 sm:p-6">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+          Signature matches
+        </span>
+        <h2 className="mt-2.5 mb-0 text-xl font-semibold leading-7 text-foreground">
+          Signed by <span className="break-all">{claims.iss}</span>, and unchanged since.
+        </h2>
+        <p className="mt-2 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
+          Whether you trust that issuer is your own judgement — this confirms the signature and
+          commitment, not that the totals add up.
+        </p>
+      </div>
 
-      <dl className="m-0 grid gap-2">
-        <div className="flex gap-3">
-          <dt className="w-28 shrink-0 text-muted-foreground">Window</dt>
-          <dd className="m-0" data-field="window">{formatWindow(claims.per)}</dd>
+      <dl className="m-0 divide-y divide-border p-5 text-sm sm:p-6">
+        <div className="grid gap-1.5 pb-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4">
+          <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">Window</dt>
+          <dd className="m-0 min-w-0 text-foreground" data-field="window">
+            {formatWindow(claims.per)}
+          </dd>
         </div>
-        <div className="flex gap-3">
-          <dt className="w-28 shrink-0 text-muted-foreground">Workspace</dt>
-          <dd className="m-0 font-mono text-xs" data-field="sub">{claims.sub}</dd>
+        <div className="grid gap-1.5 py-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4">
+          <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">Workspace</dt>
+          <dd className="m-0 min-w-0 break-all font-mono text-xs text-foreground" data-field="sub">
+            {claims.sub}
+          </dd>
         </div>
-        <div className="flex gap-3">
-          <dt className="w-28 shrink-0 text-muted-foreground">Total</dt>
-          <dd className="m-0" data-field="cost">{formatStatementCost(claims.cost)}</dd>
+        <div className="grid gap-1.5 py-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4">
+          <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">Total</dt>
+          <dd className="m-0 min-w-0 font-semibold text-foreground" data-field="cost">
+            {formatStatementCost(claims.cost)}
+          </dd>
         </div>
-        <div className="flex gap-3">
-          <dt className="w-28 shrink-0 text-muted-foreground">Commitment</dt>
-          <dd className="m-0 break-all font-mono text-xs" data-field="root">
+        <div className="grid gap-1.5 py-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4">
+          <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">Commitment</dt>
+          <dd className="m-0 min-w-0 break-all font-mono text-xs text-foreground" data-field="root">
             {claims.root ?? "none — this window covered no receipts"}
           </dd>
         </div>
+        <div className="grid gap-1.5 py-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4">
+          <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">Coverage</dt>
+          <dd className="m-0 min-w-0" data-state={`coverage-${coverage.state}`}>
+            <p className="m-0 max-w-prose text-foreground">{coverage.headline}</p>
+            {coverage.notes.length > 0 ? (
+              <ul className="mt-2 mb-0 grid max-w-prose list-disc gap-1 pl-5 text-xs leading-5 text-amber-400">
+                {coverage.notes.map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+            ) : null}
+          </dd>
+        </div>
+        <div className="grid gap-1.5 pt-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4">
+          <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">Chain</dt>
+          <dd
+            className="m-0 min-w-0 max-w-prose text-muted-foreground"
+            data-state={`chain-${chain.state}`}
+          >
+            {chain.text}
+          </dd>
+        </div>
       </dl>
-
-      <div data-state={`coverage-${coverage.state}`}>
-        <p className="m-0">{coverage.headline}</p>
-        {coverage.notes.length > 0 ? (
-          <ul className="mt-2 mb-0 grid list-disc gap-1 pl-5 text-[var(--warning)]">
-            {coverage.notes.map((note) => (
-              <li key={note}>{note}</li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-
-      <p className="m-0 text-muted-foreground" data-state={`chain-${chain.state}`}>
-        {chain.text}
-      </p>
-    </div>
+    </section>
   );
 }

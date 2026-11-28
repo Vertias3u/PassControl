@@ -8,7 +8,7 @@ function formatUsd(value: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(value);
 }
 
-export function DirectAgentIdentity({ passport }: { passport: AgentPassportView }) {
+export function DirectAgentIdentity({ passport, userId }: { passport: AgentPassportView; userId?: string }) {
   return (
     <section className="grid gap-5 rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-6" aria-labelledby="direct-agent-identity-heading">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -26,8 +26,8 @@ export function DirectAgentIdentity({ passport }: { passport: AgentPassportView 
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill status={passport.agent.status as StatusType} />
-          {passport.agent.status !== "revoked" ? (
-            <DirectAgentPassportUpgrade agentId={passport.agent.id} agentName={passport.agent.name} />
+          {userId && passport.agent.status !== "revoked" ? (
+            <DirectAgentPassportUpgrade userId={userId} agentId={passport.agent.id} agentName={passport.agent.name} />
           ) : null}
         </div>
       </div>

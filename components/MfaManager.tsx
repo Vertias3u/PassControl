@@ -119,7 +119,7 @@ export function MfaManager({ status }: { status: Status }) {
           {/* Supabase returns an SVG data-URL — rendered as an image, no HTML injection. */}
           <img src={enroll.qr} alt="TOTP QR code" width={176} height={176} style={{ background: "#fff", borderRadius: 8 }} />
           <div className="grid gap-1">
-            <span className="text-xs uppercase tracking-wide text-muted-foreground">Or enter this secret manually</span>
+            <span className="text-xs font-medium text-muted-foreground">Or enter this secret manually</span>
             <code className="mono break-all text-xs">{enroll.secret}</code>
           </div>
           <div><span>2</span><p><strong>Verify the setup</strong><small>Enter the current six-digit code to enable protection.</small></p></div>
@@ -176,8 +176,8 @@ export function MfaManager({ status }: { status: Status }) {
                 {copyState === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                 {copyState === "copied" ? "Copied" : "Copy all"}
               </button>
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" style={{ width: "auto" }} checked={ack} onChange={(e) => setAck(e.target.checked)} />
+              <label className="flex min-h-6 items-center gap-2 text-sm">
+                <input type="checkbox" className="pc-check" checked={ack} onChange={(e) => setAck(e.target.checked)} />
                 I&apos;ve saved these
               </label>
             </div>

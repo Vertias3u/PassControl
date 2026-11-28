@@ -93,3 +93,26 @@ describe("CLI service host table", () => {
     expect(entry.upstreamUrl(token, "/x", "")).toBe(`${entry.origin}${BASE_PATHS[service]}/x`);
   });
 });
+
+// Whole-repo review 2026-11-25 (Gemini b1, suspicion): `//host/path` is not origin-form.
+// Resolved against the gateway it names ANOTHER origin, so a sender proof signed for it
+// would name a host this sidecar never sends to. Refused like any malformed target.
+describe("a scheme-relative request target", () => {
+  it("is refused, not passed through as a path", () => {
+    expect(classifyProxyRequest({ url: "//evil.example/api/v1/self", gatewayOrigin: "https://gw.example" })).toMatchObject({ allow: false });
+    expect(classifyProxyRequest({ url: "/api/v1/self", gatewayOrigin: "https://gw.example" })).toMatchObject({ allow: true });
+  });
+
+  it.each([
+    "/\\evil.example/api/v1/self",
+    "/\\:80",
+    "/api\\v1/self",
+    "/api/v1/self?value=\\evil.example",
+  ])("refuses an origin-form target containing a backslash: %s", (url) => {
+    expect(classifyProxyRequest({ url, gatewayOrigin: "https://gw.example" })).toMatchObject({
+      allow: false,
+      status: 400,
+      code: "bad_request_target",
+    });
+  });
+});

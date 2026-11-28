@@ -127,16 +127,33 @@ describe("the first-call guide reuses the first-run provider read", () => {
 });
 
 describe("what the Control Tower is left showing", () => {
-  it("puts state before live activity, then fleet before forensic history", () => {
+  // 2.0 order (owner, 2026-11-22: home answers "does anything need me"): the stop,
+  // then what needs you, then the agents; live calls, spend and history fold away.
+  it("puts the stop and what needs you first, then the agents, then the folded detail", () => {
     const at = (needle: string) => dashboard.indexOf(needle);
-    expect(at("<GlobalKillSwitchBar")).toBeLessThan(at("<FirstCallActivation"));
+    expect(at("<GlobalKillSwitchBar")).toBeLessThan(at("<FleetAttentionQueue"));
+    expect(at("<FleetAttentionQueue")).toBeLessThan(at("<FirstCallActivation"));
     expect(at("<FirstCallActivation")).toBeLessThan(at("<FleetOverviewCards"));
-    expect(at("<FleetOverviewCards")).toBeLessThan(at("<DeparturesBoard"));
+    expect(at("<FleetOverviewCards")).toBeLessThan(at("<AgentFleetTable"));
+    expect(at("<AgentFleetTable")).toBeLessThan(at("<DeparturesBoard"));
     expect(at("<DeparturesBoard")).toBeLessThan(at("<SpendChart"));
-    expect(at("<SpendChart")).toBeLessThan(at("<AgentFleetTable"));
-    expect(at("<AgentFleetTable")).toBeLessThan(at("<ActivityWorkspace"));
+    expect(at("<SpendChart")).toBeLessThan(at("<ActivityWorkspace"));
+    // The detail sections fold; the stop never does.
+    expect(dashboard).toMatch(/<details id="activity"/);
+    expect(dashboard).toMatch(/<details id="spend"/);
+    expect(dashboard.slice(0, at("<GlobalKillSwitchBar"))).not.toMatch(/<details[\s>]/);
     expect(at("<ActivityWorkspace")).toBeLessThan(at("<OperationsPanel"));
     expect(read("components/FleetOverviewCards.tsx")).toContain("pc-overview-status-rail");
+  });
+
+  // Owner, 2026-11-23: the home page was crowded, and its title said "Nothing
+  // needs you" over a queue titled "What needs attention" full of idle agents.
+  // Housekeeping stays in the agents table; home shows only real alerts.
+  it("keeps housekeeping off the home page: queue, title and card count the same alerts", () => {
+    expect(dashboard).toMatch(/const urgentAttention = attentionQueue\.filter\(\(item\) => attentionItemTone\(item\) !== "neutral"\)/);
+    expect(dashboard).toContain("<FleetAttentionQueue items={urgentAttention} />");
+    expect(dashboard).toContain("summariseFleetAttention(urgentAttention)");
+    expect(dashboard).toContain("attention: urgentAttention,");
   });
 
   it("keeps exactly one agent_logs query — the board and the audit log share it", () => {

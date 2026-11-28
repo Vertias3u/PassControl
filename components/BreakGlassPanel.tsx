@@ -124,7 +124,7 @@ export function BreakGlassPanel({
 
   return (
     <section
-      className="grid gap-4 rounded-xl border p-5 shadow-sm sm:p-6"
+      className="grid gap-4 rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6"
       aria-labelledby="break-glass-heading"
       data-state={grant ? "elevated" : "closed"}
       style={
@@ -133,17 +133,11 @@ export function BreakGlassPanel({
               borderColor: "var(--warning)",
               background: "color-mix(in srgb, var(--warning) 8%, transparent)",
             }
-          : { borderColor: "var(--border)", background: "var(--card)" }
+          : undefined
       }
     >
       <div>
-        <p
-          className="m-0 text-xs font-semibold uppercase tracking-[0.16em]"
-          style={{ color: grant ? "var(--warning)" : "var(--muted-foreground)" }}
-        >
-          Deliberate exception
-        </p>
-        <h2 id="break-glass-heading" className="mt-2 text-lg font-bold text-foreground">
+        <h2 id="break-glass-heading" className="m-0 text-lg font-semibold text-foreground">
           Break glass
         </h2>
         <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">

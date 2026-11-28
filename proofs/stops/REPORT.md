@@ -1,5 +1,12 @@
 # Stop checks: what is proved (version 1, 2026-11-10)
 
+> The mission branch of this proof covers PassControl Cloud. Core replaces mission
+> enforcement with no-op stubs. The full `tests/stop-checks-dispatch-mission.test.ts`
+> harness runs against the Cloud tree and is pruned from Core;
+> Core has its own generated-trace harness, `tests/stop-checks-dispatch-core.test.ts`,
+> with inert mission boundaries. `tests/stop-checks-dispatch.test.ts` is only an
+> authority-age check.
+
 The claim: **a call that any stop check refuses never reaches the real provider key
 and never goes upstream.**
 
@@ -254,8 +261,8 @@ npx vitest run tests/stop-checks-service.test.ts
 
 ## Fresh stop before every send
 
-Added 2026-11-13, against commit `27e2273`. Model: `Stops/Dispatch.lean`. Route
-test: `tests/stop-checks-dispatch.test.ts`.
+Added 2026-11-13, against commit `27e2273`. Model: `Stops/Dispatch.lean`. Route tests: `tests/stop-checks-dispatch-core.test.ts` for Core and
+`tests/stop-checks-dispatch-mission.test.ts` for Cloud mission cases (pruned from Core).
 
 ### Why this section exists
 
@@ -462,8 +469,9 @@ after commit `944adc4`.
 
 ### How the proof is tied to the code
 
-`tests/stop-checks-dispatch.test.ts` ports the model line for line and uses it
-as the judge. It generates 700 seeded random traces: which stops, where they
+`tests/stop-checks-dispatch-core.test.ts` and the Cloud-only
+`tests/stop-checks-dispatch-mission.test.ts` port the model line for line and use it
+as the judge. Core uses inert mission boundaries; the Cloud harness checks missions. It generates 700 seeded random traces: which stops, where they
 land (before the request, during the upload, the approval wait, the hold, the
 key lookup, the dispatch permission, the upstream call, on any attempt), how
 much time passes (both sides of 2 seconds), 0 to 2 failovers, four kinds of
@@ -503,9 +511,12 @@ delegation reader, the Direct Agent Key authenticator, the approval loop and
 ### How to re-check
 
 ```
-cd proofs/stops && lake build
-npx vitest run tests/stop-checks-dispatch.test.ts
+(cd proofs/stops && lake build)
+npx vitest run tests/stop-checks-dispatch-core.test.ts
+# Additionally, from the Cloud checkout root only:
+npx vitest run tests/stop-checks-dispatch-mission.test.ts
 ```
 
-Both pass as they are and with every private block deleted (the Lean files, and
-the two routes plus the test).
+The Lean files and Core route harness ship publicly. Mission generated-trace
+evidence comes from the Cloud-only harness. The separate
+`tests/stop-checks-dispatch.test.ts` checks only the authority-age constant.

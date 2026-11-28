@@ -40,7 +40,6 @@
 // teach an attacker which wording got through. Without a tripwire hold, Monitor mode and off add
 // nothing, so an agent cannot learn it is watched. A policy that is refused or unreadable reports only a
 // live taint (B2's "held on a live taint"; see injectionView), and nothing otherwise.
-export const runtime = "edge";
 
 import { budgetPace } from "@/lib/budget-pace";
 import { pauseStatus } from "@/lib/budget-pause";

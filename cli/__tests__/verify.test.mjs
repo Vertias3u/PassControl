@@ -6,6 +6,7 @@ import {
   AGENT_TOKEN_TYP,
   FAILURE_REASONS,
   RECEIPT_TYP,
+  SUPPORTED_VER,
   STATEMENT_SUPPORTED_VER,
   STATEMENT_TYP,
   matchesIssuer,
@@ -151,9 +152,9 @@ describe("verifying a receipt from the CLI", () => {
     expect(result).toMatchObject({ ok: true });
   });
 
-  it("rejects a receipt newer than v4", async () => {
+  it("rejects a receipt newer than this verifier", async () => {
     const result = await verifyReceipt(
-      sign({ iss: ISSUER, jti: "future", ver: 5 }, RECEIPT_TYP),
+      sign({ iss: ISSUER, jti: "future", ver: SUPPORTED_VER + 1 }, RECEIPT_TYP),
       { issuer: ISSUER, fetch: jwksFetch() }
     );
     expect(result).toMatchObject({ ok: false, reason: "unsupported_version" });
@@ -202,24 +203,21 @@ describe("the CLI and the SDK agree", () => {
   // signature means anything.
   it("derives the same kid the app publishes", async () => {
     const { publicJwk } = await import("../../lib/crypto/instanceKey.ts").catch(() => ({}));
-    if (!publicJwk) return; // TS module not loadable in this context; covered elsewhere.
+    if (!publicJwk) throw new Error("Required app verifier module could not load; parity was not tested.");
     expect(publicJwk(PUBLIC_KEY).kid).toBe(KID);
   });
 
   it("uses the same typ strings", async () => {
     const sdk = await import("../../sdk/verify.ts").catch(() => null);
-    if (!sdk) return;
+    if (!sdk) throw new Error("Required SDK verifier module could not load; parity was not tested.");
     expect(sdk.RECEIPT_TYP).toBe(RECEIPT_TYP);
     expect(sdk.AGENT_TOKEN_TYP).toBe(AGENT_TOKEN_TYP);
     expect(sdk.STATEMENT_TYP).toBe(STATEMENT_TYP);
   });
 
   it("gates statement versions on the same line, and not on the receipt's", async () => {
-    // Asserted, not escaped. The `catch(() => null); if (!sdk) return;` idiom
-    // above it is inherited, and it means a parity case can pass by doing
-    // nothing if the TS module ever stops resolving in a runner — which is
-    // exactly the moment the two implementations would be free to drift. These
-    // newer cases fail loudly instead.
+    // All parity cases fail loudly if their TypeScript module cannot load;
+    // a successful test must have compared the two verifier implementations.
     const sdk = await import("../../sdk/verify.ts").catch(() => null);
     expect(sdk, "the SDK verifier must be loadable for parity to mean anything").not.toBeNull();
     expect(sdk.STATEMENT_SUPPORTED_VER).toBe(STATEMENT_SUPPORTED_VER);

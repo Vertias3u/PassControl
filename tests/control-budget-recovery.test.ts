@@ -16,6 +16,7 @@ const {
   rebuildBudgetState,
   countOpenHolds,
   purgeAgentPolicy,
+  readSpendCounters,
 } = vi.hoisted(() => ({
   authMock: vi.fn(),
   auditMock: vi.fn(),
@@ -25,6 +26,7 @@ const {
   rebuildBudgetState: vi.fn(),
   countOpenHolds: vi.fn(),
   purgeAgentPolicy: vi.fn(),
+  readSpendCounters: vi.fn(async (..._a: unknown[]): Promise<{ tokens: number; microcents: number } | null> => null),
 }));
 
 vi.mock("@/lib/control/auth", () => ({ authenticateApiKey: (...a: any[]) => authMock(...a) }));
@@ -37,6 +39,7 @@ vi.mock("@/lib/state/holds", async (original) => ({
   resolveHold: (...a: any[]) => resolveHold(...a),
   releaseUndispatched: (...a: any[]) => releaseUndispatched(...a),
   rebuildBudgetState: (...a: any[]) => rebuildBudgetState(...a),
+  readSpendCounters: (...a: any[]) => readSpendCounters(...a),
 }));
 vi.mock("@/lib/state/redis", () => ({ purgeAgentPolicy: (...a: any[]) => purgeAgentPolicy(...a) }));
 
@@ -77,6 +80,7 @@ function fakeDb(opts: {
   updateError?: boolean;
   /** Rows an update matches (default 1). 0 = the attempt id is not this tenant's. */
   updateRows?: number;
+  reassignAfterRpc?: boolean;
   /** Postgres error the ledger insert should fail with, e.g. { code: "23505" }. */
   insertError?: { code?: string; message?: string };
 }) {
@@ -90,7 +94,7 @@ function fakeDb(opts: {
     ...(opts.row ?? {}),
   };
   // One builder per from(), so predicates from one query never leak into the next.
-  const builder = () => {
+  const builder = (table: string) => {
     const filters: Record<string, unknown> = {};
     const b: any = {
       select: () => b,
@@ -117,9 +121,13 @@ function fakeDb(opts: {
         // has to be thenable rather than another builder.
         const filters: Record<string, unknown> = {};
         updateFilters.push(filters);
-        const rows = Array.from({ length: opts.updateRows ?? 1 }, () => ({ attempt_id: filters.attempt_id }));
-        const result = () =>
-          Promise.resolve(opts.updateError ? { data: null, error: { message: "boom" } } : { data: rows, error: null });
+        const result = () => {
+          if (opts.updateError) return Promise.resolve({ data: null, error: { message: "boom" } });
+          const matches = table !== "agents" || Object.entries(filters).every(([k, v]) => stored[k] === v);
+          const rows = Array.from({ length: matches ? opts.updateRows ?? 1 : 0 }, () =>
+            table === "agents" ? { id: stored.id } : { attempt_id: filters.attempt_id });
+          return Promise.resolve({ data: rows, error: null });
+        };
         const u: any = {
           select: () => u,
           eq: (column: string, value: unknown) => {
@@ -136,9 +144,10 @@ function fakeDb(opts: {
   return {
     inserts,
     client: {
-      from: () => builder(),
+      from: (table = "agents") => builder(table),
       rpc: async (name: string, args: unknown) => {
         rpcCalls.push({ name, args });
+        if (opts.reassignAfterRpc) stored.user_id = FOREIGN_USER;
         return opts.rpcError
           ? { data: null, error: { message: "boom" } }
           : { data: [{ agent_id: AGENT, ...(opts.rpc ?? { spent_tokens: 0, spent_microcents: 0 }) }], error: null };
@@ -382,6 +391,19 @@ describe("POST /agents/{id}/holds/{attemptId}/resolve", () => {
     expect(releaseUndispatched).not.toHaveBeenCalled();
   });
 
+  // Round 4 (Gemini 11): "not spent" with amounts is a contradiction. On a degraded hold the
+  // amounts went straight to the spend ledger, so "nothing was spent" charged the agent.
+  it("refuses not_spent with amounts, before touching the hold", async () => {
+    db.current = fakeDb({}).client;
+    for (const extra of [{ tokens: 500 }, { microcents: 1000 }, { tokens: "5", microcents: 0 }, { tokens: 0.5 }, { microcents: "0.5" }, { tokens: "1e-999" }, { tokens: "0.0" }, { microcents: -0 + 1e-320 }]) {
+      const res = await resolveRoute(post(url, { outcome: "not_spent", ...extra }), ctx(params));
+      expect(res.status).toBe(400);
+    }
+    expect(releaseUndispatched).not.toHaveBeenCalled();
+    const zero = await resolveRoute(post(url, { outcome: "not_spent", tokens: 0, microcents: 0 }), ctx(params));
+    expect(zero.status).not.toBe(400);
+  });
+
   it("releases the whole hold on not_spent", async () => {
     db.current = fakeDb({}).client;
     await resolveRoute(post(url, { outcome: "not_spent" }), ctx(params));
@@ -559,6 +581,17 @@ describe("POST /agents/{id}/budget/rebuild", () => {
     expect(rebuildBudgetState).not.toHaveBeenCalled();
   });
 
+  it("refuses an ownership change between the ledger RPC and final epoch update", async () => {
+    const fake = fakeDb({ reassignAfterRpc: true });
+    db.current = fake.client;
+    const res = await rebuildRoute(post(url, {}), ctx(params));
+    expect(res.status).toBe(404);
+    expect(fake.updateFilters).toEqual([{ id: AGENT, user_id: USER }]);
+    expect(rebuildBudgetState).not.toHaveBeenCalled();
+    expect(purgeAgentPolicy).not.toHaveBeenCalled();
+    expect(auditMock).not.toHaveBeenCalled();
+  });
+
   it("rebuilds from the record, rebases Redis onto a new epoch, and audits it", async () => {
     const fake = fakeDb({
       row: { budget_epoch: "old-epoch" },
@@ -566,11 +599,16 @@ describe("POST /agents/{id}/budget/rebuild", () => {
     });
     db.current = fake.client;
     rebuildBudgetState.mockResolvedValue(rebuildResult({ reservedTokens: 700, reservedMicrocents: 12, openHolds: 2 }));
+    // Codex b3 #5: the counters are read BEFORE the ledger, so a settle in between is kept.
+    let rpcsBeforeReading = -1;
+    readSpendCounters.mockImplementationOnce(async () => { rpcsBeforeReading = fake.rpcCalls.length; return { tokens: 11, microcents: 22 }; });
 
     const res = await rebuildRoute(post(url, {}), ctx(params));
     expect(res.status).toBe(200);
     const { data } = await res.json();
 
+    expect(rpcsBeforeReading).toBe(0);
+    expect(fake.updateFilters).toEqual([{ id: AGENT, user_id: USER }]);
     expect(fake.rpcCalls).toEqual([{ name: "rebuild_agent_spend", args: { p_agent_id: AGENT } }]);
     expect(data).toMatchObject({
       spent_tokens: 4200,
@@ -590,6 +628,7 @@ describe("POST /agents/{id}/budget/rebuild", () => {
       epoch: persisted,
       spentTokens: 4200,
       spentMicrocents: 830,
+      observedBefore: { tokens: 11, microcents: 22 },
     });
     expect(persisted).not.toBe("old-epoch");
     // Establishment is asserted too — a rebuilt agent whose timestamp stayed
@@ -899,18 +938,66 @@ describe("POST /holds/{attemptId}/resolve — a dispatched hold cannot be releas
     expect(body.data).toMatchObject({ state_lost: true, ledger_recorded: false });
   });
 
-  // The other direction, and the one that would be a double charge: when the
-  // settle APPLIED, Redis has the amount and the mirror carries it to the
-  // checkpoint. A ledger row here as well would charge it twice.
-  it("writes no ledger row when the settle actually moved the counters", async () => {
+  // Whole-repo review 2026-11-25 (Codex b3 #4): this used to assert NO row, on the
+  // belief that the spend mirror carries an applied resolve to the checkpoint. It does
+  // not: rebuild_agent_spend recomputes the checkpoint from agent_logs and these
+  // adjustments only, so the next rebuild erased the charge and handed the capacity
+  // back. The decision is recorded whenever it charged. No double count: the rebuild
+  // reads an adjustment only for an attempt agent_logs has no row for, and the
+  // reconcile floor does not read adjustments at all.
+  it("records the operator's charge when the settle moved the counters too", async () => {
     const fake = fakeDb({});
     db.current = fake.client;
     resolveHold.mockResolvedValue({ applied: true, appliedTokens: 99, appliedMicrocents: 99 });
     const res = await resolveRoute(
       post(url, { outcome: "spent", tokens: 99, microcents: 99 }), ctx(params)
     );
-    expect((await res.json()).data).toMatchObject({ applied: true, state_lost: false });
-    expect(fake.inserts, "a settle that moved counters must not also write the ledger").toEqual([]);
+    expect((await res.json()).data).toMatchObject({ applied: true, state_lost: false, ledger_recorded: true });
+    expect(fake.inserts).toContainEqual(expect.objectContaining({ attempt_id: ATTEMPT, tokens: 99, microcents: 99 }));
+  });
+
+  // A replay of an OPERATOR's resolve retries its record with the stored (first)
+  // figures, so a first write that failed is not lost; a replay of a hold the gateway
+  // settled writes nothing (its account is the gateway's log row, not a decision).
+  it("a replayed operator resolve makes sure its charge is recorded; a gateway one does not", async () => {
+    const fake = fakeDb({});
+    db.current = fake.client;
+    resolveHold.mockResolvedValue({ applied: false, appliedTokens: 99, appliedMicrocents: 77, operatorResolved: true });
+    const res = await resolveRoute(post(url, { outcome: "spent", tokens: 5, microcents: 5 }), ctx(params));
+    expect((await res.json()).data).toMatchObject({ ledger_recorded: true });
+    expect(fake.inserts).toContainEqual(expect.objectContaining({ attempt_id: ATTEMPT, tokens: 99, microcents: 77 }));
+    const failed = fakeDb({ insertError: { code: "XX000" } });
+    db.current = failed.client;
+    const lost = await resolveRoute(post(url, { outcome: "spent", tokens: 5, microcents: 5 }), ctx(params));
+    expect((await lost.json()).data).toMatchObject({ ledger_recorded: false });
+    const dup = fakeDb({ insertError: { code: "23505" } });
+    db.current = dup.client;
+    const again = await resolveRoute(post(url, { outcome: "spent", tokens: 5, microcents: 5 }), ctx(params));
+    expect((await again.json()).data).toMatchObject({ ledger_recorded: true });
+    expect(dup.updates).toEqual([]);
+    const gw = fakeDb({});
+    db.current = gw.client;
+    resolveHold.mockResolvedValue({ applied: false, appliedTokens: 99, appliedMicrocents: 77 });
+    await resolveRoute(post(url, { outcome: "spent", tokens: 5, microcents: 5 }), ctx(params));
+    expect(gw.inserts).toEqual([]);
+  });
+
+  // Whole-repo review 2026-11-25 (Gemini b3 #7): a `not_spent` on a degraded hold wrote
+  // a zero decision, and a replay of it overwrote an earlier `spent` decision with 0.
+  // "Never sent" has nothing to charge: it writes no decision and corrects none.
+  it("a not_spent resolve never writes or overwrites a charge", async () => {
+    for (const r of [
+      { applied: false, degraded: true, appliedTokens: 0, appliedMicrocents: 0 },
+      { applied: false, degraded: true, appliedTokens: 500, appliedMicrocents: 70 },
+      { applied: true, appliedTokens: 0, appliedMicrocents: 0 },
+    ]) {
+      const fake = fakeDb({ insertError: { code: "23505" } });
+      db.current = fake.client;
+      releaseUndispatched.mockResolvedValue(r);
+      await resolveRoute(post(url, { outcome: "not_spent" }), ctx(params));
+      expect(fake.inserts).toEqual([]);
+      expect(fake.updates).toEqual([]);
+    }
   });
 
   it("does not flag an ordinary replay as a dispatch refusal", async () => {

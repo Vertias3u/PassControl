@@ -108,7 +108,7 @@ describe("C-01 what `passcontrol login` leaves in the project cannot lift a stop
         if (req.url === "/api/auth/device/start") {
           return send(200, { device_code: "d".repeat(43), user_code: "FKDR8T2W", verification_uri: `http://127.0.0.1:${port}/dashboard/cli`, expires_in: 600, interval: 1 });
         }
-        if (req.url === "/api/auth/device/token") return send(200, { api_key: CONTROL_KEY, prefix: "pc_kkkkkkkk" });
+        if (req.url === "/api/auth/device/token") return send(200, { user_id: "00000000-0000-4000-8000-00000000000a", api_key: CONTROL_KEY, prefix: "pc_kkkkkkkk" });
         if (req.url === "/api/control/v1/agents" && req.method === "GET") return send(200, { data: [] });
         if (req.url === "/api/control/v1/agents" && req.method === "POST") return send(201, { data: { id: "agent-123", name: "test-host" } });
         if (req.url === "/api/auth/challenge") return send(200, { visa: "visa-token", expires_in: 300 });

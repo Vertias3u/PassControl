@@ -1,3 +1,4 @@
+import { PUBLIC_API_META } from "@/lib/public-api";
 // Agent-to-agent authentication — an agent proving who it is to someone who is
 // not this gateway.
 //
@@ -20,7 +21,6 @@
 // overloading. And the nonce burns before signature verification there (a
 // deliberate ordering), so an agent wanting both artifacts signs twice over two
 // nonces regardless — there is no round trip to save by merging them.
-export const runtime = "edge";
 
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { clientIp } from "@/lib/http/client-ip";
@@ -63,7 +63,7 @@ interface AgentTokenPayload {
 }
 
 function fail(status: number, error: string) {
-  return NextResponse.json({ error }, { status });
+  return NextResponse.json({ error, ...PUBLIC_API_META }, { status });
 }
 
 function securityFail(status: number, error: string, context: { agentId?: string } = {}) {
@@ -96,13 +96,13 @@ export async function POST(req: Request) {
 }
 
 async function handlePost(req: Request) {
-  // Mirrors the challenge route's ordering exactly: IP limit → content-type →
-  // body cap → parse → skew → burn nonce → agent → signature → mint.
+  // The challenge route's proof ordering: IP limit → content-type →
+  // body cap → parse → skew → signing config → agent → signature → nonce → stops → mint.
   const ip = clientIp(req);
   const rl = await rateLimit(`agent-token:${ip}`, TOKEN_LIMIT, TOKEN_WINDOW_S);
   if (!rl.success) {
     return NextResponse.json(
-      { error: "rate_limited" },
+      { error: "rate_limited", ...PUBLIC_API_META },
       { status: 429, headers: { "retry-after": String(TOKEN_WINDOW_S) } }
     );
   }
@@ -122,7 +122,9 @@ async function handlePost(req: Request) {
   } catch {
     return fail(400, "invalid_json");
   }
-  if (!body.payload || !body.signature) return fail(400, "missing_fields");
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      typeof body.payload !== "string" || typeof body.signature !== "string" ||
+      !body.payload || !body.signature) return fail(400, "missing_fields");
 
   let payload: AgentTokenPayload;
   try {
@@ -130,7 +132,9 @@ async function handlePost(req: Request) {
   } catch {
     return fail(400, "invalid_payload");
   }
-  if (!payload.passport_id || !payload.nonce || typeof payload.ts !== "number") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+      typeof payload.passport_id !== "string" || typeof payload.nonce !== "string" ||
+      !payload.passport_id || !payload.nonce || typeof payload.ts !== "number") {
     return fail(400, "invalid_payload");
   }
   // A proof made for another passport door is refused (cloud review CP5).
@@ -151,10 +155,9 @@ async function handlePost(req: Request) {
   if (!AUD_RE.test(payload.aud)) return fail(400, "invalid_audience");
 
   if (Math.abs(Date.now() - payload.ts) > SKEW_MS) return securityFail(401, "stale_timestamp");
-  if (!(await claimNonce(payload.nonce, NONCE_TTL_S))) return securityFail(401, "replay_detected");
 
-  // Checked after the nonce burn so a misconfigured deployment cannot be probed
-  // more cheaply than a correctly configured one.
+  // Local signing configuration keeps its precedence over the agent lookup
+  // and signature check. The IP throttle still applies on this refusal path.
   const signer = loadInstanceSigner();
   const issuer = instanceIssuer();
   if (!signer || !issuer) return fail(501, "signing_not_configured");
@@ -177,12 +180,23 @@ async function handlePost(req: Request) {
   // of the row. See lib/auth/passport.ts.
   const pubkey = passportIdToPublicKey(payload.passport_id);
   if (!pubkey) return securityFail(400, "bad_passport_id");
-  const verified = verifySignature(
-    base64urlToBytes(body.signature),
-    base64urlToBytes(body.payload),
-    pubkey
-  );
+  let verified = false;
+  try {
+    verified = verifySignature(
+      base64urlToBytes(body.signature),
+      base64urlToBytes(body.payload),
+      pubkey
+    );
+  } catch {
+    verified = false;
+  }
   if (!verified) return securityFail(401, "bad_signature", { agentId: agent.id });
+
+  // Only a verified proof spends this passport's nonce. The status/expiry
+  // gates remain before verification, and kill/suspend remain after it.
+  if (!(await claimNonce({ purpose: "agent-token", principal: payload.passport_id, nonce: payload.nonce }, NONCE_TTL_S))) {
+    return securityFail(401, "replay_detected");
+  }
 
   // The kill switch, at minting time (cloud review 2026-11-03, CP1). The proxy
   // enforces it on every visa call, but this token never comes back through the
@@ -197,6 +211,9 @@ async function handlePost(req: Request) {
     return securityFail(403, "blocked_suspended", { agentId: agent.id });
   }
 
+  if (payload.ttl != null && typeof payload.ttl !== "number" && typeof payload.ttl !== "string") {
+    return fail(400, "invalid_payload");
+  }
   const ttl = clampTtl(payload.ttl);
   const now = Math.floor(Date.now() / 1000);
   const jti = crypto.randomUUID();
@@ -205,11 +222,13 @@ async function handlePost(req: Request) {
   // relationship with THIS proxy, and are nobody else's business. The token says
   // one thing: this agent, from this issuer, to this audience, right now, owned
   // by this party.
+  let mandate: { id: string; hash: string } | undefined;
   const token = signCompactJws({
     typ: AGENT_TOKEN_TYP,
     kid: signer.kid,
     seed: signer.seed,
     claims: {
+      ...PUBLIC_API_META,
       iss: issuer,
       sub: payload.passport_id,
       aud: payload.aud,
@@ -219,12 +238,14 @@ async function handlePost(req: Request) {
       agid: agent.id,
       own: await readCurrentOwner(db, agent.user_id as string),
       ver: AGENT_TOKEN_VER,
+      ...(mandate ? { mnd: mandate } : {}),
     },
   });
 
   waitUntil(Promise.resolve(touchLastSeen(agent.id)).catch(() => undefined));
 
   return NextResponse.json({
+    ...PUBLIC_API_META,
     token,
     token_type: "Bearer",
     expires_in: ttl,

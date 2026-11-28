@@ -17,7 +17,6 @@
 //     break-glass grants, and reports observe-only passport source signals.
 //
 // Schedule via vercel.json cron hitting GET /api/cron/reconcile with CRON_SECRET.
-export const runtime = "edge";
 
 import { redis } from "@/lib/state/redis";
 import { serviceClient } from "@/lib/supabase";
@@ -33,9 +32,7 @@ const RECONCILE_LAG_SECONDS = Number(process.env.RECONCILE_LAG_SECONDS ?? "60");
 
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
-  const provided =
-    req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
-    new URL(req.url).searchParams.get("secret");
+  const provided = /^Bearer\s+(.+)$/iu.exec(req.headers.get("authorization") ?? "")?.[1];
   if (!secret || !provided || !timingSafeEqual(provided, secret)) {
     return new Response("unauthorized", { status: 401 });
   }

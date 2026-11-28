@@ -8,7 +8,6 @@
 // lowers that key to read before saving it, so what the agent can find on disk can
 // look but not act: it cannot lift a stop, resume, change limits or create agents.
 // A write command asks for a one-command key, approved in the browser, instead.
-export const runtime = "edge";
 
 import { recordAdminAction } from "@/lib/audit";
 import { control } from "@/lib/control/handler";

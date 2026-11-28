@@ -28,20 +28,6 @@ export function codexProfilePath({ env = process.env } = {}) {
   return path.join(codexHome(env), `${CODEX_PROFILE}.config.toml`);
 }
 
-/**
- * Whether Codex keeps an OpenAI API key of its own (`codex login --api-key`, in
- * auth.json). The profile never sends it, but plain `codex` does. True or false
- * only: the value is never returned, and an unreadable file counts as no key.
- */
-export function codexStoresApiKey({ env = process.env } = {}) {
-  try {
-    const auth = JSON.parse(fs.readFileSync(path.join(codexHome(env), "auth.json"), "utf8"));
-    return typeof auth?.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY.length > 0;
-  } catch {
-    return false;
-  }
-}
-
 // A TOML basic string. JSON's escapes (\" \\ \n \uXXXX …) are all valid TOML
 // escapes, so a value cannot close its string and start a key of its own.
 const tomlString = (value) => JSON.stringify(String(value));

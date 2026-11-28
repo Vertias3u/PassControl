@@ -30,11 +30,10 @@
 // The policy cache is purged afterwards, and that is not optional — the epoch
 // rides in that cache, so an unpurged agent keeps comparing against the old
 // generation for a full TTL and keeps refusing every call.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";
-import { countOpenHolds, REBUILD_HOLD_SCAN_LIMIT, TooManyOpenHoldsError, rebuildBudgetState } from "@/lib/state/holds";
+import { countOpenHolds, REBUILD_HOLD_SCAN_LIMIT, TooManyOpenHoldsError, rebuildBudgetState, readSpendCounters } from "@/lib/state/holds";
 import { periodStart, type PeriodKind } from "@/lib/period";
 import { MICROCENTS_PER_CENT } from "@/lib/pricing";
 import { purgeAgentPolicy } from "@/lib/state/redis";
@@ -76,6 +75,10 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId }
     return errorResponse(409, "too_many_open_holds", requestId);
   }
 
+  // The counters BEFORE the ledger: whatever settles between this reading and the rebase
+  // is kept on top of the ledger figure, not overwritten (whole-repo review 2026-11-25,
+  // Codex b3 #5). Unreadable or missing counters mean the ledger figure stands alone.
+  const observedBefore = await readSpendCounters(id).catch(() => null);
   const { data: rebuilt, error: rpcError } = await db.rpc("rebuild_agent_spend", { p_agent_id: id });
   if (rpcError) return errorResponse(500, "query_failed", requestId);
   const row = (Array.isArray(rebuilt) ? rebuilt[0] : rebuilt) as RebuildRow | undefined;
@@ -123,11 +126,14 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId }
   // second rebuild would compute the same total and reach the same place anyway.
   // Both orders are recoverable; this one never leaves a moment where Redis
   // permits spending under a generation nothing has recorded.
-  const { error: writeError } = await db
+  const { data: written, error: writeError } = await db
     .from("agents")
     .update({ budget_epoch: epoch, budget_state_established_at: new Date().toISOString() })
-    .eq("id", id);
+    .eq("id", id)
+    .eq("user_id", userId)
+    .select("id");
   if (writeError) return errorResponse(500, "query_failed", requestId);
+  if (!Array.isArray(written) || written.length !== 1) return errorResponse(404, "not_found", requestId);
 
   let state: Awaited<ReturnType<typeof rebuildBudgetState>>;
   try {
@@ -136,6 +142,7 @@ const handler = control("write", async ({ userId, db, params, keyId, requestId }
       epoch,
       spentTokens,
       spentMicrocents,
+      ...(observedBefore ? { observedBefore } : {}),
       ...(period ? { period, nowMs } : {}),
     });
   } catch (error) {

@@ -1,0 +1,5 @@
+name = "mandate"
+defaultTargets = ["Mandate"]
+
+[[lean_lib]]
+name = "Mandate"

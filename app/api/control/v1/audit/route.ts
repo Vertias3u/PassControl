@@ -1,5 +1,4 @@
 // GET /api/control/v1/audit — admin-action audit trail (read scope). Tenant-scoped.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

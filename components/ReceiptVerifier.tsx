@@ -23,6 +23,7 @@
 // entire pitch is "do not take our word for it", a progress bar that invents
 // duration to look busy is precisely the wrong lie to tell.
 import { issuerReach } from "@/lib/verify/issuer-reach";
+import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPassportSigil } from "@/lib/passport-art";
 import {
@@ -96,7 +97,7 @@ function Sigil({ passportId, label }: { passportId: string; label?: string }) {
   const sigil = createPassportSigil(passportId);
   return (
     <svg
-      className="pcv-sigil h-20 w-20 shrink-0 rounded-xl"
+      className="pcv-sigil h-14 w-14 shrink-0 rounded-lg border border-border"
       viewBox="0 0 112 112"
       role="img"
       aria-label={label ?? "Mark derived from this passport's public key"}
@@ -121,11 +122,9 @@ function Sigil({ passportId, label }: { passportId: string; label?: string }) {
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div>
-      <dt className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-        {label}
-      </dt>
-      <dd className="mt-1 mb-0 text-sm text-foreground">{children}</dd>
+    <div className="grid gap-1.5 py-3.5 first:pt-0 last:pb-0 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4">
+      <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">{label}</dt>
+      <dd className="m-0 min-w-0 text-sm text-foreground">{children}</dd>
     </div>
   );
 }
@@ -291,44 +290,36 @@ export function ReceiptVerifier() {
   const disabled = running || !input.trim();
 
   return (
-    <div className="pcv grid gap-8">
-      <section className="rounded-xl border border-border bg-card p-6 shadow-sm sm:p-8">
-        <h2 className="m-0 text-xl font-bold text-foreground">Was this call really made?</h2>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          {receiptVerifierIntro()}
-        </p>
-
+    <div className="pcv grid min-w-0 gap-6">
+      <section className="rounded-xl border border-border bg-card p-5 sm:p-6">
         <form
-          className="mt-6 grid gap-3"
+          className="grid min-w-0 gap-3"
           onSubmit={(e) => {
             e.preventDefault();
             void run(input);
           }}
         >
-          <label
-            htmlFor="receipt"
-            className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground"
-          >
-            Receipt
+          <label htmlFor="receipt" className="text-sm font-semibold text-foreground">
+            Signed receipt
           </label>
           <textarea
             id="receipt"
-            rows={6}
+            rows={5}
             spellCheck={false}
             autoComplete="off"
             value={input}
             onChange={(e) => onInput(e.target.value)}
             placeholder="eyJhbGciOiJFZERTQSIs… (one long line, two dots in it)"
-            className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs leading-5 text-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="w-full min-w-0 resize-y rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs leading-5 text-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           />
 
           {peek ? <PeekHint peek={peek} /> : null}
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="submit"
               disabled={disabled}
-              className="w-fit rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="inline-flex min-h-10 w-fit items-center justify-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               {running ? "Checking…" : "Verify receipt"}
             </button>
@@ -336,19 +327,41 @@ export function ReceiptVerifier() {
               <button
                 type="button"
                 onClick={() => void copyLink()}
-                className="w-fit rounded-lg border border-border bg-transparent px-4 py-2 text-sm font-semibold text-foreground transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="inline-flex min-h-10 w-fit items-center justify-center rounded-lg border border-border bg-transparent px-4 py-2 text-sm font-semibold text-foreground transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 {copied ? "Link copied" : "Copy shareable link"}
               </button>
             ) : null}
           </div>
         </form>
+
+        <div className="mt-4 border-t border-border">
+          <details className="pc-disclosure pc-disclosure--inline">
+            <summary className="pc-disclosure__summary">
+              <span className="pc-disclosure__text">
+                <strong>Where this check runs</strong>
+              </span>
+              <ChevronDown className="pc-disclosure__chevron" aria-hidden="true" />
+            </summary>
+            <p className="m-0 max-w-prose pb-1 text-xs leading-5 text-muted-foreground">
+              {receiptVerifierIntro()}
+            </p>
+          </details>
+        </div>
       </section>
+
+      {!running && !outcome && !peek ? (
+        <p className="m-0 max-w-prose text-sm text-muted-foreground" data-empty-state="receipt">
+          Nothing checked yet. Paste a signed receipt above to verify it.
+        </p>
+      ) : null}
 
       <p className="sr-only" role="status" aria-live="polite">
         {said}
       </p>
 
+      {outcome?.kind === "ok" ? <ReceiptDocument claims={outcome.claims} /> : null}
+      {outcome?.kind === "failed" ? <Failure presentation={outcome.presentation} /> : null}
       {running || outcome ? (
         <Inspection
           rows={rows}
@@ -356,8 +369,6 @@ export function ReceiptVerifier() {
           kind={outcome?.kind === "failed" && !running ? outcome.presentation.kind : null}
         />
       ) : null}
-      {outcome?.kind === "ok" ? <ReceiptDocument claims={outcome.claims} /> : null}
-      {outcome?.kind === "failed" ? <Failure presentation={outcome.presentation} /> : null}
     </div>
   );
 }
@@ -379,7 +390,7 @@ function PeekHint({ peek }: { peek: PeekResult }) {
 
   return (
     <p
-      className={`m-0 text-xs leading-5 ${peek.kind === "receipt" ? "text-muted-foreground" : "text-warning"}`}
+      className={`m-0 max-w-prose break-words text-xs leading-5 ${peek.kind === "receipt" ? "text-muted-foreground" : "text-warning"}`}
     >
       {message}
     </p>
@@ -402,18 +413,22 @@ function Inspection({
   // an accusation anyway — undoing the forged/unchecked split one element above
   // where it was carefully made.
   const rail =
-    kind === "forged" ? "bg-destructive" : kind === "unchecked" ? "bg-muted-foreground" : "bg-primary";
+    kind === "forged"
+      ? "bg-destructive"
+      : kind === "unchecked"
+        ? "bg-muted-foreground"
+        : totalMs === null
+          ? "bg-border"
+          : "bg-emerald-500/80";
   return (
     <section
       data-kind={kind ?? undefined}
-      className="pcv-sequence overflow-hidden rounded-xl border border-border bg-card shadow-sm"
+      className="pcv-sequence overflow-hidden rounded-xl border border-border bg-card"
     >
-      <div className={`h-1.5 w-full ${rail}`} aria-hidden="true" />
-      <div className="p-6 sm:p-8">
+      <div className={`h-1 w-full ${rail}`} aria-hidden="true" />
+      <div className="p-5 sm:p-6">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h2 className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-            Inspection
-          </h2>
+          <h2 className="m-0 text-sm font-semibold text-foreground">Checks</h2>
           {/* The sequence needs an ending, but the list stays open: collapsing it
               would hide the evidence, which is the one thing this page is for. */}
           {totalMs === null ? null : (
@@ -426,16 +441,19 @@ function Inspection({
             a screen reader would re-read all eight rows each time. One status
             line announcing just what changed is the readable equivalent of
             watching a row tick over. */}
-        <ol className="mt-4 mb-0 grid list-none gap-0 p-0" aria-label="Verification checks">
+        <ol
+          className="mt-3 mb-0 grid list-none divide-y divide-border p-0"
+          aria-label="Verification checks"
+        >
           {rows.map((row, i) => (
             <li
               key={row.name}
               data-state={row.state}
               style={{ ["--i" as string]: i }}
-              className="pcv-step grid grid-cols-[1.25rem_1fr_auto] items-center gap-3 border-b border-border py-2.5 last:border-b-0 text-sm"
+              className="pcv-step grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-3 py-2.5 text-sm first:pt-1 last:pb-0"
             >
               <span className="pcv-mark" aria-hidden="true" />
-              <span className="pcv-label">
+              <span className="pcv-label min-w-0 break-words">
                 {STEP_LABELS[row.name]}
                 <span className="sr-only"> — {STATE_WORDS[row.state]}</span>
               </span>
@@ -464,20 +482,21 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
   const injection = describeInjection(claims.inj);
   const tone =
     verdict.tone === "clear"
-      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600"
+      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
       : verdict.tone === "denied"
-        ? "border-destructive/40 bg-destructive/10 text-destructive"
-        : "border-amber-500/40 bg-amber-500/10 text-amber-600";
+        ? "border-destructive/50 bg-destructive/15 text-red-400"
+        : "border-amber-500/40 bg-amber-500/10 text-amber-400";
 
   return (
-    <section className="pcv-document overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+    <section className="pcv-document overflow-hidden rounded-xl border border-border bg-card">
       {/* The rail answers "is this receipt real", so it stays green even when the
           verdict inside is a refusal — a genuine receipt recording a blocked
           call is a good outcome, not a broken one. The verdict badge below
           carries the other question. Do not couple them. */}
-      <div className="h-1.5 w-full bg-primary" aria-hidden="true" />
-      <div className="grid gap-6 p-6 sm:p-8">
-        <div className="flex flex-wrap items-start gap-5">
+      <div className="h-1 w-full bg-emerald-500/80" aria-hidden="true" />
+
+      <div className="border-b border-border p-5 sm:p-6">
+        <div className="flex flex-wrap items-start gap-4">
           <Sigil
             passportId={authentication.keyId ?? authentication.subject}
             label={
@@ -489,18 +508,17 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
             }
           />
           <div className="min-w-0 flex-1">
-            <span className="pcv-bars inline-flex items-end gap-0.5" aria-hidden="true">
-              {Array.from({ length: 14 }, (_, i) => (
-                <i key={i} style={{ height: `${6 + ((i * 7) % 13)}px` }} />
-              ))}
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              Signature matches
             </span>
-            <h2 className="mt-3 mb-0 text-xl font-bold leading-7 text-foreground">
+            <h2 className="mt-2.5 mb-0 text-xl font-semibold leading-7 text-foreground">
               The signature is genuine.
             </h2>
             {/* Two claims, never one badge. We can vouch for the mathematics; we
                 cannot vouch for the party, and pretending otherwise would launder
                 an unknown issuer's word through the verifier's own domain. */}
-            <p className="mt-2 mb-0 text-sm leading-6 text-muted-foreground">
+            <p className="mt-2 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
               This receipt was signed by{" "}
               <strong className="break-all font-semibold text-foreground">{claims.iss}</strong>{" "}
               using a key they publish, and nothing in it has been altered since. Whether you
@@ -509,12 +527,15 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
             {/* T3-1: a local issuer verified here because this browser can reach
                 it. That is real, and it is also the whole audience. */}
             {issuerReach(String(claims.iss)) === "local" ? (
-              <p className="mt-2 mb-0 text-sm leading-6 text-muted-foreground" data-receipt-issuer-reach="local">
+              <p
+                className="mt-2 mb-0 max-w-prose text-sm leading-6 text-muted-foreground"
+                data-receipt-issuer-reach="local"
+              >
                 That issuer is a local address. The receipt verified in this browser because this machine can
                 reach it; someone on another machine cannot fetch its keys to check the same receipt.
               </p>
             ) : null}
-            <p className="mt-3 mb-0 text-sm leading-6 text-muted-foreground">
+            <p className="mt-2.5 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
               {claims.auth?.kind !== "gateway_ending" ? (
                 <><strong className="font-semibold text-foreground">{authentication.label}.</strong>{" "}</>
               ) : null}
@@ -522,115 +543,117 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
             </p>
           </div>
         </div>
+      </div>
 
-        <dl className="grid gap-4 border-t border-border pt-6 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            <dt className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Verdict recorded
-            </dt>
-            <dd className="mt-1 mb-0">
-              <span
-                className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-bold uppercase tracking-[0.1em] ${tone}`}
-              >
-                {verdict.label}
-              </span>
-              <span className="mt-2 block text-sm leading-6 text-muted-foreground">
-                {verdict.detail}
-              </span>
-            </dd>
-          </div>
+      <div className="grid gap-5 p-5 sm:p-6">
+        <dl className="m-0 divide-y divide-border text-sm">
+          <Fact label="Verdict recorded">
+            <span
+              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${tone}`}
+            >
+              {verdict.label}
+            </span>
+            <span className="mt-1.5 block max-w-prose text-xs leading-5 text-muted-foreground">
+              {verdict.detail}
+            </span>
+          </Fact>
 
           <Fact label="Call">
-            <span className="font-mono text-[0.8rem] leading-5">{describeCall(claims)}</span>
+            <span className="break-all font-mono text-[0.8rem] leading-5">{describeCall(claims)}</span>
           </Fact>
+
           <Fact label="Cost recorded">
             <span className="font-semibold">{cost.primary}</span>
-            <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+            <span className="mt-1 block max-w-prose text-xs leading-5 text-muted-foreground">
               {describeTokenUse(claims.use)}
               {cost.exact ? ` · ${cost.exact}` : ""}
             </span>
           </Fact>
-          <div className="sm:col-span-2">
-            <dt className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              {authentication.subjectLabel}
-            </dt>
-            <dd className="mt-1 mb-0 break-all font-mono text-[0.8rem] leading-5 text-foreground">
+
+          <Fact label={authentication.subjectLabel}>
+            <span className="break-all font-mono text-[0.8rem] leading-5 text-foreground">
               {authentication.subject}
-              {authentication.keyId ? (
-                <span className="mt-1 block text-xs text-muted-foreground">
-                  {authentication.keyIdLabel} {authentication.keyId}
-                </span>
-              ) : null}
-            </dd>
-          </div>
+            </span>
+            {authentication.keyId ? (
+              <span className="mt-1 block break-all font-mono text-xs text-muted-foreground">
+                {authentication.keyIdLabel} {authentication.keyId}
+              </span>
+            ) : null}
+          </Fact>
+
           <Fact label="Signed">{formatSignedAt(claims.iat)}</Fact>
+
           <Fact label="Total time">
             <span className="font-semibold">{claims.lat.toLocaleString("en-GB")} ms</span>
-            <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+            <span className="mt-1 block max-w-prose text-xs leading-5 text-muted-foreground">
               measured by the gateway · provider time included
             </span>
           </Fact>
-          <div className="sm:col-span-2">
-            <dt className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              Owner
-            </dt>
+
+          <Fact label="Owner">
             {owner ? (
-              <dd className="mt-1 mb-0">
-                <span className="font-semibold text-foreground">{owner.subject}</span>
-                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+              <>
+                <span className="break-words font-semibold text-foreground">{owner.subject}</span>
+                <span className="mt-1 block max-w-prose text-xs leading-5 text-muted-foreground">
                   {owner.note}
                 </span>
-              </dd>
+              </>
             ) : (
-              <dd className="mt-1 mb-0 text-sm text-muted-foreground">
+              <span className="max-w-prose text-sm text-muted-foreground">
                 The issuer publishes no owner for this agent.
-              </dd>
+              </span>
             )}
-          </div>
+          </Fact>
+
           {lineage ? (
-            <div className="sm:col-span-2" data-lineage="declared">
-              <dt className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                Session
-              </dt>
-              <dd className="mt-1 mb-0">
-                <span className="break-all font-mono text-[0.8rem] leading-5 text-foreground">{lineage.session}</span>
+            <div
+              className="grid gap-1.5 py-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4"
+              data-lineage="declared"
+            >
+              <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">Session</dt>
+              <dd className="m-0 min-w-0">
+                <span className="break-all font-mono text-[0.8rem] leading-5 text-foreground">
+                  {lineage.session}
+                </span>
                 <span className="text-sm text-foreground"> · {lineage.who}</span>
-                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                <span className="mt-1 block max-w-prose text-xs leading-5 text-muted-foreground">
                   {lineage.note[0]!.toUpperCase() + lineage.note.slice(1)}. Any program on the same machine could send
                   different values; they group calls, and the identity above still says which agent made this one.
                 </span>
               </dd>
             </div>
           ) : null}
+
           {injection ? (
-            <div className="sm:col-span-2" data-injection="found">
-              <dt className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+            <div
+              className="grid gap-1.5 py-3.5 sm:grid-cols-[150px_minmax(0,1fr)] sm:gap-4"
+              data-injection="found"
+            >
+              <dt className="m-0 text-xs font-medium leading-6 text-muted-foreground">
                 Injection guard
               </dt>
-              <dd className="mt-1 mb-0">
+              <dd className="m-0 min-w-0">
                 <span className="text-sm text-foreground">{injection.summary}</span>
                 <ul className="m-0 mt-1 list-none p-0 text-sm text-foreground">
                   {injection.kinds.map((kind, i) => (
                     <li key={i}>{kind}</li>
                   ))}
                 </ul>
-                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                <span className="mt-1 block max-w-prose text-xs leading-5 text-muted-foreground">
                   Flagged by the issuer&apos;s detector ({injection.detector}). A tell is a hint, not proof, and the
                   receipt names kinds only, never the text.
                 </span>
               </dd>
             </div>
           ) : null}
+
           {claims.req ? (
-            <div className="sm:col-span-2">
-              <dt className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                Request fingerprint
-              </dt>
-              <dd className="mt-1 mb-0 break-all font-mono text-[0.8rem] leading-5 text-foreground">
+            <Fact label="Request fingerprint">
+              <span className="break-all font-mono text-[0.8rem] leading-5 text-foreground">
                 {claims.req.alg} {claims.req.dig}
                 <span className="text-muted-foreground"> ({claims.req.len} bytes)</span>
-              </dd>
-            </div>
+              </span>
+            </Fact>
           ) : null}
         </dl>
 
@@ -640,19 +663,19 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
             prompt to go and check a second invoice. */}
         {failover ? (
           <div
-            className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4"
+            className="rounded-lg border border-amber-500/45 bg-amber-500/10 p-4"
             data-state={failover.mayHaveBeenCharged ? "chain-billable" : "chain"}
           >
-            <p className="m-0 text-xs font-semibold uppercase tracking-[0.14em] text-amber-600">
-              This was a second attempt
-            </p>
-            <p className="mt-2 mb-0 text-sm font-semibold leading-6 text-foreground">
+            <p className="m-0 text-xs font-semibold text-amber-400">This was a second attempt</p>
+            <p className="mt-1.5 mb-0 max-w-prose text-sm font-semibold leading-6 text-foreground">
               {failover.label}
             </p>
-            <p className="mt-1 mb-0 text-sm leading-6 text-muted-foreground">{failover.detail}</p>
+            <p className="mt-1 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
+              {failover.detail}
+            </p>
             {typeof claims.prev === "string" && claims.prev ? (
               <>
-                <p className="mt-3 mb-0 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                <p className="mt-3 mb-0 text-xs font-medium text-muted-foreground">
                   Receipt for the attempt this replaced
                 </p>
                 {/* Plain text, never a link: `prev` comes out of a payload
@@ -667,7 +690,7 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
           </div>
         ) : null}
 
-        <p className="m-0 rounded-lg border border-border bg-secondary px-4 py-3 text-xs leading-5 text-muted-foreground">
+        <p className="m-0 max-w-prose border-t border-border pt-4 text-xs leading-5 text-muted-foreground">
           A receipt records the request and the gateway&rsquo;s decision about it. It does not
           record what the provider replied, and the absence of a receipt proves nothing — it
           is not a complete ledger of everything an agent did.
@@ -680,25 +703,35 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
 function Failure({ presentation }: { presentation: FailurePresentation }) {
   const forged = presentation.kind === "forged";
   return (
-    <section className="pcv-document overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+    <section
+      className={`pcv-document overflow-hidden rounded-xl border bg-card ${
+        forged ? "border-destructive/65" : "border-border"
+      }`}
+    >
       <div
-        className={`h-1.5 w-full ${forged ? "bg-destructive" : "bg-muted-foreground"}`}
+        className={`w-full ${forged ? "h-2 bg-destructive" : "h-1.5 bg-muted-foreground"}`}
         aria-hidden="true"
       />
-      <div className="p-6 sm:p-8">
+      <div className={`p-5 sm:p-6 ${forged ? "bg-destructive/15" : "bg-secondary"}`}>
         <span
-          className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-bold uppercase tracking-[0.1em] ${
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
             forged
-              ? "border-destructive/40 bg-destructive/10 text-destructive"
-              : "border-border bg-secondary text-muted-foreground"
+              ? "border-destructive/50 bg-destructive/15 text-red-400"
+              : "border-border bg-background text-muted-foreground"
           }`}
         >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${forged ? "bg-red-400" : "bg-muted-foreground"}`}
+            aria-hidden="true"
+          />
           {forged ? "Do not rely on this" : "Could not check"}
         </span>
-        <h2 className="mt-3 mb-0 text-xl font-bold leading-7 text-foreground">
+        <h2 className="mt-2.5 mb-0 text-xl font-semibold leading-7 text-foreground">
           {presentation.title}
         </h2>
-        <p className="mt-2 mb-0 text-sm leading-6 text-muted-foreground">{presentation.body}</p>
+        <p className="mt-2 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
+          {presentation.body}
+        </p>
       </div>
     </section>
   );

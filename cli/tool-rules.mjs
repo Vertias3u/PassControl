@@ -22,8 +22,14 @@
 // literal. No regex is built from what a tenant writes, and matching is a handful of
 // native substring searches, never backtracking.
 //
-// Honest limit: these are guard rails for the owner's own sessions. `sh -c`, an alias,
-// a script file or a different tool gets round a command rule.
+// Honest limit: these are guard rails for the owner's own sessions, not containment.
+// Bash quote removal, redirections and Git global options are recognized. Every
+// decoded word with basename `git` starts a candidate, covering wrapper prefixes,
+// assignments in any order and absolute/relative paths. This deliberately includes
+// harmless arguments such as `echo git push` and `man git push`. A quoted literal
+// `"git push"` stays one word. Unresolved words match conservatively; expansions
+// are never executed. Git/shell aliases, functions, scripts, eval/sh -c strings
+// and different tools can still evade command rules; their contents are not resolved.
 
 import { normalizeHostname } from "./proxy-policy.mjs";
 
@@ -145,18 +151,209 @@ function normalisePath(raw) {
   return `${drive}/${out.join("/")}`;
 }
 
+// Decode Bash ANSI-C quotes without executing shell input. Unknown/malformed
+// escapes return null: an unreadable token must remain a possible subcommand.
+function decodeAnsiC(text) {
+  const escapes = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== "\\") { out += text[i]; continue; }
+    const escape = text[++i];
+    if (escape === undefined) return null;
+    if (Object.hasOwn(escapes, escape)) { out += escapes[escape]; continue; }
+    if (escape === "\n") continue;
+    if (escape === "c") {
+      const control = text[++i];
+      if (!control || !/^[\x20-\x7e]$/.test(control)) return null;
+      out += String.fromCharCode(control === "?" ? 127 : control.toUpperCase().charCodeAt(0) & 31);
+      continue;
+    }
+    const length = escape === "x" ? 2 : escape === "u" ? 4 : escape === "U" ? 8 : /[0-7]/.test(escape) ? 3 : 0;
+    if (!length) return null;
+    const octal = /[0-7]/.test(escape);
+    const rest = text.slice(octal ? i : i + 1);
+    const digits = rest.match(octal ? /^[0-7]{1,3}/ : new RegExp(`^[0-9a-fA-F]{1,${length}}`))?.[0];
+    if (!digits) return null;
+    const code = parseInt(digits, octal ? 8 : 16);
+    if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return null;
+    out += String.fromCodePoint(octal ? code & 255 : code);
+    i += digits.length - (octal ? 1 : 0);
+  }
+  // Bash strings terminate at NUL; do not let a suffix after it hide the command.
+  return out.split("\0")[0];
+}
+
+// Quote removal for one Bash word, never evaluation. null means expansion or
+// syntax we cannot resolve: retain the existing conservative uncertain view.
+function decodeShellToken(token) {
+  let out = "";
+  for (let i = 0; i < token.length; i += 1) {
+    const char = token[i];
+    if (char === "\\") {
+      if (++i === token.length) return null;
+      if (token[i] !== "\n") out += token[i];
+    } else if (char === "'" || char === '"' || (char === "$" && /['"]/.test(token[i + 1] ?? ""))) {
+      const dollar = char === "$";
+      const quote = dollar ? token[++i] : char;
+      const ansi = dollar && quote === "'";
+      let segment = "";
+      let closed = false;
+      while (++i < token.length) {
+        const next = token[i];
+        if (next === quote) { closed = true; break; }
+        if (next === "\\" && (ansi || quote === '"')) {
+          const escaped = token[++i];
+          if (escaped === undefined) return null;
+          if (ansi) segment += "\\" + escaped;
+          else if (escaped === "\n") continue;
+          else segment += '$`"\\'.includes(escaped) ? escaped : "\\" + escaped;
+        } else {
+          if (quote === '"' && (next === "$" || next === "`")) return null;
+          segment += next;
+        }
+      }
+      if (!closed) return null;
+      const decoded = ansi ? decodeAnsiC(segment) : segment;
+      if (decoded === null) return null;
+      out += decoded;
+    } else {
+      // Unquoted expansions, globs, brace/tilde expansion and substitutions are
+      // deliberately not interpreted. Escaped or single-quoted forms are literal.
+      if ("$`*?[]{}~".includes(char)) return null;
+      out += char;
+    }
+  }
+  return out;
+}
+
+// Keep original bytes (especially backslash-newline) until quote removal. Quotes
+// and escaped whitespace belong to their word; malformed words reach the decoder.
+const REDIRECTION = /^(?:&>>|&>|<<<|<<|<>|<&|>>|>\||>&|<|>)/;
+function shellWords(piece) {
+  const lexemes = [];
+  let start = 0;
+  let quote = null;
+  for (let i = 0; i < piece.length; i += 1) {
+    const char = piece[i];
+    if (char === "\\" && quote !== "'") { i += 1; continue; }
+    if (quote) {
+      if (char === (quote === "ansi" ? "'" : quote)) quote = null;
+    } else if (char === "$" && piece[i + 1] === "'") {
+      quote = "ansi";
+      i += 1;
+    } else if (char === "'" || char === '"') quote = char;
+    else if (REDIRECTION.test(piece.slice(i))) {
+      // An fd prefix is syntax only when wholly unquoted and adjacent.
+      const prefix = piece.slice(start, i);
+      if (prefix && !/^\d+$/.test(prefix)) lexemes.push({ word: prefix });
+      const operator = piece.slice(i).match(REDIRECTION)[0];
+      lexemes.push({ operator });
+      i += operator.length - 1;
+      start = i + 1;
+    } else if (/\s/.test(char)) {
+      if (i > start) lexemes.push({ word: piece.slice(start, i) });
+      start = i + 1;
+    }
+  }
+  if (start < piece.length) lexemes.push({ word: piece.slice(start) });
+  const words = [];
+  let uncertain = false;
+  for (let i = 0; i < lexemes.length; i += 1) {
+    if (lexemes[i].operator) {
+      const target = lexemes[i + 1]?.word;
+      if (target === undefined) uncertain = true;
+      else {
+        if (decodeShellToken(target) === null) uncertain = true;
+        // Heredoc bodies need a full shell grammar. Never guess their extent.
+        if (lexemes[i].operator === "<<") uncertain = true;
+        i += 1;
+      }
+    } else words.push(lexemes[i].word);
+  }
+  return { words, uncertain };
+}
+
+const GIT_VALUE_OPTIONS = new Set([
+  "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+  "--config-env", "--exec-path", "--attr-source", "--list-cmds",
+]);
+const GIT_FLAG_OPTIONS = new Set([
+  "-v", "--version", "-h", "--help", "-p", "--paginate", "-P", "--no-pager",
+  "--html-path", "--man-path", "--info-path", "--bare", "--no-replace-objects",
+  "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--literal-pathspecs",
+  "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
+]);
+
+// Explore both arities of unknown long options. Each index is visited once,
+// avoiding exponential work for chains of unknown options.
+function gitCommandViews(piece) {
+  const { words, uncertain } = shellWords(piece);
+  const tokens = words.map(decodeShellToken);
+  // Keep the common first-word fast path, then scan every remaining word.
+  // Wrapper options are deliberately not interpreted: even a Git word used as
+  // an argument starts a candidate. Shared suffixes need visiting only once.
+  const pending = tokens[0] === "git" ? [1] : [];
+  for (let i = tokens[0] === "git" ? 1 : 0; i < tokens.length; i += 1) {
+    if (tokens[i]?.split("/").at(-1) === "git") pending.push(i + 1);
+  }
+  if (!pending.length && tokens[0] !== null) return [];
+  if (uncertain || tokens.includes(null)) return [{ uncertain: piece }];
+  const visited = new Set();
+  const views = [];
+  while (pending.length) {
+    const i = pending.pop();
+    if (i >= tokens.length || visited.has(i)) continue;
+    visited.add(i);
+    const token = tokens[i];
+    if (GIT_VALUE_OPTIONS.has(token)) pending.push(i + 2);
+    else if (token.startsWith("-")) {
+      pending.push(i + 1);
+      if (token.startsWith("--") && !token.includes("=") && !GIT_FLAG_OPTIONS.has(token)) pending.push(i + 2);
+    } else views.push(`git ${tokens.slice(i).join(" ")}`);
+  }
+  return views;
+}
+
+function splitCommandPieces(command) {
+  const pieces = [];
+  let start = 0;
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i];
+    if (char === "\\" && quote !== "'") { i += 1; continue; }
+    if (quote) {
+      if (char === (quote === "ansi" ? "'" : quote)) quote = null;
+      continue;
+    }
+    if (char === "$" && command[i + 1] === "'") { quote = "ansi"; i += 1; continue; }
+    if (char === "'" || char === '"') { quote = char; continue; }
+    const redirection = command.slice(i).match(REDIRECTION)?.[0];
+    if (redirection) { i += redirection.length - 1; continue; }
+    if (";&|\n()`".includes(char)) {
+      pieces.push(command.slice(start, i));
+      start = i + 1;
+    }
+  }
+  pieces.push(command.slice(start));
+  return pieces;
+}
+
 function commandPieces(command) {
-  // Cheap shell forms only, not a Bash parser: quoting, escapes, wrappers and
-  // program-specific options can still evade these guard rails.
-  return command
-    .split(/&&|\|\||\$\(|[;&|\n()`]/)
+  // Union both views: substitutions inside double quotes still execute. Rules
+  // only add friction, so conservative quoted-literal false positives are accepted.
+  // This remains a guard rail; scripts, functions and aliases can still evade it.
+  return [...splitCommandPieces(command), ...command.split(/&&|\|\||\$\(|[;&|\n()`]/)]
     .map((piece) => piece.trim())
     .filter(Boolean)
     .flatMap((piece) => {
       const stripped = piece.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|[^\s'"]*)\s+)+/, "");
       return stripped === piece ? [piece] : [piece, stripped];
     })
-    .map((piece) => piece.replace(/\s+/g, " "));
+    .flatMap((piece) => {
+      const git = gitCommandViews(piece);
+      const normal = piece.replace(/\s+/g, " ");
+      return [normal, ...git];
+    });
 }
 
 function toolMatches(pattern, name) {
@@ -196,7 +393,8 @@ export function evaluateToolRules(parsed, input, { platform = typeof process ===
 function subjectFor(rule, name, toolInput, input, ignoreCase) {
   if (rule.command !== undefined) {
     if (typeof toolInput.command !== "string") return "";
-    return commandPieces(toolInput.command).find((piece) => globMatch(rule.command, piece));
+    const match = commandPieces(toolInput.command).find((piece) => typeof piece !== "string" || globMatch(rule.command, piece));
+    return typeof match === "object" ? match.uncertain : match;
   }
   if (rule.path !== undefined) {
     let raw;

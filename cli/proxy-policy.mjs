@@ -262,7 +262,10 @@ export function classifyConnect({ target, gatewayOrigin, allowHosts = [], localB
  */
 export function classifyProxyRequest({ url, gatewayOrigin, localBaseUrl = "" } = {}) {
   const target = String(url ?? "");
-  if (target.startsWith("/")) return { allow: true, path: target, reason: "origin-form" };
+  // `//host/…` and `/\host/…` can name another origin against the gateway's
+  // special-scheme base. Refuse backslashes anywhere in an origin-form target
+  // before URL normalization can change the sender proof's destination.
+  if (target.startsWith("/") && !target.startsWith("//") && !target.includes("\\")) return { allow: true, path: target, reason: "origin-form" };
 
   if (!/^https?:\/\//i.test(target)) {
     return refuse(

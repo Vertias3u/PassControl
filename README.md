@@ -71,6 +71,13 @@ or was moved since setup (re-running the stack there would start an empty databa
 yarn, bun and volta installs get the right command printed instead. If an update stops part way,
 `passcontrol update --app-only` finishes it.
 
+**Upgrading to 2.0.** Update the CLI with the gateway. When a Passport key is created, rotated or
+attached, its proof of ownership now names the PassControl it was made for, and a 2.0 gateway
+refuses the older format, so an older CLI cannot add or rotate a Passport. Only a proved key can
+sign in: an agent whose Passport never signed in with its own key loses it on upgrade. Re-attach it
+by running `passcontrol export`, then `passcontrol import <that file>` on the machine that holds the
+private key, or issue the agent a new Passport.
+
 1. **Make a Passport call.** Add a non-critical provider key in **Provider Keys**. Issue a
    Passport with a matching provider/model scope and budgets. Choose the dashboard's
    Sidecar or MCP configuration flow, copy its generated Passport import command into
@@ -92,9 +99,10 @@ CLI path; [client options](#connect-a-real-agent) cover SDK, Sidecar and MCP.
 
 ## Limits and security status
 
-PassControl is **not independently audited**. The public developer API has **not shipped**;
-the source includes a control-plane API, but that is not a launched public developer service.
-No independent audit or production assurance is implied by the test suite.
+PassControl is **not independently audited**. No independent audit or production assurance
+is implied by the test suite. The public identity API ([below](#check-an-agent-at-your-website))
+is versioned `v1`; the workspace control API (`/api/control/v1`) manages your own workspace and
+is not a public developer service.
 
 PassControl governs requests routed through it. It cannot prevent an agent from using
 another credential or network path, secure a compromised signer, guarantee a provider's
@@ -156,10 +164,10 @@ in the generated configuration:
 passcontrol configure claude-desktop --write
 ```
 
-The cursor preset also writes configuration. `passcontrol configure claude-code --write` routes Claude Code's own model calls through the sidecar by merging two keys into its settings. `passcontrol configure codex --write` does the same for Codex with a profile file of its own, used as `codex --profile passcontrol`.
+The cursor preset also writes configuration. `passcontrol configure claude-code --write` routes Claude Code's own model calls through the sidecar by merging two env keys and a `PreToolUse` hook into its settings. `passcontrol configure codex --write` does the same for Codex with a profile file of its own, used as `codex --profile passcontrol`.
 
-The sidecar listens on loopback by default and substitutes a visa for the client's dummy
-API key. Treat access to that local listener as access to the configured agent. It is
+The sidecar listens on loopback by default and checks the derived `pcs_` sidecar key
+printed by `passcontrol env <client>`, then substitutes a visa. Treat access to that local listener as access to the configured agent. It is
 not a sandbox against other processes running as you. Its provider CONNECT requests are
 refused; use base URLs rather than TLS interception.
 
@@ -170,8 +178,27 @@ sidecar relays, with its time, declared session and sub-agent, model, BOARDED or
 on the sidecar's own loopback port, held in memory and never written to disk. A call that
 does not go through that sidecar is not on it, and the board cannot stop anything.
 
-Presets (from `cli/presets.mjs`): `generic`, `openhands`, `litellm`, `aider`, `hermes`, `cline`, `continue`, `chatbox`, `jan`, `msty`, `cherry-studio`, `open-webui`, `librechat`; service presets: `github`, `telegram`, `brave`, `notion`, `discord`; coding agent: `codex`; MCP presets: `claude-desktop`, `cursor`, `claude-code`. Compatibility still depends on the client using
+The accepted presets are defined in [`cli/presets.mjs`](./cli/presets.mjs), including the native Ollama listener. Run `passcontrol env` with an unknown name to print the generated list. Compatibility still depends on the client using
 supported paths. [Hermes configuration](./docs/integrations/hermes.md).
+
+## Check an agent at your website
+
+Version 2.0 adds a public identity contract for services that agents visit. An agent mints a
+short-lived token for your audience with its Passport; you check it offline against the
+issuer's published keys, with no account or API key:
+
+```js
+import { verifyAgent } from "passcontrol/verify";
+
+const identity = await verifyAgent(tokenFromAuthorizationHeader, {
+  audience: "https://your-service.example",
+});
+```
+
+`verifyAgent` trusts `https://passcontrol.vertias.eu` unless you pass `trustedIssuers`. A valid
+passport is **not permission**: your service still decides what that identity may do. Agents can
+also sign their HTTP requests with Web Bot Auth (`signAgentRequest`). Contract, Python example
+and limits: [the public identity API](./docs/public-api-v1.md).
 
 ## CLI configuration and key storage
 
@@ -348,9 +375,9 @@ All paths below are relative to `/api/v1/<provider>`. SDK base URLs and aliases 
 Gemini's native `generateContent` API is not supported. Responses is served for OpenAI,
 xAI and Azure; embeddings for OpenAI, Mistral and Azure, and an embeddings call never fails over, because
 another model's vectors would not match the ones already stored. Response retrieval/deletion,
-files, fine-tuning, batches, and token-counting endpoints are not proxied. OpenAI's hosted tools (web search, file search, code interpreter
-and others billed outside tokens) and its search models are refused, because no token budget can
-hold their fees. Model availability still depends on your provider account.
+files, fine-tuning, batches, and token-counting endpoints are not proxied. OpenAI's priced hosted tools (web search, file search, code interpreter and hosted shell) are
+accepted and charged on top of tokens. Unpriced hosted tools and `*-search-preview` models
+are refused. Model availability still depends on your provider account.
 
 Custom provider base URLs support compatible deployments such as Ollama, vLLM, or
 LiteLLM without adding provider IDs. They require operator opt-in:
@@ -364,7 +391,7 @@ the provider credential. Upstream redirects are refused, never followed.
 
 ### Receipts, statements, and identity evidence
 
-Receipt versions distinguish passport calls (v1), Direct Agent Key calls (v2), delegated worker calls (v3), and gateway endings on the owner's stop (v4, with no passport or agent key); older verifiers refuse v4.
+Receipt versions distinguish passport calls (v1), Direct Agent Key calls (v2), delegated worker calls (v3), gateway endings on the owner's stop (v4, with no passport or agent key), and acts a website accepted under a Cloud mandate (v5). Older verifiers refuse versions newer than they know.
 
 A signed call receipt records the issuer's decision, authentication method, reported
 usage/cost, and (when read) a digest of client request bytes. It does not include the

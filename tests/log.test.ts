@@ -290,10 +290,52 @@ describe("gateway accounting writes", () => {
     expect(insert.mock.calls[0]![0]).not.toHaveProperty("credential_use_id");
   });
 
+  it("committed mirror with lost acknowledgement increments once", async () => {
+    const attemptId = "00000000-0000-4000-8000-000000000001";
+    const seen = new Set<string>();
+    let spentTokens = 0, spentMicrocents = 0, calls = 0;
+    rpc.mockImplementation(async (name: string, p: { p_attempt_id?: string; p_tokens: number; p_microcents: number }) => {
+      // Model both RPC contracts: the old additive RPC cannot deduplicate.
+      if (name === "increment_agent_spend" || !seen.has(p.p_attempt_id!)) {
+        spentTokens += p.p_tokens;
+        spentMicrocents += p.p_microcents;
+        seen.add(p.p_attempt_id!);
+      }
+      return { error: ++calls === 1 ? { message: "reply lost after commit" } : null };
+    });
+
+    await mirrorSpend("agent-1", 10, 100, attemptId);
+
+    expect(spentMicrocents).toBe(100);
+    expect(spentTokens).toBe(10);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    for (const call of rpc.mock.calls) {
+      expect(call).toEqual(["increment_agent_spend_once", {
+        p_agent_id: "agent-1", p_tokens: 10, p_microcents: 100, p_attempt_id: attemptId,
+      }]);
+    }
+    expect(captureErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("retries a genuine first-call mirror failure with the same attempt id", async () => {
+    const attemptId = "00000000-0000-4000-8000-000000000002";
+    rpc.mockResolvedValueOnce({ error: { message: "failed before commit" } })
+      .mockResolvedValueOnce({ error: null });
+
+    await mirrorSpend("agent-1", 10, 100, attemptId);
+
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(rpc.mock.calls[0]).toEqual(["increment_agent_spend_once", {
+      p_agent_id: "agent-1", p_tokens: 10, p_microcents: 100, p_attempt_id: attemptId,
+    }]);
+    expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+    expect(captureErrorMock).not.toHaveBeenCalled();
+  });
+
   it("reports a failed spend mirror RPC instead of dropping it", async () => {
     rpc.mockResolvedValue({ error: { message: "database unavailable" } });
 
-    await mirrorSpend("agent-1", 10, 20);
+    await mirrorSpend("agent-1", 10, 20, "00000000-0000-4000-8000-000000000003");
 
     expect(rpc).toHaveBeenCalledTimes(2);
     expect(captureErrorMock).toHaveBeenCalledWith(

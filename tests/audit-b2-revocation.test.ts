@@ -97,7 +97,7 @@ vi.mock("@/lib/state/redis", () => ({
     return keys.map(k => k.startsWith("dlrev:") && attack.revoked ? "1" : k.startsWith("killswitch:loaded:") ? "1" : null);
   } }),
   touchLastSeen: async () => undefined,
-  getCachedEndpoint: async () => "|",
+  getCachedEndpoint: async () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc|",
   purgeAgentPolicy: vi.fn(),
   readCredentialFence: vi.fn(async () => null),
   isSuspended: (...args: unknown[]) => isSuspendedMock(...args),

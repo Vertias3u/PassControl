@@ -82,8 +82,14 @@ describe("the CLI package is built from the shipped files, not the app manifest"
     const builtFiles = shippedFiles(built.outDir);
     expect(builtFiles.filter((file: string) => !rootFiles.includes(file))).toEqual([
       "sdk/README.md",
+      "sdk/agent-request.d.ts",
+      "sdk/agent-request.js",
+      "sdk/check-mandate.d.mts",
+      "sdk/check-mandate.mjs",
       "sdk/control.d.ts",
       "sdk/control.js",
+      "sdk/door.d.ts",
+      "sdk/door.js",
       "sdk/gateway.d.ts",
       "sdk/gateway.js",
       "sdk/index.d.ts",
@@ -127,13 +133,13 @@ describe("the CLI package is built from the shipped files, not the app manifest"
   // map is the whole public surface. `./package.json` is listed because bundlers,
   // version probes and license scanners read it routinely and the registry
   // publishes it anyway; withholding it only breaks tooling.
-  it("exports ./package.json alongside the SDK, and nothing else", () => {
+  it("exports ./package.json alongside the SDK and door verifier", () => {
     expect(manifest.exports["./package.json"]).toBe("./package.json");
     // Recorded deliberately: the root entry point and the CLI internals are NOT
     // importable subpaths. The CLI is consumed through `bin`, not through an
     // import, and no root export has ever been documented — so adding "." here to
     // make an old report's wording true would create a support surface, not fix one.
-    expect(Object.keys(manifest.exports).sort()).toEqual(["./package.json", "./sdk"]);
+    expect(Object.keys(manifest.exports).sort()).toEqual(["./package.json", "./sdk", "./verify"]);
     // (asserted by key, not toHaveProperty — "." reads as a property PATH there)
     expect(Object.keys(manifest.exports)).not.toContain(".");
     expect(manifest.main).toBeUndefined();
@@ -144,6 +150,7 @@ describe("the CLI package is built from the shipped files, not the app manifest"
     const sdk = await import(new URL(`file://${built.outDir}/sdk/index.js`).href);
     expect(typeof sdk.PassControl).toBe("function");
     expect(typeof sdk.verifyReceipt).toBe("function");
+    expect(typeof sdk.signAgentRequest).toBe("function");
     expect(shippedFiles(built.outDir).some((file: string) => file.endsWith(".ts") && !file.endsWith(".d.ts"))).toBe(false);
   });
 
@@ -252,4 +259,19 @@ describe("the release path cannot fall back to the app manifest", () => {
     expect(rootManifest.scripts["check:npm-pack"]).toContain("build:cli");
     expect(rootManifest.scripts["release:cli"]).toContain("dist-cli");
   });
+});
+
+it("B26: passcontrol/verify resolves to runnable JS and declarations in the existing package", async () => {
+  const built = build();
+  const manifest = JSON.parse(readFileSync(`${built.outDir}/package.json`, "utf8"));
+  expect(rootManifest.exports["./verify"]).toEqual({ types: "./sdk/verify.d.ts", import: "./sdk/verify.js" });
+  expect(manifest.exports["./verify"]).toEqual(rootManifest.exports["./verify"]);
+  const verifier = await import(new URL(manifest.exports["./verify"].import, `file://${built.outDir}/`).href);
+  expect(typeof verifier.verifyAgent).toBe("function");
+  expect(typeof verifier.verifyAgentRequest).toBe("function");
+  expect(verifier.MANDATE_INTENT_HEADER).toBe("passcontrol-act");
+  const intent = { id: "mandate", act: "read", commit: false };
+  expect(JSON.parse(Buffer.from(verifier.mandateIntentValue(intent), "base64url").toString())).toEqual(intent);
+  const declarations = readFileSync(`${built.outDir}/${manifest.exports["./verify"].types}`, "utf8");
+  expect(declarations).toMatch(/export type \{[^}]*\bSeenNonce\b[^}]*\bMandateIntent\b[^}]*\} from "\.\/agent-request\.js"/);
 });

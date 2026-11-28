@@ -28,24 +28,41 @@ const ISSUER = "https://gw.example.com";
  * instance, so an unbounded scan of admin_audit is a free amplification
  * primitive against the tenant database.
  */
-const filters: { table: string; eq: [string, unknown][]; not: unknown[] }[] = [];
+const filters: { table: string; eq: [string, unknown][]; in: [string, string[]][]; not: unknown[] }[] = [];
 
 function db(audit: { data: unknown; error: unknown }, agents: { data: unknown; error: unknown }) {
   fromMock.mockImplementation((table: string) => {
-    const record = { table, eq: [] as [string, unknown][], not: [] as unknown[] };
+    const record = { table, eq: [] as [string, unknown][], in: [] as [string, string[]][], not: [] as unknown[] };
     filters.push(record);
-    const result = table === "agents" ? agents : audit;
+    const source = table === "agents" ? agents : table === "admin_audit" ? audit : { data: [], error: null };
+    // The loader pages on the primary key, so every row carries one.
+    const result = Array.isArray(source.data)
+      ? { ...source, data: source.data.map((row, i) => ({ id: `row-${i}`, ...(row as object) })) }
+      : source;
+    let page: { data: unknown; error: unknown } = result;
     const chain: Record<string, unknown> = {
       select: () => chain,
       eq: (column: string, value: unknown) => {
         record.eq.push([column, value]);
         return chain;
       },
+      in: (column: string, values: string[]) => {
+        record.in.push([column, values]);
+        return chain;
+      },
       not: (...args: unknown[]) => {
         record.not.push(args);
         return chain;
       },
-      order: () => Promise.resolve(result),
+      // One full read, then the empty page that ends it. `filters` keeps one
+      // record per read, so the following page is not counted as a second read.
+      gt: () => {
+        filters.splice(filters.indexOf(record), 1);
+        page = { data: [], error: null };
+        return chain;
+      },
+      order: () => chain,
+      limit: () => Promise.resolve(page),
       then: (resolve: (v: unknown) => unknown) => Promise.resolve(result).then(resolve),
     };
     return chain;
@@ -55,7 +72,7 @@ function db(audit: { data: unknown; error: unknown }, agents: { data: unknown; e
 const REVOKED = [
   { action: "agent.revoke", target_id: "a1", created_at: "2026-03-01T00:00:00.000Z", metadata: {} },
 ];
-const AGENTS = [{ id: "a1", passport_pubkey: "key-one" }];
+const AGENTS = [{ id: "a1", passport_pubkey: "key-one", passport_owned_at: "2026-01-01T00:00:00Z" }];
 
 async function payloadOf(res: Response) {
   const signer = loadInstanceSigner();
@@ -146,7 +163,7 @@ describe("what it does when it cannot answer", () => {
     delete process.env.INSTANCE_SIGNING_KEY;
     const res = await GET(request());
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: { code: "signing_not_configured" } });
+    expect(await res.json()).toMatchObject({ error: { code: "signing_not_configured" } });
   });
 
   it("refuses when it has no verifiable issuer to name", async () => {
@@ -161,7 +178,7 @@ describe("what it does when it cannot answer", () => {
     db({ data: null, error: { code: "57014" } }, { data: AGENTS, error: null });
     const res = await GET(request());
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: { code: "revocation_list_unavailable" } });
+    expect(await res.json()).toMatchObject({ error: { code: "revocation_list_unavailable" } });
 
     db({ data: REVOKED, error: null }, { data: null, error: { code: "57014" } });
     expect((await GET(request())).status).toBe(503);
@@ -193,7 +210,7 @@ describe("cost of being asked", () => {
     const res = await GET(request());
     expect(res.status).toBe(429);
     expect(res.headers.get("retry-after")).toBe("60");
-    expect(await res.json()).toEqual({ error: { code: "rate_limited" } });
+    expect(await res.json()).toMatchObject({ error: { code: "rate_limited" } });
   });
 
   it("never reaches the database when throttled", async () => {
@@ -217,10 +234,11 @@ describe("cost of being asked", () => {
     expect(audit[2]?.eq).toContainEqual(["action", "agent.delegation_revoke"]);
     expect(audit[2]?.eq).toContainEqual(["target_type", "agent"]);
 
-    // Only revoked agents can contribute a passport id, so the cross-tenant
-    // read is bounded to them rather than to the whole fleet.
+    // Ownership for revocations, rotations and active delegation roots is
+    // bounded to the ids named by the audit rows.
     const agents = filters.find((f) => f.table === "agents");
-    expect(agents?.eq).toContainEqual(["status", "revoked"]);
-    expect(agents?.not).toHaveLength(1);
+    expect(agents?.eq).toEqual([]);
+    expect(agents?.in).toEqual([["id", ["a1"]]]);
+    expect(agents?.not).toHaveLength(0);
   });
 });

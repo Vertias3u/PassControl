@@ -13,9 +13,9 @@ passcontrol sidecar                    # start it first
 codex --profile passcontrol            # plain `codex` still goes straight to OpenAI
 ```
 
-Codex's own `config.toml` is not touched. If Codex also keeps an OpenAI key of its own
-(`auth.json`), the command says so. The PassControl profile never sends that key, but plain `codex`
-does, and `codex logout` removes it.
+Codex's own `config.toml` is not touched. PassControl does not inspect Codex login files.
+It reminds you that plain `codex`, without `--profile passcontrol`, may keep using any
+key Codex has stored; `codex logout` removes that key.
 
 The agent's OpenAI scope must allow the model Codex uses (`-m`, or `model` in Codex's config). To
 undo, run `passcontrol configure codex --remove`.
@@ -52,7 +52,15 @@ What it cannot do:
   ahead. A missing sidecar shows a warning.
 - **Only some tool rules apply.** Command rules (Bash) and MCP tool rules work. Path rules (Read,
   Write, Edit) and domain rules (WebFetch) name Claude Code's tools, which Codex does not have, so
-  they do not apply here.
+  they do not apply here. Command matching recognizes Bash quote removal, redirections and Git global
+  options. Every decoded word whose basename is `git` starts a candidate, covering
+  wrapper prefixes (including `env`, `command`, `exec`, `nohup`, `time`, `nice`, `sudo`,
+  `timeout` and `stdbuf`), assignments in any order, and absolute or relative Git paths.
+  This deliberately also matches harmless arguments such as `echo git push` and
+  `man git push`; a quoted literal `"git push"` stays one word. Shell expansions are
+  never executed. Git or shell aliases, functions, script contents and strings passed
+  to `eval` or `sh -c` are not resolved and can still evade command rules. These rules
+  cannot contain an adversarial local agent.
 - **An "ask" rule cannot ask in Codex, so it refuses instead.**
 - **No per-session stop.** Codex's calls are not shown on the agent's page, and a single Codex
   session cannot be stopped from the dashboard. Suspend the agent instead.
@@ -71,7 +79,7 @@ and kill switch.
 
 ## Sessions
 
-Codex declares its session and thread on each call. `passcontrol sessions` lists them, and the
+Codex declares its session and thread on each call. On PassControl Cloud only, `passcontrol sessions` lists them, and the
 policy keys `subagent_session_cap_cents` and `session_alert_cents` work as they do for
 [Claude Code](./claude-code.md#sessions-and-sub-agents). They are declared by the client, so they are
 guard rails, not a security boundary.

@@ -1,3 +1,4 @@
+import { testPassport } from "./support/passport-proof";
 // Turning 0076's refusal into a sentence, at every path that creates things.
 // The database decides (tests/account-limits.db.test.ts); these pin that each
 // caller says what happened instead of "Something went wrong" or a 500.
@@ -58,7 +59,7 @@ describe("lib/fleet create paths answer 409 with the sentence", () => {
     };
     const result = await createAgent(db as never, "u1", {
       name: "scout",
-      passportPubkey: "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw", // a real key: 32 zero bytes is small-order
+      ...testPassport("u1"),
       scopes: [{ provider: "openai", models: ["gpt-5-mini"] }],
     } as never);
     expect(result).toMatchObject({ ok: false, status: 409, code: "account_limit_reached" });

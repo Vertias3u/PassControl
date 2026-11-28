@@ -3,6 +3,7 @@
 // public key is sent to the server. The private key is shown exactly once.
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { passportProofMessage, proofAudience } from "@/lib/auth/passport-proof";
 import { ed25519 } from "@noble/curves/ed25519";
 import { bytesToBase64url } from "@/lib/encoding";
 import { parseTokenBudgetInput, parseUsdBudgetToCents } from "@/lib/budget-input";
@@ -107,6 +108,7 @@ export function PassportIssuanceModal({
       const created = await createAgent({
         name,
         passportPubkey: passportId,
+        passportProof: bytesToBase64url(ed25519.sign(passportProofMessage(userId, passportId, proofAudience() ?? ""), priv)),
         scopes,
         budget_tokens: servicesOnly ? null : budget_tokens,
         budget_cents: servicesOnly ? null : budget_cents,

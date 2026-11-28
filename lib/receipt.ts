@@ -25,7 +25,7 @@
 //    database outage loses the row and the receipt with it.
 import { sha256 } from "@noble/hashes/sha256";
 
-import { RECEIPT_PROTOCOL } from "@/cli/protocols.mjs";
+import { DOOR_ACT_RECEIPT_VERSION, RECEIPT_PROTOCOL } from "@/cli/protocols.mjs";
 import { bytesToBase64url, utf8ToBytes } from "./encoding";
 import { instanceIssuer, loadInstanceSigner } from "./crypto/instanceKey";
 import { RECEIPT_TYP, signCompactJws } from "./crypto/jws";
@@ -52,6 +52,7 @@ export const DIRECT_KEY_RECEIPT_VER = 2;
 export const DELEGATED_RECEIPT_VER = 3;
 /** The gateway ending a standing thing on the owner's stop, never an agent call. */
 export const GATEWAY_ENDING_RECEIPT_VER = 4;
+export const DOOR_ACT_RECEIPT_VER = DOOR_ACT_RECEIPT_VERSION;
 
 export interface OwnerClaim {
   kind: string;
@@ -386,3 +387,4 @@ export function signReceipt(input: ReceiptInput): string | null {
     return null;
   }
 }
+

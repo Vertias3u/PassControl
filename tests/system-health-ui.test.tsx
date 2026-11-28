@@ -118,4 +118,13 @@ describe("a refused operator is told why", () => {
     const html = renderToStaticMarkup(<SystemHealthRestricted reason="forbidden" />);
     expect(html).not.toContain("PASSCONTROL_SYSTEM_OPERATOR_EMAILS");
   });
+
+  it("keeps the Go to Settings link at least 24px tall (WCAG 2.5.8)", () => {
+    const html = renderToStaticMarkup(<SystemHealthRestricted reason="enrollment_required" />);
+    const linkTag = html.match(/<a[^>]*href="\/dashboard\/settings"[^>]*>Go to Settings<\/a>/)?.[0] ?? "";
+    expect(linkTag).toContain("pc-service-row__link");
+    expect(linkTag).toContain("inline-flex");
+    expect(linkTag).toContain("min-h-6");
+    expect(linkTag).toContain("items-center");
+  });
 });

@@ -206,11 +206,11 @@ Change **both** the client's base URL and credential:
 
 | Connection | Client base URL | Client credential |
 |---|---|---|
-| Passport through Sidecar | Loopback with the provider path, such as the Anthropic URL above | The generated dummy API-key value. The sidecar uses its separately configured Passport to mint visas and attach request proofs. |
+| Passport through Sidecar | Loopback with the provider path, such as the Anthropic URL above | The derived `pcs_` sidecar key printed by `passcontrol env <client>`. The sidecar uses its separately configured Passport to mint visas and attach request proofs. |
 | Direct Agent Key | Your gateway origin with the provider-specific path from **Connect an agent**, rather than the sidecar listener | The reveal-once Direct Agent Key for that agent. |
 
 Keep the selected model within the destination agent's scope and ensure the destination
-workspace has the provider credential. Do not send a dummy key directly to the gateway,
+workspace has the provider credential. Do not send a local sidecar key directly to the gateway,
 and do not put the Passport private key in either client API-key field.
 
 `passcontrol configure <integration> --write` does **not** universally rewrite a client's
@@ -218,7 +218,7 @@ base URL and key or switch it to Direct Agent Key mode. The placeholder means a 
 from `passcontrol --help`; preview without `--write` before making changes:
 
 - The Sidecar file-writing preset creates a new `.aider.conf.yml` in the current
-  directory with model, sidecar base URL and a dummy key. It refuses to overwrite an
+  directory with model, sidecar base URL and the derived local `pcs_` sidecar key. It refuses to overwrite an
   existing file, even with `--force`.
 - MCP file-writing presets merge only `mcpServers.passcontrol`, keeping other settings.
   A conflicting entry needs `--force`; an existing file is backed up as `.bak`. The entry

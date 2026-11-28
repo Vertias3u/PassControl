@@ -92,8 +92,8 @@ describe("the server actions", () => {
   it("generates the keypair in the browser, as issuance already does", () => {
     expect(ui).toMatch(/randomPrivateKey/);
     expect(ui).toMatch(/getPublicKey/);
-    // Only the public half crosses the boundary.
-    expect(ui).toMatch(/rotateAgentPassport\(agentId, pub, grace\)/);
+    // The public key and account-bound proof cross the boundary; the private key stays local.
+    expect(ui).toMatch(/rotateAgentPassport\(agentId, pub, grace, bytesToBase64url\(ed25519.sign\(passportProofMessage\(userId, pub, proofAudience\(\) \?\? ""\), priv\)\)\)/);
   });
 
   // ── Audit and alerting ────────────────────────────────────────────────────

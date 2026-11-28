@@ -159,7 +159,7 @@ describe("\"Ask me first\" in the access editor", () => {
     );
   const askBox = (html: string) => /<input type="checkbox"[^>]*data-field="ask-writes"[^>]*>/.exec(html)?.[0] ?? null;
 
-  it("offers the switch where a service has writes, unticked for a list with none asking", () => {
+  it("offers the tick box where a service has writes, unticked for a list with none asking", () => {
     const html = renderWith("github", "GitHub", [{ method: "POST", path: `/repos/${REPO}/issues` }]);
     expect(askBox(html)).not.toBeNull();
     expect(askBox(html)).not.toMatch(/ checked=""/);
@@ -195,5 +195,29 @@ describe("\"Ask me first\" in the access editor", () => {
   it("keeps a custom rule's own ask ticked under Advanced", () => {
     const html = renderWith("github", "GitHub", [{ method: "GET", path: "/user", ask: true }]);
     expect(html).toMatch(/<input type="checkbox"[^>]*checked=""[^>]*data-field="rule-ask"|data-field="rule-ask"[^>]*checked=""/);
+  });
+
+  it("uses tick boxes, never switches, because nothing applies until Save", () => {
+    const html = renderWith("github", "GitHub", [{ method: "POST", path: `/repos/${REPO}/issues` }]);
+    expect(html).not.toMatch(/role="switch"/);
+    expect(html).toMatch(/data-action="save-service-rules"/);
+  });
+
+  it("shows a single one-line state with actions when no token is stored and no rules exist", () => {
+    const html = renderToStaticMarkup(
+      <AgentServiceAccess
+        agentId="11111111-1111-4111-8111-111111111111"
+        service="discord"
+        serviceLabel="Discord"
+        initialAllow={[]}
+        initialCap={null}
+        state="ok"
+        tokenStored={false}
+      />
+    );
+    expect(html).toContain('data-service-token="missing"');
+    expect(html).toContain("Add token");
+    expect(html).toContain('data-action="setup-service-rules"');
+    expect(html).not.toContain('data-service-presets');
   });
 });

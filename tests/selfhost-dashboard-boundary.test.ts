@@ -154,7 +154,9 @@ describe("Core dashboard boundary", () => {
     // has to render an <html> with the font classes on it, or the mirror ships a
     // page that cannot mount. A colour guard would not catch that; this does.
     expect(layout).toContain("<html");
-    expect(layout).toContain("plexMono.variable");
+    // IBM Plex Mono retired 2026-11-23; DM Mono carries data and Archivo headings.
+    expect(layout).toContain("dmMono.variable");
+    expect(layout).toContain("archivo.variable");
     expect(settings).toContain('id="provider-credentials"');
   });
 

@@ -125,7 +125,7 @@ export function ProviderKeysManager({
       setLabel("");
       setNewEndpoint("");
       setAdding(false);
-    }, "Stored in Vault (encrypted). Not tested yet — PassControl does not call the provider to check it; the first governed call through it is the test.");
+    }, "Stored encrypted in Vault. PassControl uses it when forwarding governed calls; adding a credential does not contact the provider.");
 
   const submitRotate = (credentialId: string) =>
     run(async () => {
@@ -179,9 +179,8 @@ export function ProviderKeysManager({
                 <KeyRound aria-hidden="true" />
                 <span>
                   <strong>{nickname(credential)}</strong>
-                  <small data-credential-check="stored-not-tested">
-                    Added {new Date(credential.created_at).toISOString().slice(0, 10)} · stored, not tested by
-                    PassControl
+                  <small data-credential-check="stored">
+                    Added {new Date(credential.created_at).toISOString().slice(0, 10)} · Stored encrypted in Vault
                   </small>
                 </span>
                 {credential.is_active ? (
@@ -379,7 +378,7 @@ export function ProviderKeysManager({
               {active ? ` (“${nickname(active)}” is in use)` : ""}. Adding another does
               <strong> not </strong>
               replace it — the new key sits alongside, and you switch to it explicitly.
-              To swap the secret in place, use <em>Replace secret</em> instead.
+              To swap the secret in place, use <strong>Replace secret</strong> instead.
             </p>
           ) : null}
           <label className="pc-field">

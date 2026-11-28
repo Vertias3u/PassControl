@@ -5,6 +5,8 @@ import type { DepartureRow } from "@/lib/departures";
 import { CallDetailDrawer, type CallContext } from "@/components/dashboard/CallDetailDrawer";
 import { useDashboardTime } from "@/components/dashboard/DashboardTime";
 import { callOutcome, reportedTokens, reportedTokensText, wasForwarded } from "@/lib/call-outcome";
+import { ProviderMark } from "./ProviderMark";
+import { modelShortName } from "@/lib/model-display";
 
 export type AuditLogRow = DepartureRow;
 
@@ -39,8 +41,9 @@ export function AuditLogTable({
   );
 
   return (
-    <div className="grid">
+    <div className="grid min-w-0 grid-cols-1">
       <input
+        className="w-full min-w-0 max-w-[480px]"
         placeholder="Filter by agent name / request / outcome / model…"
         value={filter}
         onChange={(e) => setFilter(e.target.value)}
@@ -60,69 +63,82 @@ export function AuditLogTable({
             </button>
           ) : null}
         </div>
-      ) : <table className="pc-audit-table">
-        <thead>
-          <tr>
-            <th>Time · {zoneLabel}</th>
-            <th>Agent</th>
-            <th>Request</th>
-            <th>Model</th>
-            <th>Reported tokens</th>
-            <th>Est. cost</th>
-            <th>Outcome</th>
-          </tr>
-        </thead>
-        <tbody>
-          {shown.map((l) => (
-            <tr
-              key={l.id}
-              className="pc-call-row"
-              data-outcome-category={callOutcome(l.status).category}
-              data-call-state={selected?.id === l.id ? "selected" : "idle"}
-              role="button"
-              tabIndex={0}
-              onClick={() => setSelected(l)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  setSelected(l);
-                }
-              }}
-            >
-              <td className="muted">
-                <time dateTime={l.created_at ?? undefined}>{format(l.created_at, "time")}</time>
-              </td>
-              <td title={l.passport_id ?? l.agent_access_key_id ?? undefined} data-agent-name={nameOf(l) ?? ""}>
-                {nameOf(l) || (l.agent_id ? `Agent ${l.agent_id.slice(0, 8)}` : "—")}
-                <small className="mono block muted">
-                  {l.auth_method === "direct_key"
-                    ? `Direct Agent Key ${l.agent_access_key_id?.slice(0, 8) ?? ""}`
-                    : l.auth_method === "delegated" || l.auth_method === "delegated_proof_per_request"
-                      ? "Worker under a delegation"
-                      : l.passport_id
-                      ? `Passport ${l.passport_id.slice(0, 12)}…`
-                      : ""}
-                </small>
-              </td>
-              <td className="mono" title={l.jti ?? undefined}>
-                {(l.jti ?? l.credential_use_id ?? "—").slice(0, 8)}
-              </td>
-              <td>{l.model ?? "—"}</td>
-              <td>{reportedTokensText(reportedTokens(l))}</td>
-              <td>
-                {!wasForwarded(callOutcome(l.status).category)
-                  ? "—"
-                  : l.cost_microcents != null
-                    ? `$${(l.cost_microcents / 1e8).toFixed(6)}`
-                    : "no recorded cost"}
-              </td>
-              <td>
-                <StatusPill status={l.status as StatusType} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>}
+      ) : (
+        <div className="pc-table-scroll">
+          <table className="pc-audit-table">
+            <thead>
+              <tr>
+                <th>Time · {zoneLabel}</th>
+                <th>Agent</th>
+                <th>Request</th>
+                <th>Model</th>
+                <th>Reported tokens</th>
+                <th>Est. cost</th>
+                <th>Outcome</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((l) => (
+                <tr
+                  key={l.id}
+                  className="pc-call-row"
+                  data-outcome-category={callOutcome(l.status).category}
+                  data-call-state={selected?.id === l.id ? "selected" : "idle"}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelected(l)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setSelected(l);
+                    }
+                  }}
+                >
+                  <td className="muted">
+                    <time dateTime={l.created_at ?? undefined}>{format(l.created_at, "time")}</time>
+                  </td>
+                  <td title={l.passport_id ?? l.agent_access_key_id ?? undefined} data-agent-name={nameOf(l) ?? ""}>
+                    {nameOf(l) || (l.agent_id ? `Agent ${l.agent_id.slice(0, 8)}` : "—")}
+                    <small className="mono block muted">
+                      {l.auth_method === "direct_key"
+                        ? `Direct Agent Key ${l.agent_access_key_id?.slice(0, 8) ?? ""}`
+                        : l.auth_method === "delegated" || l.auth_method === "delegated_proof_per_request"
+                          ? "Worker under a delegation"
+                          : l.passport_id
+                          ? `Passport ${l.passport_id.slice(0, 12)}…`
+                          : ""}
+                    </small>
+                  </td>
+                  <td className="mono" title={l.jti ?? undefined}>
+                    {(l.jti ?? l.credential_use_id ?? "—").slice(0, 8)}
+                  </td>
+                  <td title={l.model ?? undefined}>
+                    {l.model ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        {l.provider ? <ProviderMark provider={l.provider} size={14} decorative /> : null}
+                        <span>{modelShortName(l.provider ?? "", l.model)}</span>
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td>{reportedTokensText(reportedTokens(l))}</td>
+                  <td>
+                    {!wasForwarded(callOutcome(l.status).category)
+                      ? "—"
+                      : l.cost_microcents != null
+                        ? `$${(l.cost_microcents / 1e8).toFixed(6)}`
+                        : "no recorded cost"}
+                  </td>
+                  <td>
+                    <StatusPill status={l.status as StatusType} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <CallDetailDrawer
         row={selected}
         open={Boolean(selected)}

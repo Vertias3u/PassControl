@@ -1,5 +1,4 @@
 // GET /api/control/v1/logs — gateway call logs (read scope). Tenant-scoped by userId.
-export const runtime = "edge";
 
 import { control } from "@/lib/control/handler";
 import { jsonResponse, errorResponse } from "@/lib/control/respond";

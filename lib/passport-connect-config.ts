@@ -164,13 +164,10 @@ export const telegram = (method, body) =>
     body: JSON.stringify(body ?? {}),
   });`,
     sidecarCommands: [
-      "# Leave running; it signs every request with the passport.",
       "passcontrol sidecar",
       "",
-      "# In the tool's shell: GitHub clients read GITHUB_API_URL.",
       'eval "$(passcontrol env github)"',
       "",
-      "# Telegram, by method name, through the same sidecar:",
       "curl -s http://127.0.0.1:8788/api/v1/svc/telegram/getMe",
     ].join("\n"),
   };

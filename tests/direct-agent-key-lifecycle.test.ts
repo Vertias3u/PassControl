@@ -1,3 +1,4 @@
+import { testPassport } from "./support/passport-proof";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -137,13 +138,14 @@ describe("Direct Agent Key lifecycle", () => {
 
   it("attaches a signing passport in place without replacing the agent", async () => {
     const rpc = vi.fn(async () => ({ data: [{ agent_id: "agent-1" }], error: null }));
-    const passportPubkey = randomBytes(32).toString("base64url");
+    const { passportPubkey, passportProof } = testPassport("user-1");
 
     const result = await attachAgentPassport(
       { rpc } as never,
       "user-1",
       "agent-1",
-      passportPubkey
+      passportPubkey,
+      passportProof
     );
 
     expect(result).toEqual({ ok: true, value: { id: "agent-1", passportPubkey } });
@@ -151,6 +153,7 @@ describe("Direct Agent Key lifecycle", () => {
       p_user_id: "user-1",
       p_agent_id: "agent-1",
       p_passport_pubkey: passportPubkey,
+      p_passport_owned_at: expect.any(String),
     });
   });
 
@@ -159,10 +162,10 @@ describe("Direct Agent Key lifecycle", () => {
       data: null,
       error: { code: "P0001", message: "passport_key_in_use" },
     }));
-    const passportPubkey = randomBytes(32).toString("base64url");
+    const { passportPubkey, passportProof } = testPassport("user-1");
 
     await expect(
-      attachAgentPassport({ rpc } as never, "user-1", "agent-1", passportPubkey)
+      attachAgentPassport({ rpc } as never, "user-1", "agent-1", passportPubkey, passportProof)
     ).resolves.toMatchObject({ ok: false, status: 409, code: "passport_key_in_use" });
   });
 });

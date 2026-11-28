@@ -1,5 +1,7 @@
 # PassControl client SDK
 
+`passcontrol/verify` exports the `SeenNonce` type for custom nonce stores and the `MandateIntent` type, `mandateIntentValue` helper and `MANDATE_INTENT_HEADER` constant for canonical mandate intent headers.
+
 The thin client that hides **visa minting**. Your agent holds an Ed25519 passport;
 this SDK signs the challenge, mints the short-lived work-visa, refreshes it before it
 expires, and injects it into requests — so integrating PassControl means *re-pointing*
@@ -113,6 +115,7 @@ It mirrors the REST resources, unwraps the `{ data }` envelope, and throws
 
 ```ts
 import { ControlClient } from "passcontrol/sdk";
+import { ed25519 } from "@noble/curves/ed25519";
 
 const pc = new ControlClient({
   gateway: process.env.PASSCONTROL_GATEWAY!,
@@ -120,9 +123,15 @@ const pc = new ControlClient({
 });
 
 const agents = await pc.agents.list({ status: "active" });
-const account = await pc.account.get(); // { email, control_key_scope }
+const account = await pc.account.get(); // { user_id, email, control_key_scope }
+const privateKey = ed25519.utils.randomPrivateKey(); // keep this locally
+const passportPubkey = Buffer.from(ed25519.getPublicKey(privateKey)).toString("base64url");
+// Bound to the gateway you call: its origin (scheme + host + port), no path, no trailing slash.
+const gateway = new URL(process.env.PASSCONTROL_GATEWAY!).origin;
+const message = new TextEncoder().encode(`passcontrol:passport-proof:v2\n${gateway}\n${account.user_id}\n${passportPubkey}`);
+const passportProof = Buffer.from(ed25519.sign(message, privateKey)).toString("base64url");
 const created = await pc.agents.create(
-  { name: "billing-bot", passportPubkey, scopes: [{ provider: "anthropic", models: ["claude-*"] }] },
+  { name: "billing-bot", passportPubkey, passportProof, scopes: [{ provider: "anthropic", models: ["claude-*"] }] },
   { idempotencyKey: "create-billing-bot" } // safe retries
 );
 await pc.agents.suspend(created.id);
@@ -131,14 +140,25 @@ await pc.killSwitch.set(true); // arm the tenant master kill
 const spend = await pc.spend.get(); // micro-cents; USD = µ¢ / 100_000_000
 ```
 
+Creating, rotating, or attaching a passport requires `passportProof`, the base64url
+Ed25519 signature of the exact UTF-8 message shown above (no trailing newline).
+The message names the gateway's origin, so a proof made for one PassControl is refused
+by any other. The control API returns 422 `passport_proof_required` when absent and
+`passport_proof_invalid` when the signature does not match this gateway, account and
+key; 503 `passport_audience_unset` means the gateway has no `PASSCONTROL_ISSUER` set.
+Workspace import restores agents without their passport (a file proves nothing about
+who holds a key); each one gets it back through the attach call with a proof. Only
+proved keys can leave permanent revocations.
+
 Its `gateway` follows [the same bare-origin rule](#gateway-must-be-a-bare-origin) as the
 data-plane client, and for a stronger reason: a `pc_` key is long-lived and manages the whole
 fleet, so it is only ever attached to `<origin>/api/control/v1` on the validated origin. Plain
 HTTP off loopback, a sub-path, or embedded userinfo throw at construction, before the transport
 — default or custom — is called. Keep the key server-side; it is never printed by the client.
 
-Resources: `account.get`, `agents.{list,get,create,update,suspend,resume,revoke}`, `logs.list`,
-`audit.list`, `spend.get`, `killSwitch.{get,set}`. Writes accept `{ idempotencyKey }`.
+Resources: `account.get`, `agents.{list,get,create,update,suspend,resume,revoke}`, `logs.{list,page}`,
+`audit.list`, `spend.get`, `killSwitch.{get,set}`. Cloud-only `statements.{list,get,inclusion}` retrieves signed spend statements and
+inclusion proofs; the statement routes are absent from Core. Writes accept `{ idempotencyKey }`.
 The full reference lives in [the public OpenAPI document](https://github.com/Vertias3u/PassControl/blob/main/openapi.yaml).
 
 ## Behavior

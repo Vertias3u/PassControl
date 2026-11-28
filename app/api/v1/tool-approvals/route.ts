@@ -25,7 +25,6 @@
 // taint store, never from anything in the request, so it widens the door only for
 // those tools, in that mode, while that agent is tainted. An explicit deny still wins,
 // and rules this build cannot read still refuse. The unknowns are lib/injection-hold.ts's.
-export const runtime = "edge";
 
 import { evaluateGate } from "@/lib/gate";
 import { heldUnderTaint } from "@/cli/injection-hold.mjs";
@@ -36,11 +35,14 @@ import {
   enforceSenderConstraint,
   principalSuspended,
 } from "@/lib/gateway/authenticate";
+import { authenticateDirectAgentKey } from "@/lib/auth/direct-key";
+import { passportExpiryRefusal } from "@/lib/gateway/dispatch-stops";
 import { err, errMessage } from "@/lib/gateway/responses";
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { rateLimit } from "@/lib/ratelimit";
 import { APPROVAL_PREVIEW_MAX } from "@/lib/state/approvals";
-import { readKillState } from "@/lib/state/killswitch";
+import { readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { readClientLineage } from "@/lib/client-lineage";
 import { readCurrentAgentPolicyAndShadow } from "@/lib/state/policy";
 import { isSuspended } from "@/lib/state/redis";
 import { HELD_INCOMPLETE, HELD_TAINTED, HELD_UNKNOWN, injectionHoldReason } from "@/lib/injection-hold";
@@ -89,17 +91,26 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   // ── 2. Kill and suspend, with the proxy's opaque answer: a stopped agent asks nobody.
-  const [kill, suspended] = await Promise.all([readKillState(userId), isSuspended(agentId, null)]);
-  const revocation = evaluateGate({
-    agentId,
-    killState: kill,
-    suspended: Boolean(suspended) || principalSuspended(principal),
-    provider: "tool-approvals",
-    method: "POST",
-    path: ["tool-approvals"],
-    model: "",
-  });
-  if (revocation.deniedBy === "kill" || revocation.deniedBy === "suspend") return err(403, "blocked_suspended");
+  // Read again after the approval wait (step 6): a stop armed while the owner was being
+  // asked wins over their answer (whole-repo review 2026-11-25, Codex b1).
+  // The session is read too, as /self and /svc read it: a session its owner stopped puts
+  // no questions to them (whole-repo review 2026-11-25, Gemini b1).
+  const headerSession = readClientLineage(req.headers)?.session ?? null;
+  const stopped = async (session: string | null): Promise<boolean> => {
+    const [kill, suspendRead] = await Promise.all([readKillState(userId), isSuspended(agentId, session)]);
+    const suspended = withRecordedSessionStop(suspendRead, kill, agentId, session);
+    const revocation = evaluateGate({
+      agentId,
+      killState: kill,
+      suspended: suspended !== false || principalSuspended(principal),
+      provider: "tool-approvals",
+      method: "POST",
+      path: ["tool-approvals"],
+      model: "",
+    });
+    return revocation.deniedBy === "kill" || revocation.deniedBy === "suspend";
+  };
+  if (await stopped(headerSession)) return err(403, "blocked_suspended");
 
   // ── 3. Its own rate limit.
   const limited = await rateLimit(`toolapv:${agentId}`, TOOL_APPROVAL_RATE_LIMIT, RATE_WINDOW_S);
@@ -126,6 +137,9 @@ export async function POST(req: Request): Promise<Response> {
     return err(400, "invalid_tool_approval");
   }
   if (cwd !== undefined && (typeof cwd !== "string" || cwd.length > 4096)) return err(400, "invalid_tool_approval");
+  // The session the question is about, which the body names: stopped, it asks nobody.
+  const askSession = typeof session === "string" ? session : headerSession;
+  if (askSession !== headerSession && (await stopped(askSession))) return err(403, "blocked_suspended");
 
   // ── 5. The agent's own rules, re-evaluated here.
   let rawRules: unknown = null;
@@ -145,12 +159,10 @@ export async function POST(req: Request): Promise<Response> {
     return err(503, "tool_rules_unavailable");
   }
   const rules = parseToolRules(rawRules);
-  // Two matches (SC-E). `verdict` is exact, whatever this server runs on: it decides
-  // whether a rule pre-empts the taint hold below. A Mac or Windows sidecar matches
-  // paths without case, so its ask about a case variant is admitted by `askOwnerAnyCase`,
-  // which reads ONLY the ask_owner rules. Never let a caseless DENY skip the hold: a
-  // Linux sidecar matched that rule exactly, missed it, and asks under taint, and a
-  // 409 here would let the tool run unasked.
+  // Two matches (SC-E). Exact rules decide rule-based asks; caseless ask_owner
+  // rules admit Mac/Windows sidecars. No gateway deny may skip a taint/memory
+  // hold: an older/different sidecar can miss that deny and ask under a hold.
+  // A 409 would tell published sidecars to run on their own rules, unasked.
   const call = { tool_name: toolName, tool_input: toolInput, cwd };
   const verdict = rules.ok ? evaluateToolRules(rules, call, { caseless: false }) : { effect: null };
   const askOwnerAnyCase =
@@ -164,14 +176,14 @@ export async function POST(req: Request): Promise<Response> {
   // Deny, so their answer decides it (1.7.0 e2e, F3).
   let heldBecause: string | undefined;
   let askedBefore = false;
-  if (rules.ok && !askOwnerAnyCase && verdict.effect !== "deny" && heldUnderTaint(toolName)) {
+  if (rules.ok && !askOwnerAnyCase && heldUnderTaint(toolName)) {
     policy ??= await readCurrentAgentPolicyAndShadow(db, userId, agentId);
     heldBecause = await injectionHoldReason(policy.policy, agentId, Date.now());
     askedBefore = !heldBecause && injectionGuardMode(policy.policy) === "hold";
   }
   // Idea 13: unresolved memory arrivals hold the same tools, from the gateway's own ledger
   // (lib/memory-custody/hold.ts), never from the request. No TTL: it lasts until the owner decides.
-  if (rules.ok && !askOwnerAnyCase && verdict.effect !== "deny" && heldUnderTaint(toolName) && heldBecause === undefined) {
+  if (rules.ok && !askOwnerAnyCase && heldUnderTaint(toolName) && heldBecause === undefined) {
     const memoryReason = await memoryHoldReason(db, userId, agentId);
     if (memoryReason) {
       heldBecause = memoryReason;
@@ -179,7 +191,11 @@ export async function POST(req: Request): Promise<Response> {
     }
   }
   const asks = askOwnerAnyCase || heldBecause !== undefined;
-  const notAsked = () => errMessage(409, "not_ask_owner", "This agent's tool rules do not put this tool call to its owner.");
+  const notAsked = () => new Response(JSON.stringify({
+    error: "not_ask_owner",
+    message: "This agent's tool rules do not put this tool call to its owner.",
+    effect: verdict.effect,
+  }), { status: 409, headers: { "content-type": "application/json", "cache-control": "no-store" } });
   if (!asks && !askedBefore) return notAsked();
 
   // ── 6. Ask, about exactly what the owner is shown.
@@ -215,6 +231,28 @@ export async function POST(req: Request): Promise<Response> {
   if (approval.state === "none") return notAsked();
   if (approval.state === "unavailable") {
     return errMessage(503, "approval_unavailable", "The owner's approval could not be checked. Try again shortly.");
+  }
+  if (approval.state === "approved") {
+    // Re-read after the wait, which can last minutes: BOTH sessions the call named, and the
+    // credential itself, as the proxy does before it dispatches (Gemini re-review of b1,
+    // 2026-11-25, #5: only the body's session was re-read, and the credential not at all).
+    if ((await stopped(askSession)) || (headerSession !== askSession && (await stopped(headerSession)))) {
+      return err(403, "blocked_suspended");
+    }
+    const expired = passportExpiryRefusal(principal);
+    if (expired) return err(expired.status, expired.code);
+    if (principal.kind === "direct_key") {
+      let fresh: Awaited<ReturnType<typeof authenticateDirectAgentKey>>;
+      try {
+        fresh = await authenticateDirectAgentKey(db, credentialToken);
+      } catch {
+        return err(503, "authentication_unavailable");
+      }
+      if (!fresh || fresh.keyId !== principal.keyId || fresh.agentId !== agentId || fresh.userId !== userId) {
+        return err(401, "invalid_credential");
+      }
+      if (fresh.suspended) return err(403, "blocked_suspended");
+    }
   }
   return new Response(JSON.stringify({ state: approval.state }), {
     status: 200,

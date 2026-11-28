@@ -12,10 +12,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * render to a stranger, and /dashboard/<anything> must still answer the same redirect
  * whether or not the route exists.
  */
-const h = vi.hoisted(() => ({ getUser: vi.fn() }));
+const h = vi.hoisted(() => ({ getClaims: vi.fn() }));
 
 vi.mock("@supabase/ssr", () => ({
-  createServerClient: () => ({ auth: { getUser: h.getUser } }),
+  createServerClient: () => ({ auth: { getClaims: h.getClaims } }),
 }));
 
 import { NextRequest } from "next/server";
@@ -53,8 +53,8 @@ const request = (pathname: string) =>
 beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
-  h.getUser.mockReset();
-  h.getUser.mockResolvedValue({ data: { user: null } });
+  h.getClaims.mockReset();
+  h.getClaims.mockResolvedValue({ data: null, error: null });
 });
 
 describe("every real route is classified, so none becomes a 404 by accident", () => {
@@ -141,7 +141,8 @@ describe("signed out", () => {
     },
   );
 
-  it.each(["/", "/login", "/signup", "/verify", "/verify/statement", "/u/someone"])(
+  // /u/<handle> now redirects to /@<handle>: tests/profile-at-handle-only.test.ts.
+  it.each(["/", "/login", "/signup", "/verify", "/verify/statement"])(
     "%s is served as before",
     async (p) => {
       const res = await middleware(request(p));
@@ -153,7 +154,7 @@ describe("signed out", () => {
 
 describe("signed in, nothing changes", () => {
   it.each(["/pricing", "/dashboard/settings", "/dashboard/no-such-page"])("%s reaches the app", async (p) => {
-    h.getUser.mockResolvedValue({ data: { user: { id: "u1" } } });
+    h.getClaims.mockResolvedValue({ data: { claims: { sub: "u1" } }, error: null });
     const res = await middleware(request(p));
     expect(res.headers.get("location")).toBeNull();
     expect(res.headers.get("x-middleware-rewrite")).toBeNull();

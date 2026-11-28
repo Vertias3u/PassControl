@@ -104,3 +104,8 @@ describe("rate limiter — /api/auth/challenge brute-force guard", () => {
     });
   });
 });
+
+it.each([null, "", undefined, {}, 0, -1, 1.5, "1", { valueOf: () => 1 }].map(reply => ({ reply })))('fail-closed limiter refuses malformed eval reply %j as unreadable', async ({ reply }) => {
+  redisMock.eval.mockResolvedValueOnce(reply as never);
+  expect(await rateLimitFailClosed('public:ip', 5, 60)).toEqual({ success: false, remaining: 0, unreadable: true });
+});

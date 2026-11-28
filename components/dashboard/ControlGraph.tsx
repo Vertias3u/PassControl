@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  ChevronDown,
   Eye,
   EyeOff,
   Expand,
@@ -49,6 +50,7 @@ import {
   mergeRealtimeStoredEvent,
   presentationOutcomeForStatus,
   presentationSnapshot,
+  type ControlGraphAgentDetail,
   type ControlGraphEdge,
   type ControlGraphEvent,
   type ControlGraphNode,
@@ -61,6 +63,11 @@ import { DashboardBrand } from "@/components/dashboard/DashboardBrand";
 
 const WIDTH = 960;
 const HEIGHT = 620;
+export const STAGE_BAND_HEIGHT = 48;
+const STAGE_CAPTION_Y = 30;
+const PLAY_CENTER_Y = (STAGE_BAND_HEIGHT + HEIGHT) / 2;
+export const DENSE_AGENT_LABEL_THRESHOLD = 12;
+export const RECENT_EVENT_AGENT_CAP = 3;
 const MAX_EVENTS = 40;
 const MAX_ANIMATION_QUEUE = 12;
 const MIN_ZOOM = 0.55;
@@ -90,18 +97,128 @@ export function zoomViewAtPoint(
 type ForceNode = ControlGraphNode & SimulationNodeDatum;
 type ForceLink = SimulationLinkDatum<ForceNode> & ControlGraphEdge;
 
-function xTarget(node: ForceNode) {
+function xTarget(node: ControlGraphNode) {
   if (node.kind === "agent") return 155;
   if (node.kind === "gate") return 470;
   if (node.kind === "credential") return 620;
   return 820;
 }
 
-function nodeRadius(node: ControlGraphNode) {
+export function nodeRadius(node: ControlGraphNode, agentCount = 1) {
   if (node.kind === "gate") return 46;
   if (node.kind === "credential") return 31;
   if (node.kind === "provider") return 36;
-  return 31;
+  if (agentCount < DENSE_AGENT_LABEL_THRESHOLD) return 31;
+  if (agentCount <= 20) return 16;
+  if (agentCount <= 36) return 12;
+  if (agentCount <= 56) return 11;
+  return 9;
+}
+
+function agentColumns(agentCount: number): number[] {
+  if (agentCount < DENSE_AGENT_LABEL_THRESHOLD) return [155];
+  if (agentCount <= 20) return [105, 205];
+  if (agentCount <= 36) return [75, 155, 235];
+  if (agentCount <= 56) return [70, 130, 190, 250];
+  return [64, 114, 164, 214, 264];
+}
+
+export function initialNodePositions(
+  nodes: readonly ControlGraphNode[]
+): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>();
+  const agents = nodes.filter((node) => node.kind === "agent");
+  const providers = nodes.filter((node) => node.kind === "provider");
+  const dense = agents.length >= DENSE_AGENT_LABEL_THRESHOLD;
+
+  const cols = agentColumns(agents.length);
+  const rows = Math.max(1, Math.ceil(agents.length / cols.length));
+  const agentTop = dense ? STAGE_BAND_HEIGHT + 38 : STAGE_BAND_HEIGHT + 48;
+  const agentBottom = dense ? HEIGHT - 62 : HEIGHT - 80;
+  agents.forEach((node, index) => {
+    const col = index % cols.length;
+    const row = Math.floor(index / cols.length);
+    const x = cols[col] ?? 155;
+    const y =
+      rows === 1
+        ? PLAY_CENTER_Y
+        : agentTop + row * ((agentBottom - agentTop) / (rows - 1));
+    positions.set(node.id, { x, y });
+  });
+
+  const providerTop = STAGE_BAND_HEIGHT + 56;
+  const providerBottom = HEIGHT - 84;
+  providers.forEach((node, index) => {
+    const y =
+      providers.length === 1
+        ? PLAY_CENTER_Y
+        : providerTop + index * ((providerBottom - providerTop) / (providers.length - 1));
+    positions.set(node.id, { x: 820, y });
+  });
+
+  for (const node of nodes) {
+    if (positions.has(node.id)) continue;
+    positions.set(node.id, { x: xTarget(node), y: PLAY_CENTER_Y });
+  }
+  return positions;
+}
+
+export function recentEventAgentNodeIds(
+  events: readonly ControlGraphEvent[],
+  activeEvent: ControlGraphEvent | null,
+  cap = RECENT_EVENT_AGENT_CAP
+): Set<string> {
+  const ids = new Set<string>();
+  if (activeEvent) ids.add(activeEvent.agentNodeId);
+  for (const event of events) {
+    if (ids.size >= cap && !ids.has(event.agentNodeId)) break;
+    ids.add(event.agentNodeId);
+  }
+  return ids;
+}
+
+export function agentNeedsAttention(
+  node: ControlGraphNode,
+  detail: ControlGraphAgentDetail | undefined
+): boolean {
+  if (node.kind !== "agent") return false;
+  // Revoked is finished, not something that needs the owner: a fleet collects them, and
+  // labelling every one brought back the overlap this rule exists to remove.
+  if (node.state === "revoked") return false;
+  if (node.state !== "active") return true;
+  if (!detail) return false;
+  if (detail.emergencyBlocked || Boolean(detail.elevationExpiresAt)) return true;
+  if (detail.budgetTokens != null && detail.spentTokens >= detail.budgetTokens) return true;
+  if (detail.budgetCents != null && detail.spentMicrocents >= detail.budgetCents * 1_000_000) return true;
+  return false;
+}
+
+export function shouldShowNodeLabel(input: {
+  node: ControlGraphNode;
+  agentCount: number;
+  selectedNodeId: string | null;
+  focusedAgentNodeId: string | null;
+  hoveredNodeId: string | null;
+  focusedNodeId: string | null;
+  recentAgentNodeIds: ReadonlySet<string>;
+  agentDetail?: ControlGraphAgentDetail;
+}): boolean {
+  if (input.node.kind !== "agent") return true;
+  if (input.agentCount < DENSE_AGENT_LABEL_THRESHOLD) return true;
+  if (input.node.id === input.selectedNodeId) return true;
+  if (input.node.id === input.focusedAgentNodeId) return true;
+  if (input.node.id === input.hoveredNodeId) return true;
+  if (input.node.id === input.focusedNodeId) return true;
+  if (input.recentAgentNodeIds.has(input.node.id)) return true;
+  return agentNeedsAttention(input.node, input.agentDetail);
+}
+
+function agentMetaLabel(node: ControlGraphNode) {
+  if (node.state === "armed") return "emergency blocked";
+  if (node.state === "suspended") return "suspended";
+  if (node.state === "revoked") return "revoked";
+  if (node.state === "unknown") return "topology not loaded";
+  return "agent identity";
 }
 
 function visibleNodeLabel(label: string) {
@@ -146,10 +263,12 @@ export function ControlGraph({
   userId,
   initialSnapshot,
   callContext,
+  historyNote,
 }: {
   userId: string;
   initialSnapshot: ControlGraphSnapshot;
   callContext: CallContext;
+  historyNote?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -167,6 +286,8 @@ export function ControlGraph({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     initialSnapshot.nodes.find((node) => node.kind === "agent")?.id ?? null
   );
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [selectedRow, setSelectedRow] = useState<DepartureRow | null>(null);
   const [activeEvent, setActiveEvent] = useState<ControlGraphEvent | null>(null);
   const [live, setLive] = useState(false);
@@ -236,13 +357,25 @@ export function ControlGraph({
     return () => window.clearInterval(timer);
   }, [shown.edges]);
 
+  const agentCount = useMemo(
+    () => shown.nodes.filter((node) => node.kind === "agent").length,
+    [shown.nodes]
+  );
+  const defaultPositions = useMemo(() => initialNodePositions(shown.nodes), [shown.nodes]);
+  const recentAgentNodeIds = useMemo(
+    () => recentEventAgentNodeIds(shown.events, shownActiveEvent),
+    [shown.events, shownActiveEvent]
+  );
+
   useEffect(() => {
-    const nodes: ForceNode[] = shown.nodes.map((node, index) => {
+    const dense = agentCount >= DENSE_AGENT_LABEL_THRESHOLD;
+    const nodes: ForceNode[] = shown.nodes.map((node) => {
       const old = nodesRef.current.find((candidate) => candidate.id === node.id);
+      const target = defaultPositions.get(node.id) ?? { x: xTarget(node), y: PLAY_CENTER_Y };
       return {
         ...node,
-        x: old?.x ?? xTarget(node as ForceNode),
-        y: old?.y ?? 95 + ((index * 83) % (HEIGHT - 190)),
+        x: old?.x ?? target.x,
+        y: old?.y ?? target.y,
         fx: old?.fx,
         fy: old?.fy,
       };
@@ -252,22 +385,58 @@ export function ControlGraph({
       .filter(isBaseEdge)
       .filter((edge) => byId.has(edge.source) && byId.has(edge.target))
       .map((edge) => ({ ...edge }));
-    const lane = new Map<string, number>();
-    for (const kind of ["agent", "provider"] as const) {
-      const group = nodes.filter((node) => node.kind === kind);
-      group.forEach((node, index) => {
-        lane.set(node.id, group.length === 1 ? HEIGHT / 2 : 90 + index * ((HEIGHT - 180) / (group.length - 1)));
-      });
-    }
     nodesRef.current = nodes;
     simulationRef.current?.stop();
 
+    const stageBandClamp = () => {
+      for (const node of nodes) {
+        if (node.fy != null) continue;
+        const r = nodeRadius(node, agentCount);
+        const minY = STAGE_BAND_HEIGHT + r + 14;
+        if ((node.y ?? PLAY_CENTER_Y) < minY) {
+          node.y = minY;
+          if ((node.vy ?? 0) < 0) node.vy = 0;
+        }
+      }
+    };
+
     const simulation = forceSimulation(nodes)
-      .force("charge", forceManyBody<ForceNode>().strength((node) => node.kind === "gate" ? -520 : -250))
-      .force("collide", forceCollide<ForceNode>().radius((node) => nodeRadius(node) + 30).iterations(2))
-      .force("link", forceLink<ForceNode, ForceLink>(links).id((node) => node.id).distance((link) => link.kind === "identity" ? 235 : 180).strength(0.1))
-      .force("x", forceX<ForceNode>((node) => xTarget(node)).strength(0.24))
-      .force("y", forceY<ForceNode>((node) => lane.get(node.id) ?? HEIGHT / 2).strength((node) => node.kind === "gate" || node.kind === "credential" ? 0.3 : 0.15))
+      .force(
+        "charge",
+        forceManyBody<ForceNode>().strength((node) =>
+          node.kind === "gate" ? -520 : dense && node.kind === "agent" ? -24 : -250
+        )
+      )
+      .force(
+        "collide",
+        forceCollide<ForceNode>()
+          .radius((node) => nodeRadius(node, agentCount) + (dense && node.kind === "agent" ? 6 : 30))
+          .iterations(2)
+      )
+      .force(
+        "link",
+        forceLink<ForceNode, ForceLink>(links)
+          .id((node) => node.id)
+          .distance((link) => (link.kind === "identity" ? 235 : 180))
+          .strength(dense ? 0.04 : 0.1)
+      )
+      .force(
+        "x",
+        forceX<ForceNode>((node) => defaultPositions.get(node.id)?.x ?? xTarget(node)).strength((node) =>
+          dense && node.kind === "agent" ? 0.55 : 0.24
+        )
+      )
+      .force(
+        "y",
+        forceY<ForceNode>((node) => defaultPositions.get(node.id)?.y ?? PLAY_CENTER_Y).strength((node) =>
+          node.kind === "gate" || node.kind === "credential"
+            ? 0.3
+            : dense && node.kind === "agent"
+              ? 0.55
+              : 0.15
+        )
+      )
+      .force("stageBand", stageBandClamp)
       .alphaDecay(reducedMotion ? 1 : 0.045)
       .velocityDecay(0.48)
       .on("tick", () => setTick((value) => value + 1));
@@ -280,7 +449,7 @@ export function ControlGraph({
     return () => {
       simulation.stop();
     };
-  }, [reducedMotion, shown.nodes, visibleEdges]);
+  }, [agentCount, defaultPositions, reducedMotion, shown.nodes, visibleEdges]);
 
   useEffect(() => {
     const supabase = browserClient();
@@ -349,7 +518,20 @@ export function ControlGraph({
     };
   }, [presentation]);
 
-  const nodeMap = useMemo(() => new Map(nodesRef.current.map((node) => [node.id, node])), [shown.nodes, tick]);
+  const nodeMap = useMemo(() => {
+    const existing = new Map(nodesRef.current.map((node) => [node.id, node]));
+    const map = new Map<string, ForceNode>();
+    for (const node of shown.nodes) {
+      const liveNode = existing.get(node.id);
+      if (liveNode) {
+        map.set(node.id, liveNode);
+      } else {
+        const pos = defaultPositions.get(node.id) ?? { x: xTarget(node), y: PLAY_CENTER_Y };
+        map.set(node.id, { ...node, x: pos.x, y: pos.y });
+      }
+    }
+    return map;
+  }, [defaultPositions, shown.nodes, tick]);
   const selectedAgent = selectedNode?.agentId ? shown.agents[selectedNode.agentId] : null;
   const selectedProviderAgents = selectedNode?.provider
     ? shown.edges
@@ -441,6 +623,26 @@ export function ControlGraph({
     animationRef.current = null;
   };
 
+  // Zoom on pinch or ⌘/Ctrl + scroll; a plain scroll moves the PAGE, so the graph never traps
+  // someone scrolling past it. Registered natively with passive: false: React attaches wheel
+  // listeners as passive, where preventDefault is ignored and the page scrolled AND zoomed.
+  const wheelZoomRef = useRef<(event: WheelEvent) => void>(() => {});
+  wheelZoomRef.current = (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    cancelViewMotion();
+    const anchor = viewportPoint(event.clientX, event.clientY);
+    if (!anchor) return;
+    setView((current) => zoomViewAtPoint(current, anchor, current.k * Math.exp(-event.deltaY * 0.0015)));
+  };
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const listener = (event: WheelEvent) => wheelZoomRef.current(event);
+    svg.addEventListener("wheel", listener, { passive: false });
+    return () => svg.removeEventListener("wheel", listener);
+  }, []);
+
   /** Settle the view on a critically damped spring: no overshoot, no fixed duration. */
   const springViewTo = (target: ControlGraphView, velocity = { x: 0, y: 0, k: 0 }) => {
     cancelViewMotion();
@@ -522,6 +724,7 @@ export function ControlGraph({
   };
 
   return (
+    <div className="pc-control-graph-wrap">
     <div
       ref={rootRef}
       className="pc-control-graph"
@@ -543,7 +746,7 @@ export function ControlGraph({
       <div className="pc-control-graph__toolbar">
         {presentation ? (
           <div className="pc-control-graph__brand" aria-label="PassControl presentation">
-            <DashboardBrand markSize={22} wordmarkSize={15} detail="Control Graph" />
+            <DashboardBrand markSize={22} wordmarkSize={15} detail="Control graph" />
           </div>
         ) : null}
         <div className="pc-control-graph__status">
@@ -580,15 +783,6 @@ export function ControlGraph({
         </div>
       </div>
 
-      <div className="pc-control-graph__legend" aria-label="How to read the graph">
-        <strong>Lines are possible routes—not calls.</strong>
-        <span><i className="is-base" />Identity and checked dispatch path</span>
-        <span><i className="is-scope" />Selected agent&apos;s allowed models</span>
-        <span><i className="is-elevation" />Temporary break-glass access</span>
-        <span><i className="is-fallback" />Fallback route</span>
-        <small>A moving dot appears only when a new stored call arrives.</small>
-      </div>
-
       <div className="pc-control-graph__layout">
         <div className="pc-control-graph__canvas">
           <svg
@@ -599,17 +793,6 @@ export function ControlGraph({
             data-view-x={view.x.toFixed(3)}
             data-view-y={view.y.toFixed(3)}
             data-view-scale={view.k.toFixed(3)}
-            onWheel={(event) => {
-              event.preventDefault();
-              cancelViewMotion();
-              const anchor = viewportPoint(event.clientX, event.clientY);
-              if (!anchor) return;
-              setView((current) => zoomViewAtPoint(
-                current,
-                anchor,
-                current.k * Math.exp(-event.deltaY * 0.0015)
-              ));
-            }}
             onPointerDown={(event) => {
               if (!event.isPrimary || event.button !== 0) return;
               const point = viewportPoint(event.clientX, event.clientY);
@@ -652,19 +835,17 @@ export function ControlGraph({
             onLostPointerCapture={finishPointerInteraction}
           >
             <defs>
+              <clipPath id="pc-graph-viewport">
+                <rect x="0" y={STAGE_BAND_HEIGHT} width={WIDTH} height={HEIGHT - STAGE_BAND_HEIGHT} />
+              </clipPath>
               <filter id="pc-graph-glow"><feGaussianBlur stdDeviation="4" result="blur" /><feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge></filter>
               <marker id="pc-graph-arrow-base" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" /></marker>
               <marker id="pc-graph-arrow-scope" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" /></marker>
               <marker id="pc-graph-arrow-elevation" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" /></marker>
               <marker id="pc-graph-arrow-fallback" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" /></marker>
             </defs>
+            <g clipPath="url(#pc-graph-viewport)">
             <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-              <g className="pc-control-graph__stages" aria-hidden="true">
-                <text x="155" y="105" textAnchor="middle">1 · AGENT ASKS</text>
-                <text x="470" y="105" textAnchor="middle">2 · CONTROLS CHECK</text>
-                <text x="620" y="105" textAnchor="middle">3 · KEY USED HERE</text>
-                <text x="820" y="105" textAnchor="middle">4 · PROVIDER</text>
-              </g>
               {visibleEdges.map((edge) => {
                 const source = nodeMap.get(typeof edge.source === "string" ? edge.source : String(edge.source));
                 const target = nodeMap.get(typeof edge.target === "string" ? edge.target : String(edge.target));
@@ -710,7 +891,19 @@ export function ControlGraph({
               {shown.nodes.map((node) => {
                 const forceNode = nodeMap.get(node.id);
                 if (!forceNode) return null;
+                const radius = nodeRadius(node, agentCount);
+                const compact = node.kind === "agent" && agentCount >= DENSE_AGENT_LABEL_THRESHOLD;
                 const selected = selectedNodeId === node.id;
+                const showLabel = shouldShowNodeLabel({
+                  node,
+                  agentCount,
+                  selectedNodeId,
+                  focusedAgentNodeId,
+                  hoveredNodeId,
+                  focusedNodeId,
+                  recentAgentNodeIds,
+                  agentDetail: node.agentId ? shown.agents[node.agentId] : undefined,
+                });
                 const activeStage = shownActiveEvent
                   ? node.id === shownActiveEvent.agentNodeId
                     ? "source"
@@ -726,13 +919,19 @@ export function ControlGraph({
                   <g
                     key={node.id}
                     className={`pc-control-graph__node is-${node.kind}`}
+                    data-node-id={node.id}
                     data-state={node.state}
                     data-selected={selected}
                     data-event-stage={activeStage}
+                    data-label-visible={showLabel ? "true" : "false"}
                     transform={`translate(${forceNode.x ?? 0} ${forceNode.y ?? 0})`}
                     role="button"
                     tabIndex={0}
                     aria-label={`${node.kind} ${node.label}, ${node.state}`}
+                    onPointerEnter={() => setHoveredNodeId(node.id)}
+                    onPointerLeave={() => setHoveredNodeId((current) => (current === node.id ? null : current))}
+                    onFocus={() => setFocusedNodeId(node.id)}
+                    onBlur={() => setFocusedNodeId((current) => (current === node.id ? null : current))}
                     onClick={() => setSelectedNodeId(node.id)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
@@ -756,21 +955,37 @@ export function ControlGraph({
                       simulationRef.current?.alphaTarget(0.18).restart();
                     }}
                   >
-                    <circle r={nodeRadius(node)} />
-                    <circle className="pc-control-graph__node-ring" r={nodeRadius(node) + 7} />
-                    <text y={nodeRadius(node) + 23} textAnchor="middle">{visibleNodeLabel(node.label)}</text>
-                    <text className="pc-control-graph__node-meta" y={nodeRadius(node) + 35} textAnchor="middle">
-                      {node.kind === "agent"
-                        ? node.state === "armed" ? "emergency blocked" : node.state === "unknown" ? "topology not loaded" : "agent identity"
-                        : node.kind === "gate"
-                          ? "kill · scope · policy · budget"
-                          : node.kind === "credential"
-                            ? "key stays server-side"
-                            : node.state === "ready" ? "key ready" : node.state === "missing" ? "no key" : "topology not loaded"}
-                    </text>
+                    <title>
+                      {node.kind === "agent" ? `${node.label} (${agentMetaLabel(node)})` : node.label}
+                    </title>
+                    <circle r={radius} />
+                    <circle className="pc-control-graph__node-ring" r={radius + (compact ? 5 : 7)} />
+                    {showLabel ? (
+                      <>
+                        <text y={radius + (compact ? 15 : 23)} textAnchor="middle">{visibleNodeLabel(node.label)}</text>
+                        <text className="pc-control-graph__node-meta" y={radius + (compact ? 27 : 35)} textAnchor="middle">
+                          {node.kind === "agent"
+                            ? agentMetaLabel(node)
+                            : node.kind === "gate"
+                              ? "kill · scope · policy · budget"
+                              : node.kind === "credential"
+                                ? "key stays server-side"
+                                : node.state === "ready" ? "key ready" : node.state === "missing" ? "no key" : "topology not loaded"}
+                        </text>
+                      </>
+                    ) : null}
                   </g>
                 );
               })}
+            </g>
+            </g>
+            <g className="pc-control-graph__stages" aria-hidden="true" data-stage-band="true">
+              <rect className="pc-control-graph__stage-band" x="0" y="0" width={WIDTH} height={STAGE_BAND_HEIGHT} />
+              <line className="pc-control-graph__stage-divider" x1="0" y1={STAGE_BAND_HEIGHT} x2={WIDTH} y2={STAGE_BAND_HEIGHT} />
+              <text x={view.x + 155 * view.k} y={STAGE_CAPTION_Y} textAnchor="middle">1 · Agent asks</text>
+              <text x={view.x + 470 * view.k} y={STAGE_CAPTION_Y} textAnchor="middle">2 · Controls check</text>
+              <text x={view.x + 620 * view.k} y={STAGE_CAPTION_Y} textAnchor="middle">3 · Key used here</text>
+              <text x={view.x + 820 * view.k} y={STAGE_CAPTION_Y} textAnchor="middle">4 · Provider</text>
             </g>
           </svg>
           {shown.nodes.filter((node) => node.kind === "agent").length === 0 ? (
@@ -791,27 +1006,33 @@ export function ControlGraph({
               data-outcome-tone={presentationOutcome?.tone ?? "idle"}
               data-stop-boundary={presentationOutcome?.stop ?? "idle"}
             >
-              <p className="pc-kicker">Latest new stored event</p>
+              <h3 className="pc-control-graph__rail-title">Latest new stored event</h3>
               {shownActiveEvent && presentationOutcome ? (
                 <>
                   <strong>{presentationOutcome.label}</strong>
                   <span>{shown.agents[shownActiveEvent.row.agent_id ?? ""]?.name ?? "Historical identity"}</span>
                   <p>{shownActiveEvent.row.provider ?? "unknown provider"}{shownActiveEvent.row.model ? ` / ${shownActiveEvent.row.model}` : ""}</p>
                   <small>{authenticationProofLabel(shownActiveEvent.row.auth_method)}</small>
-                  {shownActiveEvent.receiptRecorded ? <em>Receipt returned</em> : null}
+                  {shownActiveEvent.receiptRecorded ? <span className="pc-control-graph__receipt-badge">Receipt returned</span> : null}
                 </>
               ) : (
-                <><strong>STANDING BY</strong><p>Static lines show configured capability routes. They are not calls.</p></>
+                <><strong>Standing by</strong><p>Static lines show configured capability routes. They are not calls.</p></>
               )}
             </section>
           ) : null}
           <section className="pc-control-graph__inspector">
-            <p className="pc-kicker">Selected object</p>
-            {!selectedNode ? <div className="pc-control-graph__explainer"><h2>How a call moves</h2><ol><li><b>Agent asks.</b><span>Its individual identity enters PassControl.</span></li><li><b>PassControl checks.</b><span>Kill switch, suspension, model scope, policy, rate and budget.</span></li><li><b>PassControl uses the key.</b><span>The provider key stays on the server and is never returned to the agent.</span></li><li><b>Provider receives the call.</b><span>Only after every required check allows it.</span></li></ol><p>Static lines show configuration. They do not claim a call happened. Select an agent to reveal its green allowed-model routes.</p></div> : selectedAgent ? (
+            <h3 className="pc-control-graph__rail-title">Selected object</h3>
+            {!selectedNode ? (
+              <p className="pc-control-graph__hint">
+                Select an agent, gate, key boundary, or provider in the graph to inspect its access and state.
+              </p>
+            ) : selectedAgent ? (
               <>
                 <h2>{selectedAgent.name}</h2>
                 <span className="pc-control-graph__state" data-state={selectedAgent.emergencyBlocked ? "armed" : selectedAgent.status}>
-                  {selectedAgent.emergencyBlocked ? "Emergency blocked" : selectedAgent.status}
+                  {selectedAgent.emergencyBlocked
+                    ? "Emergency blocked"
+                    : `${selectedAgent.status.slice(0, 1).toUpperCase()}${selectedAgent.status.slice(1)}`}
                 </span>
                 <dl>
                   {!presentation ? <div><dt>Passport suffix</dt><dd><code>{selectedAgent.passportSuffix ? `…${selectedAgent.passportSuffix}` : "Direct-only identity"}</code></dd></div> : null}
@@ -833,7 +1054,7 @@ export function ControlGraph({
           </section>
 
           <section className="pc-control-graph__events">
-            <div><p className="pc-kicker">Recorded events</p><span>newest first · {shown.events.length}</span></div>
+            <div><h3 className="pc-control-graph__rail-title">Recorded events</h3><span>Newest first · {shown.events.length}</span></div>
             <p className="pc-control-graph__event-key"><span className="is-allowed">Allowed</span><span className="is-blocked">Stopped</span><span className="is-warning">Provider/setup issue</span></p>
             {shown.events.length ? <ol>{shown.events.map((event, index) => {
               const origin = liveEventIdsRef.current.has(snapshot.events[index]?.id ?? "") ? "live" : "stored";
@@ -855,6 +1076,46 @@ export function ControlGraph({
         {shownActiveEvent ? `New governed call: ${shownActiveEvent.label}.` : ""}
       </div>
       {!presentation ? <CallDetailDrawer row={selectedRow} open={Boolean(selectedRow)} onOpenChange={(open) => !open && setSelectedRow(null)} currentShadowRevision={selectedRow?.agent_id ? callContext.shadowRevisions[selectedRow.agent_id] ?? null : null} agentName={selectedRow?.agent_id ? callContext.agentNames[selectedRow.agent_id] ?? null : null} /> : null}
+    </div>
+
+    <details className="pc-section pc-disclosure pc-disclosure--inline pc-disclosure--help" data-graph-help>
+      <summary className="pc-disclosure__summary">
+        <span className="pc-disclosure__text">
+          <strong>How it works</strong>
+        </span>
+        <ChevronDown aria-hidden="true" className="pc-disclosure__chevron" />
+      </summary>
+      <div className="pc-section__body grid gap-4 text-sm leading-6 text-muted-foreground">
+        <div className="pc-control-graph__legend-list" aria-label="How to read the graph">
+          <p className="m-0 max-w-prose text-foreground font-medium">
+            Lines are possible routes—not calls.
+          </p>
+          <ul className="pc-control-graph__legend-items">
+            <li><span className="pc-control-graph__swatch is-base" aria-hidden="true" />Identity and checked dispatch path</li>
+            <li><span className="pc-control-graph__swatch is-scope" aria-hidden="true" />Selected agent&apos;s allowed models</li>
+            <li><span className="pc-control-graph__swatch is-elevation" aria-hidden="true" />Temporary break-glass access</li>
+            <li><span className="pc-control-graph__swatch is-fallback" aria-hidden="true" />Fallback route</li>
+          </ul>
+          <p className="m-0 max-w-prose">
+            A moving dot appears only when a new stored call arrives.{" "}
+            {historyNote ?? "The graph never reconstructs history with today's policy."}
+          </p>
+        </div>
+
+        <div className="pc-control-graph__explainer">
+          <h3>How a call moves</h3>
+          <ol>
+            <li><strong>Agent asks.</strong><span>Its individual identity enters PassControl.</span></li>
+            <li><strong>PassControl checks.</strong><span>Kill switch, suspension, model scope, policy, rate and budget.</span></li>
+            <li><strong>PassControl uses the key.</strong><span>The provider key stays on the server and is never returned to the agent.</span></li>
+            <li><strong>Provider receives the call.</strong><span>Only after every required check allows it.</span></li>
+          </ol>
+          <p className="max-w-prose">
+            Select an agent in the graph to reveal its allowed-model routes.
+          </p>
+        </div>
+      </div>
+    </details>
     </div>
   );
 }

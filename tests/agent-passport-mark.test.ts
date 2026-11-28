@@ -36,9 +36,9 @@ describe("the exported agent passport carries the canonical Vertias mark", () =>
     expect(passport).toContain("fill={PALETTE.petals.light}");
   });
 
-  it("keeps the themed labels and backlights on the mark's light petal", () => {
+  it("keeps themed labels and the Core backlight on their accent", () => {
     expect(passport).toMatch(
-      /<circle cx="62" cy="54" r="18" fill=\{PALETTE\.petals\.light\}/
+      /<circle cx="62" cy="54" r="18" fill=\{PETALS\[DEFAULT_ACCENT\]\.light\}/
     );
     expect(passport).toMatch(
       /fill=\{PALETTE\.petals\.light\}[\s\S]*?>\s*WORK-VISA CONTROL\s*<\/text>/

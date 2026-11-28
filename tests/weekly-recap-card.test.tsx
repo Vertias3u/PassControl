@@ -38,12 +38,24 @@ describe("WeeklyRecapCard", () => {
     expect(out).not.toContain("<script>");
   });
 
-  it("uses a single empty message instead of a zero table", async () => {
-    h.read.mockResolvedValue({ state: "empty", period, totals: { ...totals, spentMicrocents: 0, calls: 0 }, agents: [], moreAgents: 0, text: "No activity this week (UTC)." });
+  // An empty week used to take a whole card on the home page to say so (owner,
+  // 2026-11-23: the home page was crowded). It now renders nothing; an
+  // UNREADABLE week still says so, below.
+  // A busy week listed every agent at full height on the home page; it folds
+  // like Live calls and Spend, with the week's total on its one closed line.
+  it("folds into one closed line that carries the week's spend and stops", async () => {
     const out = await html();
-    expect(out).toContain("No activity this week (UTC).");
-    expect(out).not.toContain("$0.00");
-    expect(out).not.toContain("<ol");
+    expect(out).toMatch(/^<details id="weekly-recap" class="pc-section pc-disclosure scroll-mt-28"/);
+    expect(out).not.toMatch(/^<details[^>]* open/);
+    const summary = out.slice(out.indexOf("<summary"), out.indexOf("</summary>"));
+    expect(summary).toContain("Last week");
+    expect(summary).toMatch(/\$\d/);
+    expect(summary).toContain("refused");
+  });
+
+  it("renders nothing for an empty week rather than a card that says so", async () => {
+    h.read.mockResolvedValue({ state: "empty", period, totals: { ...totals, spentMicrocents: 0, calls: 0 }, agents: [], moreAgents: 0, text: "No activity this week (UTC)." });
+    expect(await html()).toBe("");
   });
 
   it("makes an unavailable read explicit, never an empty week or a dollar zero", async () => {

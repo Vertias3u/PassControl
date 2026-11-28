@@ -52,12 +52,26 @@ describe("validateAgentInput", () => {
   });
 });
 
+// Gemini re-review of b1, 2026-11-25 (#3): a padded key passed the length floor, but Fetch
+// trims header whitespace, so the upstream received (and could echo) the short core while
+// the redactor looked for the padded value.
+describe("a provider key is measured as it is sent", () => {
+  it.each(["abc   ", "   abc", "\tabc\n  "])("refuses %j", (key) => {
+    expect(() => validateProviderKeyInput({ provider: "openai", label: "k", key })).toThrow();
+    expect(() => validateRotateInput({ credentialId: "11111111-1111-4111-8111-111111111111", key })).toThrow();
+  });
+  it("stores a pasted key without its surrounding whitespace", () => {
+    expect(validateProviderKeyInput({ provider: "openai", label: "k", key: "  sk-test-x\n" }).key).toBe("sk-test-x");
+    expect(validateRotateInput({ credentialId: "11111111-1111-4111-8111-111111111111", key: "sk-test-x " }).key).toBe("sk-test-x");
+  });
+});
+
 describe("validateProviderKeyInput", () => {
   it("accepts valid", () => {
-    expect(validateProviderKeyInput({ provider: "openai", label: "main", key: "sk-x" }).provider).toBe("openai");
+    expect(validateProviderKeyInput({ provider: "openai", label: "main", key: "sk-test-x" }).provider).toBe("openai");
   });
   it("accepts OpenAI-compatible provider keys", () => {
-    expect(validateProviderKeyInput({ provider: "deepseek", label: "main", key: "sk-x" }).provider).toBe("deepseek");
+    expect(validateProviderKeyInput({ provider: "deepseek", label: "main", key: "sk-test-x" }).provider).toBe("deepseek");
   });
   it("rejects unknown provider + empty key", () => {
     expect(() => validateProviderKeyInput({ provider: "x", label: "", key: "k" })).toThrow();
@@ -69,8 +83,8 @@ describe("validateRotateInput", () => {
   it("requires a UUID credential id", () => {
     expect(() => validateRotateInput({ credentialId: "not-a-uuid", key: "k" })).toThrow();
     expect(
-      validateRotateInput({ credentialId: "123e4567-e89b-12d3-a456-426614174000", key: "k" }).key
-    ).toBe("k");
+      validateRotateInput({ credentialId: "123e4567-e89b-12d3-a456-426614174000", key: "k-rotated" }).key
+    ).toBe("k-rotated");
   });
 });
 
@@ -381,3 +395,14 @@ describe("validateAgentUpdate pause_switch", () => {
   });
 });
 
+
+describe("budget storage boundaries", () => {
+  it.each([
+    { budget_tokens: 0, budget_cents: 0 },
+    { budget_tokens: Number.MAX_SAFE_INTEGER, budget_cents: 2_147_483_647 },
+    { budget_tokens: null, budget_cents: null },
+  ])("keeps valid create/update budgets %j", budgets => {
+    expect(validateAgentInput({ name: "bot", passportPubkey: VALID_PUBKEY, scopes: [], ...budgets })).toMatchObject(budgets);
+    expect(validateAgentUpdate(budgets)).toEqual(budgets);
+  });
+});

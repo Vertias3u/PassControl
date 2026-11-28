@@ -63,7 +63,10 @@ export async function openrouterCeilingFor(model: string, deps: CeilingLookupDep
   }
   let response: Response;
   try {
-    response = await (deps.fetch ?? fetch)(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    // Never followed (whole-repo review 2026-11-25): a redirect is not the listing, and
+    // following one sends this gateway to a host nobody chose. A 3xx is not ok, so it
+    // reads as "no price", like any other failed read.
+    response = await (deps.fetch ?? fetch)(url, { redirect: "manual", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch {
     return null;
   }

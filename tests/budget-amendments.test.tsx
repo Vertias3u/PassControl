@@ -6,15 +6,21 @@ const h = vi.hoisted(() => ({
   row: {} as Record<string, unknown>,
   audits: [] as AuditRecord[],
   queries: [] as { columns: string; filters: [string, unknown][]; patch: Record<string, unknown> | null }[],
-  readError: false, writeError: false, missingSwitch: false,
+  aal: "aal2", policyReadError: false,
+  readError: false, writeError: false, missingSwitch: false, missingSwitchCode: "PGRST204",
   purge: vi.fn(async () => true),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/state/redis", () => ({ purgeAgentPolicy: h.purge }));
-vi.mock("@/lib/supabase/server", () => ({ userClient: async () => ({
-  auth: { getUser: async () => ({ data: { user: { id: "tenant-a" } } }) },
+vi.mock("@/lib/supabase/server", () => ({ userClient: async () => budgetDb(true) }));
+vi.mock("@/lib/supabase", () => ({ serviceClient: () => budgetDb(false) }));
+function budgetDb(policy: boolean) { return {
+  auth: {
+    getUser: async () => ({ data: { user: { id: "tenant-a", factors: [{ status: "verified" }] } }, error: null }),
+    getSession: async () => ({ data: { session: { access_token: `e30.${Buffer.from(JSON.stringify({ aal: h.aal })).toString("base64url")}.sig` } }, error: null }),
+  },
   from: (table: string) => {
     expect(table).toBe("agents");
     let columns = "";
@@ -24,21 +30,24 @@ vi.mock("@/lib/supabase/server", () => ({ userClient: async () => ({
       select: (value: string) => (columns = value, chain),
       update: (value: Record<string, unknown>) => (patch = value, chain),
       eq: (key: string, value: unknown) => (filters.push([key, value]), chain),
+      is: (key: string, value: unknown) => (filters.push([key, value]), chain),
       maybeSingle: async () => {
         h.queries.push({ columns, filters, patch });
         if (h.missingSwitch && (columns.includes("pause_action") || (patch && "pause_action" in patch))) {
-          return { data: null, error: { code: "PGRST204" } };
+          return { data: null, error: { code: h.missingSwitchCode } };
         }
-        if (patch ? h.writeError : h.readError) return { data: null, error: { code: "XX000" } };
+        if (patch ? h.writeError : policy ? h.policyReadError : h.readError) return { data: null, error: { code: "XX000" } };
         if (!filters.some(([key, value]) => key === "user_id" && value === "tenant-a") ||
             !filters.some(([key, value]) => key === "id" && value === h.row.id)) return { data: null, error: null };
+        if (patch && filters.some(([key, value]) =>
+          (typeof h.row[key] === "object" && h.row[key] !== null ? JSON.stringify(h.row[key]) : h.row[key]) !== value)) return { data: null, error: null };
         if (patch) Object.assign(h.row, patch);
         return { data: Object.fromEntries(columns.split(",").map((key) => key.trim()).filter((key) => key in h.row).map((key) => [key, h.row[key]])), error: null };
       },
     };
     return chain;
   },
-}) }));
+}; }
 vi.mock("@/lib/audit", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/audit")>();
   return { ...actual, recordAdminAction: async (input: AuditInput) => { h.audits.push(actual.buildAuditRecord(input)); } };
@@ -56,8 +65,10 @@ const history = () => toCapabilityHistory(h.audits.map((row, index) => ({ ...row
 beforeEach(() => {
   vi.clearAllMocks();
   h.audits.length = h.queries.length = 0;
-  h.readError = h.writeError = h.missingSwitch = false;
-  h.row = { id: "agent-a", user_id: "tenant-a", ...off, allowed_scopes: [{ provider: "anthropic", models: ["claude-*"] }] };
+  h.readError = h.policyReadError = h.writeError = h.missingSwitch = false;
+  h.aal = "aal2";
+  h.missingSwitchCode = "PGRST204";
+  h.row = { id: "agent-a", user_id: "tenant-a", ...off, budget_period: null, budget_period_cents: null, fallbacks: [], allowed_scopes: [{ provider: "anthropic", models: ["claude-*"] }] };
 });
 
 describe("budget Amendments from real saves", () => {
@@ -98,7 +109,8 @@ describe("budget Amendments from real saves", () => {
   });
 
   it("does not claim an earlier value when the snapshot lookup fails, but still saves", async () => {
-    h.readError = true;
+    h.aal = "aal1"; // Tightening is authorized from the readable current policy.
+    h.readError = true; // Only the optional audit snapshot fails.
     expect((await updateAgentBudgets("agent-a", { ...base, pause_percent: 75 })).ok).toBe(true);
     expect(h.audits[0]!.metadata.from).toBeUndefined();
     expect(h.audits[0]!.metadata.to).toBe(JSON.stringify({ ...base, pause_percent: 75 }));
@@ -108,13 +120,50 @@ describe("budget Amendments from real saves", () => {
     expect(h.row.pause_percent).toBe(75);
   });
 
-  it("keeps pre-0088 clear saves working without claiming switch columns were saved", async () => {
+  it("refuses a loosening at aal1 without writing an amendment", async () => {
+    h.aal = "aal1";
+    expect(await updateAgentBudgets("agent-a", { ...base, budget_cents: 2500 })).toMatchObject({ ok: false, error: expect.stringMatching(/two-factor/i) });
+    expect(h.queries.every((q) => q.patch === null)).toBe(true);
+    expect(h.audits).toEqual([]);
+    expect(h.purge).not.toHaveBeenCalled();
+    expect(h.row.budget_cents).toBe(2000);
+  });
+
+  it("refuses a loosening when the current authorization policy is unreadable, even at aal2", async () => {
+    h.policyReadError = true;
+    expect(await updateAgentBudgets("agent-a", { ...base, budget_cents: 2500 })).toMatchObject({ ok: false, error: expect.stringMatching(/current limits could not be verified/i) });
+    expect(h.queries.every((q) => q.patch === null)).toBe(true);
+    expect(h.audits).toEqual([]);
+    expect(h.purge).not.toHaveBeenCalled();
+  });
+
+  it.each(["PGRST204", "42703"])("keeps pre-0088 clear saves working without claiming switch columns were saved (%s)", async (code) => {
+    h.aal = "aal1";
     h.missingSwitch = true;
+    h.missingSwitchCode = code;
     for (const key of ["pause_action", "pause_switch_provider", "pause_switch_model"]) delete h.row[key];
     expect((await updateAgentBudgets("agent-a", { ...base, pause_percent: null })).ok).toBe(true);
     expect(h.audits[0]!.metadata.to).toBe(JSON.stringify({ ...base, pause_percent: null }));
     expect(h.audits[0]!.metadata.fields).not.toContain("pause_action");
     expect(h.row).not.toHaveProperty("pause_action");
+  });
+
+  it("still refuses a pre-0088 cap increase with a clear request at aal1", async () => {
+    h.aal = "aal1";
+    h.missingSwitch = true;
+    for (const key of ["pause_action", "pause_switch_provider", "pause_switch_model"]) delete h.row[key];
+    expect(await updateAgentBudgets("agent-a", { ...base, budget_cents: 2500, pause_percent: null })).toMatchObject({ ok: false, error: expect.stringMatching(/two-factor/i) });
+    expect(h.queries.every((q) => q.patch === null)).toBe(true);
+    expect(h.audits).toEqual([]);
+  });
+
+  it("never retries an unreadable pre-0088 switch activation as a pause", async () => {
+    h.missingSwitch = true;
+    expect(await updateAgentBudgets("agent-a", { ...base, pause_percent: 90, pause_switch: { provider: "anthropic", model: "claude-haiku-4-5" } })).toMatchObject({ ok: false, error: expect.stringMatching(/current limits could not be verified/i) });
+    expect(h.queries).toHaveLength(1);
+    expect(h.queries[0]!.patch).toBeNull();
+    expect(h.audits).toEqual([]);
+    expect(h.purge).not.toHaveBeenCalled();
   });
 
   it("records cap and periodic changes in their existing units, omitting unchanged values", async () => {
