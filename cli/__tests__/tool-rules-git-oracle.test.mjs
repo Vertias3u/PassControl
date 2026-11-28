@@ -10,6 +10,42 @@ const unavailable = probe.error?.code === "ENOENT";
 if (!unavailable && (probe.error || probe.status !== 0)) throw new Error(`Git probe failed: ${probe.error ?? probe.stderr}`);
 if (unavailable) console.warn("Git oracle environment skip: git is unavailable (ENOENT)");
 
+// The OPTIONS section of `git help git`, as {option, takesValue}. Option headings
+// sit at the section's smallest indent before a dash: 5 columns under macOS
+// mandoc, 7 under GNU man on Linux CI. Body text that mentions an option is
+// indented further, so it never counts as a heading.
+export function manualGlobals(text) {
+  const section = text.split(/\nOPTIONS\n/)[1]?.split(/\n[A-Z][A-Z ]+\n/)[0];
+  if (!section) throw new Error("git manual has no OPTIONS section");
+  const dashed = section.split("\n").filter((line) => /^ +-/.test(line));
+  const indentOf = (line) => line.length - line.trimStart().length;
+  const headingIndent = Math.min(...dashed.map(indentOf));
+  const headings = dashed.filter((line) => indentOf(line) === headingIndent);
+  return headings.flatMap((heading) => [...heading.matchAll(/(?:^|[ ,])(--[a-z][a-z-]*|-[A-Za-z])(?=[ ,=<\[]|$)/g)]
+    .map((match) => ({ option: match[1], takesValue: heading.includes("<") })));
+}
+
+describe("git manual option headings", () => {
+  const manual = (indent) => {
+    const pad = " ".repeat(indent);
+    const body = " ".repeat(indent + 4);
+    return ["GIT(1)", "", "OPTIONS",
+      `${pad}-v, --version`, `${body}Prints the version.`, "",
+      `${pad}-C <path>`, `${body}Run as if git was started in <path>.`,
+      `${body}-C <path> is interpreted relative to the preceding -C.`, "",
+      `${pad}--git-dir=<path>`, `${body}Set the path to the repository.`, "",
+      "GIT COMMANDS", `${pad}High-level commands.`, ""].join("\n");
+  };
+  for (const [platform, indent] of [["macOS mandoc", 5], ["GNU man on Linux", 7]]) {
+    it(`reads ${platform} headings (${indent} columns), not body text`, () => {
+      expect(manualGlobals(manual(indent))).toEqual([
+        { option: "-v", takesValue: false }, { option: "--version", takesValue: false },
+        { option: "-C", takesValue: true }, { option: "--git-dir", takesValue: true },
+      ]);
+    });
+  }
+});
+
 describe.skipIf(unavailable)("tool rules against real Git global option arity", () => {
   it("discovers every local manual global and denies every reading reaching push help", () => {
     const cwd = mkdtempSync(join(tmpdir(), "tool-rules-git-"));
@@ -32,11 +68,7 @@ describe.skipIf(unavailable)("tool rules against real Git global option arity", 
       expect(manual.status).toBe(0);
       // man(1) bold/underline overstrikes, with no dependency on col(1).
       const text = manual.stdout.replace(/.\x08/g, "");
-      const section = text.split(/\nOPTIONS\n/)[1]?.split(/\n[A-Z][A-Z ]+\n/)[0];
-      expect(section).toBeTruthy();
-      const headings = section.split("\n").filter((line) => /^ {5}-/.test(line));
-      const options = headings.flatMap((heading) => [...heading.matchAll(/(?:^|[ ,])(--[a-z][a-z-]*|-[A-Za-z])(?=[ ,=<\[]|$)/g)]
-        .map((match) => ({ option: match[1], takesValue: heading.includes("<") })));
+      const options = manualGlobals(text);
       expect(new Set(options.map(({ option }) => option)).size).toBe(options.length);
       expect(options.some(({ option }) => option === "-C")).toBe(true);
       expect(options.some(({ option }) => option === "--git-dir")).toBe(true);
@@ -79,7 +111,7 @@ describe.skipIf(unavailable)("tool rules against real Git global option arity", 
       expect(readdirSync(join(cwd, ".git")).sort()).toEqual(before);
       expect(readdirSync(join(cwd, ".git", "objects"))).toEqual(["info", "pack"]);
       expect(readFileSync(join(cwd, ".git", "config"), "utf8")).not.toContain("remote");
-      console.info(`Git oracle: ${probe.stdout.trim()}; headings=${headings.length}, globals=${options.length}, cases=${cases}, push-help=${reached}, denied=${reached}; ${JSON.stringify(outcomes)}`);
+      console.info(`Git oracle: ${probe.stdout.trim()}; globals=${options.length}, cases=${cases}, push-help=${reached}, denied=${reached}; ${JSON.stringify(outcomes)}`);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
