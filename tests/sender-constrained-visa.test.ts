@@ -1,5 +1,14 @@
-import { ed25519 } from "@noble/curves/ed25519";
+import { pqPass, testPass } from "./support/pq-pass";
+import { sign } from "@/lib/crypto/pq";
 import { sha256 } from "@noble/hashes/sha256";
+import {
+  agentWireFixture,
+  agentWireSpellings,
+  malformedMlDsaWireSignatures,
+  malformedAgentWireSpellings,
+  spellAgentWire,
+} from "./helpers/ed25519-encoding";
+import { verifySenderProof } from "@/lib/auth/visa";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const establishBudgetStateMock = vi.fn();
 
@@ -129,7 +138,7 @@ const GATEWAY = "https://gateway.test";
 const PATH = "/api/v1/demo/chat/completions";
 const SEED = new Uint8Array(32).fill(7);
 const OTHER_SEED = new Uint8Array(32).fill(9);
-const PASSPORT_ID = bytesToBase64url(ed25519.getPublicKey(SEED));
+const PASSPORT_ID = testPass.passportId;
 
 function claims(jti: string) {
   return {
@@ -141,7 +150,8 @@ function claims(jti: string) {
     bc: null,
     st: 0,
     sc: 0,
-    ver: 2,
+    ver: 5,
+    pid: testPass.pid,
     scope: [{ provider: "demo", models: ["*"] }],
   };
 }
@@ -170,7 +180,7 @@ function proof({
       vh: bytesToBase64url(sha256(utf8ToBytes(visa))),
     })
   );
-  return `${bytesToBase64url(payload)}.${bytesToBase64url(ed25519.sign(payload, seed))}`;
+  return `${bytesToBase64url(payload)}.${(seed === SEED ? testPass : pqPass(seed[0])).signBytes(payload)}`;
 }
 
 function request(visa: string, senderProof?: string) {
@@ -207,7 +217,7 @@ beforeEach(() => {
   serviceClientMock.mockReturnValue({ rpc: vi.fn() });
   openHoldMock.mockResolvedValue({ ok: true, reserved: 1 });
   settleHoldMock.mockResolvedValue(undefined);
-  readKillStateMock.mockResolvedValue({ platformKill: false, userKill: false, denylist: [] });
+  readKillStateMock.mockResolvedValue({ platformKill: false, userKill: false, denylist: [], passPublicKey: testPass.jwk.pub });
   isSuspendedMock.mockResolvedValue(false);
   writeLogMock.mockResolvedValue(undefined);
   mirrorSpendMock.mockResolvedValue(undefined);
@@ -293,6 +303,26 @@ describe("sender-constrained passport visas", () => {
 
     expect(replay.status).toBe(401);
     expect(await replay.json()).toMatchObject({ error: "sender_proof_replayed" });
+  });
+
+  it("claims each authenticated agent's proof in its own nonce namespace", async () => {
+    const jti = "fixture-proof-id";
+    const first = claims("visa-jti-a");
+    const second = { ...claims("visa-jti-b"), agid: "another-agent-id" };
+    verifyVisaMock.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const seen = new Set<string>();
+    claimNonceMock.mockImplementation(async (nonce: string) => {
+      if (seen.has(nonce)) return false;
+      seen.add(nonce);
+      return true;
+    });
+
+    expect((await call("visa-a", proof({ visa: "visa-a", jti }))).status).toBe(200);
+    expect((await call("visa-b", proof({ visa: "visa-b", jti }))).status).toBe(200);
+    expect(claimNonceMock.mock.calls).toEqual([
+      [`sender-proof:${first.agid}:${jti}`, 61],
+      [`sender-proof:${second.agid}:${jti}`, 61],
+    ]);
   });
 
   it("refuses an out-of-window proof with an actionable clock-skew message", async () => {
@@ -472,4 +502,40 @@ describe("observe mode", () => {
     await vi.waitFor(() => expect(writeLogMock).toHaveBeenCalled());
     expect(writeLogMock.mock.calls.at(-1)?.[0]?.senderProofWould).toBeUndefined();
   });
+});
+
+function senderProofWireFixture() {
+  const visa = "fixture.visa";
+  const iat = 1_800_000_000;
+  const jti = "fixture-jti";
+  const url = `${GATEWAY}${PATH}`;
+  const proof = agentWireFixture(
+    { htm: "POST", htu: url, iat, jti, vh: bytesToBase64url(sha256(utf8ToBytes(visa))) },
+    (bytes) => sign(testPass.key.alg, testPass.key, bytes),
+  );
+  return {
+    ...proof,
+    jti,
+    verify: ({ payload, signature }: typeof proof) => verifySenderProof({
+      proof: `${payload}.${signature}`,
+      method: "POST", url, visa, passPublicKey: testPass.key.publicKey, nowSeconds: iat,
+    }),
+  };
+}
+
+it("accepts all four agent wire spellings for the same sender proof", () => {
+  const body = senderProofWireFixture();
+  for (const [label, encode] of agentWireSpellings) {
+    expect.soft(body.verify(spellAgentWire(body, encode)), label).toEqual({ ok: true, jti: body.jti });
+  }
+});
+
+it.each(malformedAgentWireSpellings)("rejects a sender-proof wire payload with %s", (_, encode) => {
+  const body = senderProofWireFixture();
+  expect(body.verify({ ...body, payload: encode(body.payload) })).toEqual({ ok: false, reason: "invalid" });
+});
+
+it.each(malformedMlDsaWireSignatures)("rejects a sender-proof wire signature with %s", (_, encode) => {
+  const body = senderProofWireFixture();
+  expect(body.verify({ ...body, signature: encode(body.signature) })).toEqual({ ok: false, reason: "invalid" });
 });

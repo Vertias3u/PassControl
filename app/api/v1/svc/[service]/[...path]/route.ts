@@ -34,6 +34,7 @@
 // query parameters (e.g. the commits endpoint's `path` filter) cannot pass
 // through this route. Every other parameter does.
 
+import { issuerOrRequestOrigin } from "@/lib/issuer";
 import { waitUntil } from "@vercel/functions";
 import { readClientLineage } from "@/lib/client-lineage";
 import {
@@ -45,7 +46,8 @@ import {
 import { dispatchStopChecker } from "@/lib/gateway/dispatch-stops";
 import { err, errMessage } from "@/lib/gateway/responses";
 import { PROXY_RATE_LIMIT, PROXY_RATE_WINDOW_S } from "@/lib/gateway/limits";
-import { readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { isBlocked, readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { passKillOptions } from "@/lib/state/pass-revocation";
 import { isSuspended } from "@/lib/state/redis";
 import { readCurrentAgentPolicyAndShadow } from "@/lib/state/policy";
 import { HELD_INCOMPLETE, HELD_TAINTED, HELD_UNKNOWN, injectionHoldReason } from "@/lib/injection-hold";
@@ -141,9 +143,12 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
   // ── 1. Authenticate: the same two doors as every LLM call ──────────────────
   // `token` too: Octokit's `auth` option and `gh` send the credential that way.
   const authenticatedAt = Date.now();
-  const authentication = await authenticateGatewayRequest(req, provider, "api.svc", { tokenScheme: true });
+  const authentication = await authenticateGatewayRequest(req, provider, "api.svc", { tokenScheme: true, service });
   if (!authentication.ok) return authentication.response;
   const { principal, db, credentialToken } = authentication;
+  const passportKill = principal.kind === "passport"
+    ? authentication.kill ?? await readKillState(principal.userId, { ...passKillOptions(principal), service })
+    : undefined;
   const agentId = principal.agentId;
   const userId = principal.userId;
   const credentialUseId = crypto.randomUUID();
@@ -156,10 +161,10 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
   let passportAuthMethod: PassportAuthMethod = "passport";
   let senderProofWould: SenderProofObservation | undefined;
   let policySnapshot: Awaited<ReturnType<typeof readCurrentAgentPolicyAndShadow>> | null = null;
-  if (principal.kind === "passport") {
+  if (principal.kind === "passport" && !(passportKill && (isBlocked(passportKill, agentId) || passportKill.serviceKill === true))) {
     const snapshot = await readCurrentAgentPolicyAndShadow(db, userId, agentId);
     policySnapshot = snapshot;
-    const senderConstraint = await enforceSenderConstraint(req, credentialToken, principal, snapshot);
+    const senderConstraint = await enforceSenderConstraint(req, credentialToken, principal, snapshot, passportKill, db);
     if (!senderConstraint.ok) return senderConstraint.response;
     passportAuthMethod = senderConstraint.authMethod;
     senderProofWould = senderConstraint.would;
@@ -213,7 +218,7 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
   let ownerRead: Promise<OwnerClaim | null> | null = null;
   const currentOwner = () => (ownerRead ??= readCurrentOwner(db, userId).catch(() => null));
 
-  const safeReceipt = (input: Parameters<typeof signReceipt>[0]): string | null => {
+  const safeReceipt = (input: Parameters<typeof signReceipt>[0]): ReturnType<typeof signReceipt> => {
     try {
       return signReceipt(input);
     } catch {
@@ -228,10 +233,8 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
    */
   const record = (status: LogStatus, httpStatus: number, dispatched = false) =>
     waitUntil(
-      (async () =>
-        writeLog({
-          id: receiptId,
-          receipt: safeReceipt({
+      (async () => {
+        const receipt = safeReceipt({
             receiptId,
             ...receiptIdentity,
             agentId,
@@ -254,7 +257,10 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
             ...(policyRevision ? { policyRevision } : {}),
             ...(missionClaim ? { mission: missionClaim } : {}),
             owner: await currentOwner(),
-          }),
+        });
+        return writeLog({
+          id: receiptId,
+          receipt: receipt instanceof Promise ? await receipt : receipt,
           agentId,
           userId,
           ...logIdentity,
@@ -267,7 +273,8 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
           ...(matched ? { endpoint: `${matched.method === "CALL" ? "CALL" : method} ${matched.path}` } : {}),
           ...(dispatched ? { costMicrocents: null, unpriced: true } : {}),
           ...(senderProofWould ? { senderProofWould } : {}),
-        }))()
+        });
+      })()
     );
 
   const captureBlocked = (code: string, status: number) =>
@@ -295,7 +302,7 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
   // The declared session rides in the same read (sprint T8): a stopped session
   // reaches no service either.
   const [kill, suspendRead] = await Promise.all([
-    readKillState(userId, { service }),
+    passportKill ?? readKillState(userId, { service }),
     isSuspended(agentId, lineage?.session ?? null),
   ]);
   // A session stop just reloaded from the record overrules the parallel read of
@@ -415,7 +422,7 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
           entry.ruleShape === "call"
             ? `This agent may not call ${segments.join("/")} on ${entry.label}. ${entry.label} access is granted per agent, one method name at a time.`
             : `This agent may not call ${method} /${segments.join("/")} on ${entry.label}. ${entry.label} access is granted per agent, by method and path.`
-        } The owner can grant it at ${requestUrl.origin}/dashboard/agents/${encodeURIComponent(agentId)}#${SERVICE_DISPLAY[service].sectionId}`
+        } The owner can grant it at ${issuerOrRequestOrigin(requestUrl)}/dashboard/agents/${encodeURIComponent(agentId)}#${SERVICE_DISPLAY[service].sectionId}`
       )
     );
   }
@@ -610,7 +617,7 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
         method,
         path: upstreamPath,
         preview,
-        dashboardUrl: `${requestUrl.origin}/dashboard/approvals`,
+        dashboardUrl: `${issuerOrRequestOrigin(requestUrl)}/dashboard/approvals`,
         ...(heldBecause ? { heldBecause, offerClear: heldBecause === HELD_TAINTED || heldBecause === HELD_INCOMPLETE } : {}),
         ...(missionHeld && missionOutside
           ? {
@@ -844,7 +851,7 @@ async function handle(req: Request, serviceRaw: string): Promise<Response> {
     // A body that was not read (streamed, too large, not UTF-8) settles as 'unknown' on a 2xx.
     const json = NULL_BODY_STATUSES.has(upstream.status) ? null : standingText === null ? undefined : answerJson(standingText);
     waitUntil(settleStanding(db, standingId, standingCall, { status: upstream.status, json }).then(async birth => {
-      if (birth) await announceBirth({ userId, agentId, origin: new URL(req.url).origin }, birth);
+      if (birth) await announceBirth({ userId, agentId, origin: issuerOrRequestOrigin(requestUrl) }, birth);
     }));
   }
   record(upstream.status < 400 ? "ok" : "upstream_error", upstream.status, true);

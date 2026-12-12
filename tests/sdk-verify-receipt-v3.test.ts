@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 // Exercise the actual version gate with the maximum understood by a v3 build.
-vi.mock("../cli/protocols.mjs", async (original) => ({
+vi.mock("../cli/artifact-policy.mjs", async (original) => ({
   ...await original<Record<string, unknown>>(),
-  RECEIPT_PROTOCOL: { minimum: 1, maximum: 3 },
+  RECEIPT_VERSION: { claim: "ver", max: 3, lastEd25519: 3 },
 }));
 import { verifyReceipt, SUPPORTED_VER } from "@/sdk/verify";
 import { signCompactJws, RECEIPT_TYP } from "@/lib/crypto/jws";

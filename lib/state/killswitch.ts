@@ -18,7 +18,8 @@
 // have no record: nothing in code writes them.
 import { logFailOpen } from "../observability";
 import { redis } from "./redis";
-import { sessionStopKey } from "./kill-keys";
+import { killGenerationKey, sessionStopKey } from "./kill-keys";
+import { readDelegatedPassRevocation, loadActivePassRevocations, passReference, passPublicKeyCacheKey, passRevocationKey, passRevocationTtl, passRevocationsLoadedKey, type PassReference } from "./pass-revocation";
 import { deleteKillRecord, loadKillRecords, saveKillRecord, type KillRecord } from "./kill-record";
 
 const KEY = {
@@ -30,18 +31,20 @@ const KEY = {
   denylist: "killswitch:denylist",
   // Present once this tenant's stops have been loaded from the durable record.
   loaded: (userId: string) => `killswitch:loaded:${userId}`,
-  // Bumped by every durable DISARM, after its record row is gone (A9, below).
-  generation: (userId: string) => `killswitch:gen:${userId}`,
 };
 
 // The reload's write-back, applied only if no disarm happened since the reload
 // read the generation. KEYS[1] generation, KEYS[2] loaded marker, KEYS[3..] stops;
-// ARGV[1] the generation as read ("" for none).
+// ARGV[1] the generation as read ("" for none), then one TTL per stop (0 is permanent).
 const WRITE_BACK_LUA = `
 local g = redis.call('GET', KEYS[1])
 if not g then g = '' end
 if g ~= ARGV[1] then return 0 end
-for i = 3, #KEYS do redis.call('SET', KEYS[i], 1) end
+for i = 3, #KEYS do
+  local ttl = tonumber(ARGV[i - 1])
+  if ttl > 0 then redis.call('SET', KEYS[i], 1, 'EX', ttl)
+  else redis.call('SET', KEYS[i], 1) end
+end
 redis.call('SET', KEYS[2], 1)
 return 1`;
 
@@ -69,24 +72,40 @@ type RedisClient = ReturnType<typeof redis>;
  * down. One that stands down leaves the marker unset, so the next call reloads
  * from the (now correct) record. Arms never bump it: a stop is only ever added.
  */
-async function reloadFromRecord(r: RedisClient, userId: string): Promise<KillRecord[]> {
+async function reloadFromRecord(r: RedisClient, userId: string, includePasses = false) {
   const generation = await Promise.resolve()
-    .then(() => r.get(KEY.generation(userId)))
+    .then(() => r.get(killGenerationKey(userId)))
     .then((g) => (g === null || g === undefined ? "" : String(g)), () => null);
-  const stops = await loadKillRecords(userId);
+  const [stops, passRows] = await Promise.all([
+    loadKillRecords(userId),
+    includePasses ? loadActivePassRevocations(userId) : [],
+  ]);
+  const passes = passRows.map(row => ({ ref: passReference(row), ttl: passRevocationTtl(row.pass_exp) }));
+  const records = { stops, passRevocations: passes.map(({ ref }) => ref) };
   // Unreadable generation: no write-back can be guarded, so none is made; the
   // stops still decide this call, and the next one loads again.
-  if (generation === null) return stops;
+  if (generation === null) return records;
+  const keys = [killGenerationKey(userId), KEY.loaded(userId)];
+  const args = [generation];
+  if (includePasses) {
+    keys.push(passRevocationsLoadedKey(userId));
+    args.push("0");
+  }
+  for (const stop of stops) {
+    keys.push(recordKey(userId, stop));
+    args.push("0");
+  }
+  for (const { ref, ttl } of passes) {
+    if (ttl <= 0) continue;
+    keys.push(passRevocationKey(ref));
+    args.push(String(ttl));
+  }
   try {
-    await r.eval(
-      WRITE_BACK_LUA,
-      [KEY.generation(userId), KEY.loaded(userId), ...stops.map((stop) => recordKey(userId, stop))],
-      [generation]
-    );
+    await r.eval(WRITE_BACK_LUA, keys, args);
   } catch {
     // The stops still decide this call; the next one tries the write-back again.
   }
-  return stops;
+  return records;
 }
 
 /**
@@ -94,7 +113,7 @@ async function reloadFromRecord(r: RedisClient, userId: string): Promise<KillRec
  * AFTER the record row is deleted and BEFORE the Redis key is (see above).
  */
 export async function bumpKillGeneration(userId: string): Promise<void> {
-  await redis().incr(KEY.generation(userId));
+  await redis().incr(killGenerationKey(userId));
 }
 
 export interface KillState {
@@ -114,6 +133,9 @@ export interface KillState {
    * lets these overrule it. Every later call finds them in Redis.
    */
   recordedSessionStops?: ReadonlyArray<{ agentId: string; sessionId: string }>;
+  passRevoked?: boolean;
+  passPublicKey?: string;
+  recordedPassRevocations?: ReadonlyArray<PassReference>;
 }
 
 /**
@@ -126,12 +148,20 @@ export async function readKillState(
   userId: string | null,
   options: {
     service?: string;
+    pass?: PassReference;
+    delegatorPass?: PassReference;
+    otherDelegatorPasses?: readonly PassReference[];
+    delegationRoot?: string;
     /** Live doors must refuse an unreadable stop. */
     failClosed?: boolean;
     /** Public projections distinguish unreadable from armed; callers must catch. */
     throwOnError?: boolean;
   } = {}
 ): Promise<KillState> {
+  const passReferences = [options.pass, options.delegatorPass, ...(options.otherDelegatorPasses ?? [])]
+    .filter(pass => pass !== undefined);
+  const hasPass = passReferences.length > 0;
+  const unreadablePass = hasPass ? { passRevoked: true } : {};
   try {
     const r = redis();
     // One MGET: the platform flag, the tenant flag, the tenant's loaded marker
@@ -139,27 +169,66 @@ export async function readKillState(
     const keys = [KEY.platform];
     if (userId) keys.push(KEY.tenant(userId), KEY.loaded(userId));
     if (userId && options.service) keys.push(KEY.service(userId, options.service));
-    const [values, denylist] = await Promise.all([r.mget(...keys), r.smembers(KEY.denylist)]);
+    const revocationIndexes: number[] = [];
+    let passLoadedIndex: number | undefined;
+    let passKeyIndex: number | undefined;
+    if (hasPass && userId) {
+      passLoadedIndex = keys.push(passRevocationsLoadedKey(userId)) - 1;
+      for (const pass of passReferences) revocationIndexes.push(keys.push(passRevocationKey(pass)) - 1);
+      if (options.pass) passKeyIndex = keys.push(passPublicKeyCacheKey(options.pass.pid)) - 1;
+    }
+    const [read, denylistRead] = await Promise.allSettled([r.mget(...keys), r.smembers(KEY.denylist)]);
+    if (read.status === "rejected") throw read.reason;
+    if (denylistRead.status === "rejected") {
+      if (!hasPass || options.throwOnError || options.failClosed || process.env.KILL_SWITCH_FAIL_CLOSED === "true") {
+        throw denylistRead.reason;
+      }
+      // A denylist outage must not discard a pass revocation that MGET confirmed.
+      logFailOpen("kill_read");
+    }
+    const values = read.value;
+    const denylist = denylistRead.status === "fulfilled" ? denylistRead.value : [];
+    if (hasPass && (!Array.isArray(values) || values.length !== keys.length)) throw new Error("pass_revocation_read_failed");
     const [platform, tenant, loaded, service] = values as unknown[];
+    const passKey = passKeyIndex === undefined ? undefined : values[passKeyIndex];
     const state: KillState = {
       platformKill: Boolean(platform),
       userKill: Boolean(tenant),
       denylist: Array.isArray(denylist) ? (denylist as string[]) : [],
       ...(options.service ? { serviceKill: Boolean(service) } : {}),
+      ...(hasPass ? { passRevoked: !userId || revocationIndexes.some(index => Boolean(values[index])) } : {}),
+      ...(typeof passKey === "string" ? { passPublicKey: passKey } : {}),
     };
-    if (!userId || (loaded !== null && loaded !== undefined)) return state;
+    if (!state.passRevoked && options.delegationRoot) {
+      // Only the root's pass is covered by this tenant's loaded marker.
+      const foreign = passReferences.filter(pass => pass.passportId !== options.delegationRoot);
+      const checks = await Promise.allSettled(foreign.map(readDelegatedPassRevocation));
+      state.passRevoked = checks.some(result => result.status === "fulfilled" && result.value);
+      if (checks.some(result => result.status === "rejected")) {
+        if (options.throwOnError) throw new Error("pass_revocation_read_failed");
+        logFailOpen("kill_record_read");
+        if (options.failClosed || process.env.KILL_SWITCH_FAIL_CLOSED === "true") {
+          state.passRevoked = true;
+        }
+      }
+    }
+    const passesLoaded = passLoadedIndex === undefined || Boolean(values[passLoadedIndex]);
+    if (!userId || (loaded !== null && loaded !== undefined && passesLoaded)) return state;
 
-    let stops: KillRecord[];
+    let records: Awaited<ReturnType<typeof reloadFromRecord>>;
     try {
-      stops = await reloadFromRecord(r, userId);
+      records = await reloadFromRecord(r, userId, hasPass);
     } catch (error) {
       if (options.throwOnError) throw error;
-      // The record could not be read: the kill switch's own posture, as a failed
-      // Redis read below. What Redis DID hold still counts either way.
+      // Pass revocations share the existing kill-switch failure posture.
       logFailOpen("kill_record_read");
-      if (options.failClosed || process.env.KILL_SWITCH_FAIL_CLOSED === "true") return { ...state, platformKill: true };
+      if (options.failClosed || process.env.KILL_SWITCH_FAIL_CLOSED === "true") {
+        return { ...state, ...unreadablePass, platformKill: true };
+      }
       return state;
     }
+    const { stops, passRevocations } = records;
+    const passIdentities = passReferences.map(passRevocationKey);
     const sessions = stops.flatMap((stop) =>
       stop.kind === "session" ? [{ agentId: stop.agentId, sessionId: stop.sessionId }] : []
     );
@@ -174,6 +243,10 @@ export async function readKillState(
           }
         : {}),
       ...(sessions.length ? { recordedSessionStops: sessions } : {}),
+      ...(hasPass ? {
+        recordedPassRevocations: passRevocations,
+        passRevoked: state.passRevoked || passRevocations.some(pass => passIdentities.includes(passRevocationKey(pass))),
+      } : {}),
     };
   } catch (error) {
     if (options.throwOnError) throw error;
@@ -187,7 +260,7 @@ export async function readKillState(
     // already blocks everything; fail-open leaves the service open too.
     const service = options.service ? { serviceKill: false } : {};
     if (options.failClosed || process.env.KILL_SWITCH_FAIL_CLOSED === "true") {
-      return { platformKill: true, userKill: false, denylist: [], ...service };
+      return { platformKill: true, userKill: false, denylist: [], ...service, ...unreadablePass };
     }
     return { platformKill: false, userKill: false, denylist: [], ...service };
   }
@@ -218,8 +291,8 @@ export async function observeKillState(
   // Redis answered "clear" for a tenant it has not loaded: the record decides,
   // as it will for the gateway's next call. Unreadable record = unknown.
   if (tenant === false && loaded === false) {
-    const stops = await reloadFromRecord(r, userId).catch(() => null);
-    return { platform, tenant: stops === null ? null : stops.some((stop) => stop.kind === "tenant") };
+    const records = await reloadFromRecord(r, userId).catch(() => null);
+    return { platform, tenant: records === null ? null : records.stops.some((stop) => stop.kind === "tenant") };
   }
   return { platform, tenant };
 }
@@ -258,7 +331,7 @@ export async function ensureKillRecordLoaded(userId: string): Promise<boolean> {
 }
 
 export function isBlocked(state: KillState, agentId: string): boolean {
-  return state.platformKill || state.userKill || state.denylist.includes(agentId);
+  return state.platformKill || state.userKill || state.passRevoked === true || state.denylist.includes(agentId);
 }
 
 /** Why a call was stopped, for the audit trail only — never for the wire. */
@@ -352,7 +425,7 @@ export async function observeServiceKill(userId: string, service: string): Promi
     const [armed, loaded] = await Promise.all([r.get(KEY.service(userId, service)), r.get(KEY.loaded(userId))]);
     if (armed || loaded) return Boolean(armed);
     // Not loaded since Redis lost its data: the record decides (observeKillState).
-    const stops = await reloadFromRecord(r, userId);
+    const { stops } = await reloadFromRecord(r, userId);
     return stops.some((stop) => stop.kind === "service" && stop.service === service);
   } catch {
     return null;

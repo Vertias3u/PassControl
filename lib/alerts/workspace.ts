@@ -7,6 +7,7 @@
 //   1. the status filter (alertForGatewayStatus), before this is even called;
 //   2. one Redis SET NX per user, type and agent: at most one alert per 10 min;
 //   3. only then the settings row, the Vault read, the agent's name, the send.
+import { stripTrailingSlashes } from "@/cli/text-suffix.mjs";
 import type { HeadsUpAlert } from "@/lib/budget-headsup";
 import { serviceClient } from "@/lib/supabase";
 import { claimAlertSlot } from "@/lib/state/redis";
@@ -95,7 +96,7 @@ export async function postWorkspaceAlert(url: string, alert: WorkspaceAlert): Pr
 }
 
 export function agentDashboardUrl(origin: string, agentId: string): string {
-  return `${origin.replace(/\/+$/u, "")}/dashboard/agents/${encodeURIComponent(agentId)}`;
+  return `${stripTrailingSlashes(origin)}/dashboard/agents/${encodeURIComponent(agentId)}`;
 }
 
 export async function notifyWorkspace(input: {

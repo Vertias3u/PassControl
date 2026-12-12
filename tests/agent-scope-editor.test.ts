@@ -208,15 +208,12 @@ describe("the editor UI", () => {
     // uneditable for so long.
     const fleet = read("components/AgentFleetTable.tsx");
     expect(fleet).toMatch(/<ScopeEditor/);
-    // The editor must be fed the stored scopes of the agent it names. The row
-    // being edited is looked up BY ID, never by position: an index into a list
-    // this component sorts and filters would open the same off-by-one that once
-    // showed a forged receipt's verdict against the row above it. Assert the
-    // lookup, not the variable name — renaming the variable must not be able to
-    // turn this back into an index.
-    expect(fleet).toMatch(/agents\.find\(\(agent\) => agent\.id === editing\.id\)/);
-    expect(fleet).toMatch(/scopes=\{toScopeRows\(editedAgent\.allowed_scopes\)\}/);
-    expect(fleet).toMatch(/agentId=\{editedAgent\.id\}/);
+    // The inline editor receives the mapped agent only when its id matches
+    // the selection. Sorting/filtering must never turn this into a list index.
+    expect(fleet).toMatch(/editing\?\.id === agent\.id && editing\.layout === layout/);
+    expect(fleet).toMatch(/<FleetEditor[^>]*agent=\{agent\}/);
+    expect(fleet).toMatch(/scopes=\{toScopeRows\(agent\.allowed_scopes\)\}/);
+    expect(fleet).toMatch(/agentId=\{agent\.id\}/);
   });
 
   it("passes the real TTL from the server at both call sites", () => {

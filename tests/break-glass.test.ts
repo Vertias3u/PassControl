@@ -1,3 +1,4 @@
+import { passQuery, pqChallenge, testPass } from "./support/pq-pass";
 // Break-glass elevation.
 //
 // This is a deliberate hole in the capability model, so these tests are less
@@ -59,6 +60,7 @@ vi.mock("@/lib/owner/current", () => ({
 vi.mock("@/lib/supabase", () => ({
   serviceClient: () => ({
     from: (table: string) => {
+      if (table === "agent_passes") return passQuery(testPass);
       if (table === "break_glass_grants" && h.grantThrows) {
         throw new Error("grants table unreachable");
       }
@@ -159,7 +161,7 @@ const request = (path: string, body: unknown) =>
   });
 
 const mintVisaClaims = async () => {
-  const res = await challenge(request("/api/auth/challenge", signed()));
+  const res = await challenge(request("/api/auth/challenge", pqChallenge()));
   expect(res.status).toBe(200);
   const { visa } = await res.json();
   const claims = await verifyVisa(visa);
@@ -333,7 +335,7 @@ describe("the visa mint", () => {
   it("never reaches an agent token, even while a grant is live", async () => {
     h.grantRow = grant();
     const res = await agentToken(
-      request("/api/auth/agent-token", signed({ aud: "billing-service" }))
+      request("/api/auth/agent-token", pqChallenge({ pass_id: undefined, pid: testPass.pid, purpose: "agent-token", aud: "billing-service" }))
     );
     expect(res.status).toBe(200);
     const { token } = await res.json();
@@ -355,7 +357,7 @@ describe("a malformed stored scope", () => {
     ["an unusable model pattern", [{ provider: "openai", models: [""] }]],
   ])("is refused at mint with agent_scope_invalid, not signed: %s", async (_label, allowed_scopes) => {
     h.agentRow = agent({ allowed_scopes });
-    const res = await challenge(request("/api/auth/challenge", signed()));
+    const res = await challenge(request("/api/auth/challenge", pqChallenge()));
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "agent_scope_invalid" });
   });
@@ -363,7 +365,7 @@ describe("a malformed stored scope", () => {
   it("is refused even while a valid grant is live: the union carries the bad row", async () => {
     h.agentRow = agent({ allowed_scopes: [{ provider: "not-a-provider", models: ["m-1"] }] });
     h.grantRow = grant();
-    const res = await challenge(request("/api/auth/challenge", signed()));
+    const res = await challenge(request("/api/auth/challenge", pqChallenge()));
     expect(res.status).toBe(409);
   });
 });

@@ -155,36 +155,36 @@ begin
   insert into public.agents (id, user_id, name, budget_period, budget_period_cents)
   values (agent_period, test_user, 'budget-period', 'day', 2500);
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti)
-  values (test_user, agent_period, 'ok', t0 - interval '2 days', 1, 1, 5000, 'cGFzc3BvcnQtYg', 'visa-p1');
+  values (test_user, agent_period, 'ok', t0 - interval '2 days', 1, 1, 5000, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-p1');
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti)
-  values (test_user, agent_period, 'ok', t0, 10, 20, 700, 'cGFzc3BvcnQtYg', 'visa-p2');
+  values (test_user, agent_period, 'ok', t0, 10, 20, 700, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-p2');
 
   -- The boundary agent: one ordinary settled call.
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti)
-  values (test_user, agent_boundary, 'ok', t0, 30, 70, 1200, 'cGFzc3BvcnQtYg', 'visa-b1');
+  values (test_user, agent_boundary, 'ok', t0, 30, 70, 1200, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-b1');
 
   -- The enforced agent: one ordinary call, plus one whose usage nobody could
   -- confirm. The second was charged at its estimate in Redis.
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti)
-  values (test_user, agent_enforced, 'ok', t0, 30, 70, 1200, 'cGFzc3BvcnQtYg', 'visa-e1');
+  values (test_user, agent_enforced, 'ok', t0, 30, 70, 1200, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-e1');
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, enforced_tokens, enforced_microcents, passport_id, jti)
-  values (test_user, agent_enforced, 'usage_unknown', t0 + interval '1 minute', 10, 30, 90, 1200, 4000, 'cGFzc3BvcnQtYg', 'visa-e2');
+  values (test_user, agent_enforced, 'usage_unknown', t0 + interval '1 minute', 10, 30, 90, 1200, 4000, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-e2');
 
   -- The unpriced agent: a custom endpoint nobody could price. cost_microcents
   -- stays NULL and `unpriced` stays true — the row is unchanged in what it
   -- OBSERVES — while enforced_microcents records what the cost cap was actually
   -- charged. Before this column a cost cap never advanced on such a call at all.
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, unpriced, enforced_microcents, passport_id, jti)
-  values (test_user, agent_unpriced, 'ok', t0, 5, 5, null, true, 700, 'cGFzc3BvcnQtYg', 'visa-u1');
+  values (test_user, agent_unpriced, 'ok', t0, 5, 5, null, true, 700, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-u1');
 
   -- The excluded agent: statuses that must contribute nothing. Given absurd
   -- figures so that counting them would be unmissable rather than plausible.
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti)
-  values (test_user, agent_excluded, 'upstream_error', t0, 999, 999, 99999, 'cGFzc3BvcnQtYg', 'visa-x1');
+  values (test_user, agent_excluded, 'upstream_error', t0, 999, 999, 99999, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-x1');
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti)
-  values (test_user, agent_excluded, 'blocked_budget', t0 + interval '1 minute', 0, 0, null, 'cGFzc3BvcnQtYg', 'visa-x2');
+  values (test_user, agent_excluded, 'blocked_budget', t0 + interval '1 minute', 0, 0, null, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-x2');
   insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti)
-  values (test_user, agent_excluded, 'provider_exhausted', t0 + interval '2 minutes', 7, 7, 77, 'cGFzc3BvcnQtYg', 'visa-x3');
+  values (test_user, agent_excluded, 'provider_exhausted', t0 + interval '2 minutes', 7, 7, 77, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-x3');
 
   -- ── ONE fold, captured. Everything below reads this. ──────────────────────
   create temporary table _pc_fold on commit drop as
@@ -357,7 +357,7 @@ begin
     --
     -- So the ledger's 100 observed tokens beat an operator's 9999.
     insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti, attempt_id)
-    values (test_user, agent_boundary, 'ok', t0, 40, 60, 800, 'cGFzc3BvcnQtYg', 'visa-b2', attempt_logged);
+    values (test_user, agent_boundary, 'ok', t0, 40, 60, 800, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-b2', attempt_logged);
     insert into public.agent_spend_adjustments (attempt_id, agent_id, user_id, tokens, microcents)
     values (attempt_logged, agent_boundary, test_user, 9999, 9999);
 
@@ -370,7 +370,7 @@ begin
     -- never claim one attempt and make that NOT EXISTS decide the wrong way.
     begin
       insert into public.agent_logs (user_id, agent_id, status, created_at, input_tokens, output_tokens, cost_microcents, passport_id, jti, attempt_id)
-      values (test_user, agent_boundary, 'ok', t0, 1, 1, 1, 'cGFzc3BvcnQtYg', 'visa-b3', attempt_logged);
+      values (test_user, agent_boundary, 'ok', t0, 1, 1, 1, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-b3', attempt_logged);
       raise exception 'agent_logs.attempt_id must be UNIQUE — a second row claimed one attempt';
     exception when unique_violation then
       null;
@@ -388,7 +388,7 @@ begin
       (user_id, agent_id, status, created_at, input_tokens, output_tokens,
        cost_microcents, enforced_tokens, enforced_microcents, passport_id, jti, attempt_id)
     values (test_user, agent_empty, 'ok', t0, 40, 60, 800, 0, 0,
-            'cGFzc3BvcnQtYg', 'visa-zero-refused', zero_attempt);
+            rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-zero-refused', zero_attempt);
     insert into public.agent_spend_adjustments (attempt_id, agent_id, user_id, tokens, microcents)
     values (zero_attempt, agent_empty, test_user, 100, 800);
     select * into rebuilt from public.rebuild_agent_spend(agent_empty);
@@ -415,7 +415,7 @@ begin
       (user_id, agent_id, status, created_at, input_tokens, output_tokens,
        cost_microcents, passport_id, jti, attempt_id)
     values (test_user, typo_agent, 'ok', t0, 19000, 412, 2156000,
-            'cGFzc3BvcnQtYg', 'visa-truthful-before-recovery', typo_attempt);
+            rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-truthful-before-recovery', typo_attempt);
     insert into public.agent_spend_adjustments
       (attempt_id, agent_id, user_id, tokens, microcents)
     values (typo_attempt, typo_agent, test_user, 194120, 21560000);
@@ -442,7 +442,7 @@ begin
       (user_id, agent_id, status, created_at, input_tokens, output_tokens,
        cost_microcents, passport_id, jti, attempt_id)
     values (test_user, discovery_agent, 'ok', t0, 0, 0, 0,
-            'cGFzc3BvcnQtYg', 'visa-genuine-zero-discovery', discovery_attempt);
+            rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-genuine-zero-discovery', discovery_attempt);
     insert into public.agent_spend_adjustments
       (attempt_id, agent_id, user_id, tokens, microcents)
     values (discovery_attempt, discovery_agent, test_user, 100, 800);
@@ -469,7 +469,7 @@ begin
       (user_id, agent_id, status, created_at, input_tokens, output_tokens,
        cost_microcents, passport_id, jti, attempt_id)
     values (test_user, excluded_agent, 'upstream_error', t0, 0, 0, null,
-            'cGFzc3BvcnQtYg', 'visa-uncounted', excluded_attempt);
+            rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-uncounted', excluded_attempt);
     insert into public.agent_spend_adjustments (attempt_id, agent_id, user_id, tokens, microcents)
     values (excluded_attempt, excluded_agent, test_user, 250, 900);
 
@@ -507,7 +507,7 @@ begin
       (user_id, agent_id, status, created_at, input_tokens, output_tokens,
        cost_microcents, passport_id, jti, attempt_id)
     values (test_user, late_agent, 'ok', now() - interval '1 minute',
-            200, 50, 900, 'cGFzc3BvcnQtYg', 'visa-late-ledger', late_attempt);
+            200, 50, 900, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-late-ledger', late_attempt);
 
     select * into folded from public.reconcile_agent_spend(0) r
       where r.agent_id = late_agent;
@@ -546,7 +546,7 @@ begin
       (user_id, agent_id, status, created_at, input_tokens, output_tokens,
        cost_microcents, passport_id, jti, attempt_id)
     values (test_user, under_agent, 'ok', now() - interval '1 minute',
-            300, 100, 1500, 'cGFzc3BvcnQtYg', 'visa-understated', under_attempt);
+            300, 100, 1500, rpad('cGFzc3BvcnQtYg', 43, 'A'), 'visa-understated', under_attempt);
 
     select * into folded from public.reconcile_agent_spend(0) r
       where r.agent_id = under_agent;

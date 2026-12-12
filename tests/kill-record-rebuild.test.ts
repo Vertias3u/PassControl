@@ -1,3 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { mirrorAgentPassRevocations } from "../lib/state/pass-revocation";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 /**
@@ -39,7 +41,11 @@ const { store, sets, redisMock, logFailOpenMock, record } = vi.hoisted(() => {
     eval: vi.fn(async (_script: string, keys: string[], args: string[]) => {
       const g = store.get(keys[0]!);
       if ((g === undefined || g === null ? "" : String(g)) !== args[0]) return 0;
-      for (const k of keys.slice(2)) store.set(k, 1);
+      for (const [index, k] of keys.slice(2).entries()) {
+        const ttl = Number(args[index + 1]);
+        if (k.startsWith("passrev:") ? !(ttl > 0) : ttl !== 0) throw new Error("invalid write-back TTL");
+        store.set(k, 1);
+      }
       store.set(keys[1]!, 1);
       return 1;
     }),
@@ -47,6 +53,7 @@ const { store, sets, redisMock, logFailOpenMock, record } = vi.hoisted(() => {
   const record = {
     rows: [] as Array<Record<string, string>>,
     loadKillRecords: vi.fn(),
+    loadActivePassRevocations: vi.fn(),
     saveKillRecord: vi.fn(),
     deleteKillRecord: vi.fn(),
   };
@@ -58,6 +65,11 @@ vi.mock("../lib/state/kill-record", () => ({
   loadKillRecords: record.loadKillRecords,
   saveKillRecord: record.saveKillRecord,
   deleteKillRecord: record.deleteKillRecord,
+}));
+
+vi.mock("../lib/state/pass-revocation", async importOriginal => ({
+  ...await importOriginal<typeof import("../lib/state/pass-revocation")>(),
+  loadActivePassRevocations: record.loadActivePassRevocations,
 }));
 
 import {
@@ -85,6 +97,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.KILL_SWITCH_FAIL_CLOSED;
   record.rows = [];
+  record.loadActivePassRevocations.mockResolvedValue([]);
   record.loadKillRecords.mockImplementation(async (userId: string) =>
     userId === U ? record.rows : []
   );
@@ -321,4 +334,63 @@ describe("arming and disarming write the record", () => {
     expect(record.saveKillRecord).not.toHaveBeenCalled();
     expect(record.deleteKillRecord).not.toHaveBeenCalled();
   });
+});
+
+it("rebuilds revocation keys with absolute pass expiry plus 15 minutes", async () => {
+  const now = Date.now();
+  const pass = { passportId: "root", pid: "pass" };
+  record.loadActivePassRevocations.mockResolvedValue([
+    { passport_pubkey: pass.passportId, pid: pass.pid, pass_exp: new Date(now + 60_000).toISOString() },
+  ]);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const state = await readKillState(U, { pass });
+    expect(state.passRevoked).toBe(true);
+    expect(state.recordedPassRevocations).toEqual([pass]);
+    expect(redisMock.eval).toHaveBeenCalledWith(expect.stringContaining("EX"), [
+      `killswitch:gen:${U}`, `killswitch:loaded:${U}`, `killswitch:passes-loaded:${U}`, "passrev:root:pass",
+    ], ["", "0", "960"]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each([false, true])("applies the configured pass revocation posture when a rebuild fails (closed=%s)", async closed => {
+  store.set(LOADED(U), 1);
+  record.loadActivePassRevocations.mockRejectedValueOnce(new Error("Postgres unavailable"));
+  const state = await readKillState(U, { pass: { passportId: "root", pid: "pass" }, failClosed: closed });
+  expect(isBlocked(state, AGENT)).toBe(closed);
+  expect(store.get(`killswitch:passes-loaded:${U}`)).toBeUndefined();
+  expect(redisMock.eval).not.toHaveBeenCalled();
+});
+
+
+it("does not mark a pass snapshot loaded if a revocation was recorded after the snapshot", async () => {
+  const pass = { passportId: "root", pid: "pass" };
+  const revocation = { passport_pubkey: pass.passportId, pid: pass.pid, pass_exp: new Date(Date.now() + 60_000).toISOString() };
+  const query = {
+    select: () => query,
+    eq: () => query,
+    gt: () => query,
+    order: () => query,
+    limit: vi.fn().mockResolvedValueOnce({ data: [revocation] }).mockResolvedValueOnce({ data: [] }),
+  };
+  const db = { from: () => query } as unknown as SupabaseClient;
+  record.loadActivePassRevocations.mockImplementationOnce(async () => {
+    // The in-flight read has taken its empty Postgres snapshot. A revocation
+    // commits and the initial attempt to mirror it fails before write-back.
+    record.loadActivePassRevocations.mockResolvedValue([revocation]);
+    redisMock.set.mockRejectedValueOnce(new Error("mirror write unavailable"));
+    await mirrorAgentPassRevocations(db, U, AGENT);
+    expect(redisMock.set).toHaveBeenCalledWith("passrev:root:pass", "1", { ex: expect.any(Number) });
+    return [];
+  });
+
+  await readKillState(U, { pass });
+  expect(store.get(`killswitch:passes-loaded:${U}`)).toBeUndefined();
+  expect(redisMock.incr).toHaveBeenCalledWith(`killswitch:gen:${U}`);
+  expect(redisMock.del).toHaveBeenCalledWith(`killswitch:passes-loaded:${U}`);
+  expect(redisMock.incr).toHaveBeenCalledBefore(redisMock.del);
+  expect((await readKillState(U, { pass })).passRevoked).toBe(true);
+  expect(store.get("passrev:root:pass")).toBeTruthy();
 });

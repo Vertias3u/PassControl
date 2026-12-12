@@ -5,6 +5,8 @@
 // gateway with a Bearer work-visa (and cron with CRON_SECRET), NOT with a login
 // cookie — so the API routes must NOT be redirected to /login. This gate covers
 // only the human-facing dashboard pages.
+import { issuerOrRequestOrigin } from "@/lib/issuer";
+import { stripTrailingSlashes } from "@/cli/text-suffix.mjs";
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { decodeProtectedHeader } from "jose";
@@ -68,7 +70,7 @@ export type SignedOutAnswer = "public" | "login" | "not-found";
 
 /** What a signed-out request for this path gets. Exported for the route-walk test. */
 export function signedOutAnswer(pathname: string): SignedOutAnswer {
-  if (/^\/agents\/[^/]+\/keys$/.test(pathname)) return "public";
+  if (/^\/agents\/[^/]+\/(?:keys|passes\/[^/]+)$/.test(pathname)) return "public";
   if (isPublic(pathname)) return "public";
   if (GATED_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"))) return "login";
   return "not-found";
@@ -287,7 +289,7 @@ export async function middleware(request: NextRequest) {
   // duplicate address circulates. Rewrites below do not re-enter middleware.
   const internalProfile = /^\/u\/([^/]+)\/?$/.exec(request.nextUrl.pathname);
   if (internalProfile && REWRITABLE_HANDLE.test(internalProfile[1]!.toLowerCase())) {
-    const url = new URL(`/@${internalProfile[1]!.toLowerCase()}${request.nextUrl.search}`, request.nextUrl.origin);
+    const url = new URL(`/@${internalProfile[1]!.toLowerCase()}${request.nextUrl.search}`, issuerOrRequestOrigin(request.nextUrl.origin));
     return withCsp(NextResponse.redirect(url, 308));
   }
   if (request.nextUrl.pathname.startsWith("/@")) {
@@ -335,6 +337,12 @@ export async function middleware(request: NextRequest) {
     // Navigation only; actions and API handlers retain strict user checks.
     const { data, error } = await supabase.auth.getClaims();
     signedIn = !!(!error && data?.claims.sub);
+    if (signedIn && (request.nextUrl.pathname === "/login" || request.nextUrl.pathname === "/signup")) {
+      // An unexpired token can outlive its session. Confirm with Auth before
+      // sending visitors away from the pages they need to sign in again.
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      signedIn = !!(!userError && userData.user);
+    }
   }
 
   const pathname = request.nextUrl.pathname;
@@ -382,6 +390,6 @@ export const config = {
   // Per-agent key directories are anonymous machine documents too. Exclude only
   // their exact route shape so unrelated /agents paths keep the ordinary gate.
   matcher: [
-    "/((?!agents/[^/]+/keys$|api|\\.well-known|avatars/|learn/map(?:\\.html)?$|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|llms.txt|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!agents/[^/]+/(?:keys|revocations|passes/[^/]+)$|api|\\.well-known|avatars/|learn/map(?:\\.html)?$|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|llms.txt|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

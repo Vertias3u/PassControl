@@ -55,7 +55,12 @@ describe('R3 rotate grace', () => {
     expect(deadline).toBeGreaterThanOrEqual(before + 3600_000);
     expect(deadline).toBeLessThanOrEqual(Date.now() + 3600_000);
   });
-  it.each([0, '0', 60, '60'])('preserves explicit numeric grace %j', async graceSeconds => {
+  it.each([0, '0'])('treats explicit grace %j as immediate retirement, not the default', async graceSeconds => {
+    expect((await rotate(post({ ...passport, graceSeconds }), ctx)).status).toBe(200);
+    // No deadline at all: the retirement triggers act on the database clock (T4.2a).
+    expect(h.update.mock.calls[0]![0]).toMatchObject({ previous_passport_pubkey: null, previous_valid_until: null });
+  });
+  it.each([60, '60'])('preserves explicit numeric grace %j', async graceSeconds => {
     const before = Date.now();
     expect((await rotate(post({ ...passport, graceSeconds }), ctx)).status).toBe(200);
     const deadline = Date.parse(h.update.mock.calls[0]![0].previous_valid_until);

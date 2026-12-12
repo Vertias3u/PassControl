@@ -51,6 +51,9 @@ export type PassportLookup =
       status: number;
       code: string;
       agentId?: string;
+      /** Internal proof context only; never an authenticated principal. */
+      suspendedAgent?: PassportRow;
+      expiredAgent?: PassportRow;
       expiresAt?: string;
       expiryKind?: "passport" | "retired_key";
     };
@@ -155,7 +158,8 @@ export async function findAuthenticatablePassport(
   db: LookupDatabase,
   presentedId: string,
   extraColumns: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  options: { suspensionProof?: boolean; expiryProof?: boolean } = {}
 ): Promise<PassportLookup> {
   const columns = `${extraColumns}, ${LOOKUP_COLUMNS}`;
 
@@ -178,7 +182,15 @@ export async function findAuthenticatablePassport(
 
   if (!agent) return { ok: false, status: 401, code: "unknown_passport" };
   if (agent.status !== "active") {
-    return { ok: false, status: 403, code: "agent_not_active", agentId: agent.id };
+    // Only the challenge door opts into this private context. The refusal is
+    // unchanged; it may explain a suspension only after signature AND nonce.
+    // Expired or retired credentials past their deadline never earn this diagnostic context.
+    const suspendedAgent = options.suspensionProof && agent.status === "suspended"
+      && (agent.expires_at == null || !isPast(agent.expires_at, now))
+      && (!usedRetiredKey || !isPast(agent.previous_valid_until, now))
+      ? agent : undefined;
+    return { ok: false, status: 403, code: "agent_not_active", agentId: agent.id,
+      ...(suspendedAgent ? { suspendedAgent } : {}) };
   }
 
   // null = never expires. Every row holds null the moment 0021 applies, so this
@@ -188,6 +200,7 @@ export async function findAuthenticatablePassport(
       ok: false,
       status: 403,
       code: "passport_expired",
+      ...(options.expiryProof ? { expiredAgent: agent } : {}),
       agentId: agent.id,
       expiresAt: String(agent.expires_at),
       expiryKind: "passport",
@@ -204,6 +217,7 @@ export async function findAuthenticatablePassport(
       ok: false,
       status: 403,
       code: "passport_expired",
+      ...(options.expiryProof ? { expiredAgent: agent } : {}),
       agentId: agent.id,
       expiresAt: typeof agent.previous_valid_until === "string" ? agent.previous_valid_until : undefined,
       expiryKind: "retired_key",

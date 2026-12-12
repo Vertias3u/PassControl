@@ -39,6 +39,8 @@ const MESSAGES: Record<string, string> = {
   rotation_conflict: "This passport changed while the rotation was in flight. Read it and retry.",
   unsupported_media_type: "Request body must be application/json.",
   payload_too_large: "Request body is too large.",
+  invalid_pass_id: "Invalid pass id.",
+  pass_revocation_unavailable: "Pass revocation is temporarily unavailable.",
   not_found: "Resource not found.",
   incomplete_coverage: "The complete requested set could not be read. No new signed evidence was issued. Please try again.",
   query_failed: "The request could not be completed. Please try again.",

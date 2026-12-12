@@ -2,7 +2,8 @@ import { authenticateDirectAgentKey } from "@/lib/auth/direct-key";
 import type { GatewayPrincipal } from "@/lib/gateway/authenticate";
 import { resolveCallMission, type CallMission } from "@/lib/mission/gate";
 import { readDelegationRevocation } from "@/lib/state/delegation";
-import { readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { isBlocked, readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { passKillOptions } from "@/lib/state/pass-revocation";
 import { isSuspended } from "@/lib/state/redis";
 import type { writeLog } from "@/lib/log";
 
@@ -80,7 +81,8 @@ export function dispatchStopChecker(input: {
         // mission that admitted this call with authority, an enforced one or one the visa
         // carries, holds it to that mission (review 2026-11-21, finding 2).
         const carriedMission = principal.kind === "passport" && principal.mission !== undefined;
-        if (input.admissionMission.kind === "bound" && (input.admissionMission.enforce || carriedMission)) {
+        if (input.admissionMission.kind === "bound" && (input.admissionMission.enforce || carriedMission)
+          && !(fresh.kind === "none" && fresh.withoutPrivateEnvelope)) {
           if (fresh.kind !== "bound") return { status: 403, code: "mission_ended", audit: "blocked_policy" };
           if (fresh.record.id !== input.admissionMission.record.id || fresh.record.currentHash !== input.admissionMission.record.currentHash) {
             return { status: 401, code: "mission_revision_stale", audit: "blocked_policy" };
@@ -106,14 +108,14 @@ export function dispatchStopChecker(input: {
     // Read Redis last: even a stop armed during a slow authority lookup must
     // win before dispatch. These same readers supply admission's fail posture.
     const [killState, suspendRead] = await Promise.all([
-      readKillState(principal.userId, input.service ? { service: input.service } : {}),
+      readKillState(principal.userId, { ...passKillOptions(principal), service: input.service }),
       isSuspended(principal.agentId, input.session),
     ]);
     const redisSuspended = withRecordedSessionStop(suspendRead, killState, principal.agentId, input.session);
     const principalSuspended = principal.kind === "direct_key" && principal.suspended;
     const suspended = redisSuspended !== false || principalSuspended;
     const result = (refusal?: Refusal) => ({ killState, suspended, refusal });
-    if (killState.platformKill || killState.userKill || killState.denylist.includes(principal.agentId) || killState.serviceKill) {
+    if (isBlocked(killState, principal.agentId) || killState.serviceKill) {
       return result({ status: 403, code: "blocked_suspended", audit: "blocked_killed" });
     }
     if (suspended) {

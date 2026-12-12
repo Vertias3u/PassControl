@@ -83,8 +83,8 @@ describe("recordSystemOperator", () => {
 describe("the local stack wires it up", () => {
   it("hands the seed the env file and carries the list across regenerations", async () => {
     const script = await readFile(new URL("../scripts/dev-stack.sh", import.meta.url), "utf8");
-    const preserve = script.slice(script.indexOf('if [[ -f "$ENVF" ]]'), script.indexOf('cat > "$ENVF"'));
-    const heredoc = script.slice(script.indexOf('cat > "$ENVF"'), script.indexOf("\nEOF"));
+    const preserve = script.slice(script.indexOf('if [[ -f "$ENVF" ]]'), script.indexOf('cat > "$ENV_DRAFT"'));
+    const heredoc = script.slice(script.indexOf('cat > "$ENV_DRAFT"'), script.indexOf("\nEOF"));
 
     // `passcontrol update` regenerates .env.docker but skips the seed, so a value
     // only the seed writes would vanish on every update without this.

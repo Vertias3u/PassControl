@@ -61,7 +61,7 @@ describe("service call receipts", () => {
   });
 
   it("verify with the published SDK verifier, unchanged", async () => {
-    const jws = signReceipt(SERVICE_INPUT);
+    const jws = await signReceipt(SERVICE_INPUT);
     expect(jws).toBeTruthy();
     const signer = loadInstanceSigner()!;
     const fetchJwks = vi.fn(

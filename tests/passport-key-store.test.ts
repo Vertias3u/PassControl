@@ -55,7 +55,7 @@ describe("passport key migration", () => {
 
     const login = fs.readFileSync(path.join(process.cwd(), "cli/login.mjs"), "utf8");
     const logout = fs.readFileSync(path.join(process.cwd(), "cli/logout.mjs"), "utf8");
-    expect(login).toContain('PASSPORT_KEY_STORAGE: ""');
+    expect(login).toContain("saveNewPassportKey({ passportId, secret: passportSecret");
     expect(logout).toContain('PASSPORT_KEY_STORAGE: ""');
   });
 

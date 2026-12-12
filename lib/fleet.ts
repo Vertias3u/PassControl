@@ -24,7 +24,8 @@ import { suspendAgent, unsuspendAgent, purgeAgentCaches, stopSession, resumeSess
 import { validateAgentInput, validateAgentProfileInput, validateAgentUpdate, validateScopes } from "@/lib/validate";
 import { PROVIDERS } from "@/lib/providers";
 import { switchModelProblem } from "@/lib/cheaper-model";
-import { passportIdToPublicKey } from "@/lib/crypto/ed25519";
+import { mirrorAgentPassRevocations } from "@/lib/state/pass-revocation";
+import { parsePassportId } from "@/lib/crypto/registry";
 import {
   DEFAULT_PASSPORT_LIFETIME_DAYS,
   MAX_ROTATION_GRACE_S,
@@ -308,7 +309,7 @@ export async function attachAgentPassport(
   passportProof?: unknown
 ): Promise<FleetResult<{ id: string; passportPubkey: string }>> {
   const passportPubkey = typeof passportPubkeyInput === "string" ? passportPubkeyInput.trim() : "";
-  if (!passportPubkey || !passportIdToPublicKey(passportPubkey)) {
+  if (!passportPubkey || !parsePassportId(passportPubkey)) {
     return { ok: false, status: 422, code: "invalid_request", message: "Invalid passport public key." };
   }
   const proofProblem = passportProofProblem(userId, passportPubkey, passportProof);
@@ -573,7 +574,7 @@ export async function revokeAgent(
 ): Promise<FleetResult<{ id: string }>> {
   const { data: agent, error: lookupError } = await db
     .from("agents")
-    .select("id, status")
+    .select("id, status, passport_pubkey, previous_passport_pubkey")
     .eq("user_id", userId)
     .eq("id", agentId)
     .maybeSingle();
@@ -596,6 +597,9 @@ export async function revokeAgent(
       .maybeSingle();
     if (error) return { ok: false, status: 500, code: "query_failed" };
     if (!data) return { ok: false, status: 404, code: "not_found" };
+  }
+  if ([agent.passport_pubkey, agent.previous_passport_pubkey].some(key => key?.startsWith("slh1."))) {
+    await mirrorAgentPassRevocations(db, userId, agentId);
   }
   return { ok: true, value: { id: agentId } };
 }
@@ -653,7 +657,7 @@ export async function rotatePassport(
     expiresAt: string | null;
   }>
 > {
-  if (typeof newPassportPubkey !== "string" || !passportIdToPublicKey(newPassportPubkey.trim())) {
+  if (typeof newPassportPubkey !== "string" || !parsePassportId(newPassportPubkey.trim())) {
     return {
       ok: false,
       status: 422,
@@ -734,6 +738,7 @@ export async function rotatePassport(
     };
   }
 
+  const immediate = graceSeconds === 0;
   const previousValidUntil = new Date(Date.now() + graceSeconds * 1000).toISOString();
   const { data, error } = await db
     .from("agents")
@@ -743,8 +748,9 @@ export async function rotatePassport(
     .update({
       passport_pubkey: newKey,
       passport_owned_at: new Date().toISOString(),
-      previous_passport_pubkey: agent.passport_pubkey,
-      previous_valid_until: previousValidUntil,
+      // With no grace, both retirement triggers take effect on the database clock.
+      previous_passport_pubkey: immediate ? null : agent.passport_pubkey,
+      previous_valid_until: immediate ? null : previousValidUntil,
       expires_at: expiresAt,
     })
     .eq("user_id", userId)
@@ -773,6 +779,11 @@ export async function rotatePassport(
     return { ok: false, status: 500, code: "query_failed" };
   }
   if (!data) return { ok: false, status: 409, code: "rotation_conflict" };
+
+  if ((immediate && agent.passport_pubkey.startsWith("slh1.")) ||
+      agent.previous_passport_pubkey?.startsWith("slh1.")) {
+    await mirrorAgentPassRevocations(db, userId, agentId);
+  }
 
   // The retired key is returned for the audit row, which says who retired it:
   // lib/reconcile.ts clears previous_passport_pubkey once the grace window

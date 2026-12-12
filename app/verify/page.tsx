@@ -83,7 +83,7 @@ export default async function VerifyIndexPage({
           {VERIFIER_COPY.question}
         </h2>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          An AI agent that runs through PassControl carries an Ed25519 passport. Paste its public
+          An AI agent that runs through PassControl carries a post-quantum passport. Paste its public
           identifier below to see whether we issued it and whether it is still valid. No account
           needed.
         </p>
@@ -103,7 +103,7 @@ export default async function VerifyIndexPage({
             autoComplete="off"
             spellCheck={false}
             defaultValue={submitted}
-            placeholder="kZCFp7d2x4VDruiulJ21gogYbczBDAGZa-OuwR3qgh8"
+            placeholder="slh1.ISIjJCUmJygpKissLS4vMGeLUEP-a0z76LjHtd8UdE4"
             aria-describedby={submitted ? "passport-id-error" : undefined}
             className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm text-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           />

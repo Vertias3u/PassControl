@@ -59,8 +59,8 @@ begin
 
   -- ── Nothing started: an ordered call + refusal does not complete ──────────
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, provider, model, status, created_at)
-  values (v_a1, v_u1, 'pp1', 'j-ok', 'openai', 'gpt-5-mini', 'ok', now() - interval '10 minutes'),
-         (v_a1, v_u1, 'pp1', 'j-old-refusal', 'openai', 'gpt-5', 'blocked_scope', now() - interval '5 minutes');
+  values (v_a1, v_u1, rpad('pp1', 43, 'A'), 'j-ok', 'openai', 'gpt-5-mini', 'ok', now() - interval '10 minutes'),
+         (v_a1, v_u1, rpad('pp1', 43, 'A'), 'j-old-refusal', 'openai', 'gpt-5', 'blocked_scope', now() - interval '5 minutes');
   if public.complete_onboarding() then
     raise exception 'completed without a started refusal test';
   end if;
@@ -86,7 +86,7 @@ begin
 
   -- ── Another worker's refusal does not count ───────────────────────────────
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, provider, model, status, created_at)
-  values (v_a2, v_u1, 'pp2', 'j-other-worker', 'openai', 'gpt-5', 'blocked_scope', now() + interval '1 second');
+  values (v_a2, v_u1, rpad('pp2', 43, 'A'), 'j-other-worker', 'openai', 'gpt-5', 'blocked_scope', now() + interval '1 second');
   if public.complete_onboarding() then
     raise exception 'another worker''s refusal completed onboarding';
   end if;
@@ -101,7 +101,7 @@ begin
 
   -- ── A different refusal reason is not the scope demonstration ─────────────
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, provider, model, status, created_at)
-  values (v_a1, v_u1, 'pp1', 'j-killed', 'openai', 'gpt-5', 'blocked_killed', now() + interval '4 seconds');
+  values (v_a1, v_u1, rpad('pp1', 43, 'A'), 'j-killed', 'openai', 'gpt-5', 'blocked_killed', now() + interval '4 seconds');
   if public.complete_onboarding() then
     raise exception 'a kill-switch refusal completed onboarding';
   end if;

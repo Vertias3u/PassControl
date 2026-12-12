@@ -3,9 +3,18 @@ import { MetricCard } from "./MetricCard";
 import { Users, DollarSign, ShieldAlert, Activity } from "lucide-react";
 import type { FleetAttentionSummary } from "@/lib/dashboard-attention";
 
+function agentNote(total: number, revoked: number): string {
+  const gone = revoked ? `${revoked} revoked` : "";
+  if (!total) return gone || "No agents yet";
+  return gone ? `Open the fleet · ${gone}` : "Open the fleet";
+}
+
 export function FleetOverviewCards(props: {
   activeAgents: number;
+  /** Agents that are not revoked; see countFleetAgents. */
   totalAgents: number;
+  /** Named in the note, never added to the total: a revoked agent cannot come back. */
+  revokedAgents?: number;
   spentMicrocents: number;
   blockedCalls: number;
   /** Agent calls only. SDK capability probes are counted separately below so
@@ -64,7 +73,7 @@ export function FleetOverviewCards(props: {
         unit={agents ? `of ${props.totalAgents}` : undefined}
         state={agents ? undefined : "unavailable"}
         icon={<Users className="h-5 w-5" />}
-        note={!agents ? "Agent list unavailable" : props.totalAgents ? "Open the fleet" : "No agents yet"}
+        note={!agents ? "Agent list unavailable" : agentNote(props.totalAgents, props.revokedAgents ?? 0)}
         href="#fleet"
         tone="signal"
       />

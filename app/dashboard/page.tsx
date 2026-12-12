@@ -1,12 +1,14 @@
+import { loadInstanceArtifactSigner } from "@/lib/crypto/instance-artifact-signer";
 // Control Tower — server component. Loads owned agents + recent audit via the
 // user-scoped (RLS) client and composes the dashboard.
 import { Suspense } from "react";
+import Link from "next/link";
 import { ChevronDown } from "lucide-react";
 import { WeeklyRecapCard } from "@/components/dashboard/WeeklyRecapCard";
 import { userClient } from "@/lib/supabase/server";
 import { observeKillState, readKillState } from "@/lib/state/killswitch";
 import { listPendingApprovals } from "@/lib/state/approvals";
-import { homeHeadline, homeStatusLine } from "@/lib/dashboard-headline";
+import { countFleetAgents, homeHeadline, homeStatusLine } from "@/lib/dashboard-headline";
 import { GlobalKillSwitchBar } from "@/components/GlobalKillSwitchBar";
 import { FleetOverviewCards } from "@/components/FleetOverviewCards";
 import { AgentFleetTable } from "@/components/AgentFleetTable";
@@ -35,7 +37,7 @@ import { OperationsPanel } from "@/components/dashboard/OperationsPanel";
 import { FirstCallActivation } from "@/components/dashboard/FirstCallActivation";
 import { onboardingStateHidden, type RefusalTest } from "@/lib/first-call-activation";
 import { buildCloudSupportBundle, type CloudOperationsSignals } from "@/lib/cloud-operations";
-import { loadInstanceSigner, instanceIssuer } from "@/lib/crypto/instanceKey";
+import { instanceIssuer } from "@/lib/crypto/instanceKey";
 import { isSentryConfigured } from "@/lib/observability";
 import { llmCredentialProviders } from "@/lib/providers/available";
 import { operatorEmails } from "@/lib/operator-allowlist";
@@ -122,6 +124,7 @@ export default async function ControlTowerPage() {
       <main className="mx-auto mt-[12vh] max-w-md rounded-lg border border-border bg-card p-6">
         <h1 className="text-xl font-bold">PassControl</h1>
         <p className="text-muted-foreground">Sign in to access your Agent Control Tower.</p>
+        <Link href="/login" className="mt-4 inline-block text-primary underline">Sign in</Link>
       </main>
     );
   }
@@ -310,7 +313,7 @@ export default async function ControlTowerPage() {
       : storedLlmProviders.length > 0
         ? "configured"
         : "missing",
-    receiptSigning: loadInstanceSigner() && instanceIssuer() ? "configured" : "missing",
+    receiptSigning: await loadInstanceArtifactSigner() && instanceIssuer() ? "configured" : "missing",
     observability: isSentryConfigured() ? "configured" : "missing",
     agentRegistry: agentsError ? "unavailable" : "available",
     activityLog: logsError ? "unavailable" : "available",
@@ -328,7 +331,8 @@ export default async function ControlTowerPage() {
   // the agents table; listing it here contradicted the "All clear" headline.
   const urgentAttention = attentionQueue.filter((item) => attentionItemTone(item) !== "neutral");
   const attentionSummary = summariseFleetAttention(urgentAttention);
-  const activeAgents = agentList.filter((a) => a.status === "active").length;
+  const agentCount = countFleetAgents(agentList, renderedAt.getTime());
+  const activeAgents = agentCount.active;
   const homeTitle = homeHeadline({
     stop: killObserved,
     pendingApprovals,
@@ -341,7 +345,8 @@ export default async function ControlTowerPage() {
     pendingApprovals,
     urgentAgents: urgentAttention.length,
     activeAgents,
-    totalAgents: agentList.length,
+    totalAgents: agentCount.total,
+    revokedAgents: agentCount.revoked,
     agentsAvailable: !agentsError,
     logsAvailable,
   });
@@ -413,7 +418,8 @@ export default async function ControlTowerPage() {
 
         <FleetOverviewCards
           activeAgents={activeAgents}
-          totalAgents={agentList.length}
+          totalAgents={agentCount.total}
+          revokedAgents={agentCount.revoked}
           spentMicrocents={agentList.reduce((s, a) => s + (a.spent_microcents ?? 0), 0)}
           blockedCalls={blockedCalls}
           recentCalls={inferenceLogs.length + serviceLogs.length}

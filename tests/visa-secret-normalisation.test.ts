@@ -1,3 +1,4 @@
+import { testPassBinding } from "./support/pq-pass";
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import { SignJWT, jwtVerify } from "jose";
 import {
@@ -5,7 +6,7 @@ import {
   verifyVisa,
   VISA_ISS,
   VISA_AUD,
-  VISA_PREVIOUS_VER,
+  VISA_VER,
 } from "../lib/auth/visa";
 import {
   issuePasswordRecoveryTicket,
@@ -35,7 +36,7 @@ const BASE32 = "test-secret-test-secret-test-secret-32";
 const OTHER32 = "other-secret-other-secret-other-32-ok";
 
 const base = {
-  passportId: "pid",
+  ...testPassBinding,
   agentId: "aid",
   userId: "uid",
   jti: "j1",
@@ -82,7 +83,9 @@ async function mintWithExactKey(secret: string): Promise<string> {
     bc: null,
     st: 0,
     sc: 0,
-    ver: VISA_PREVIOUS_VER,
+    ver: VISA_VER,
+    pid: base.pid,
+    cnf: { jkt: base.pid.slice(6) },
   })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setIssuer(VISA_ISS)
@@ -113,7 +116,7 @@ describe("VISA_SECRET whitespace normalisation", () => {
     // Deploying the fix must not 401 visas that are already in flight.
     process.env.VISA_SECRET = `${BASE32}\n`;
     const legacy = await mintWithExactKey(`${BASE32}\n`);
-    expect(await verifyVisa(legacy)).toMatchObject({ sub: "pid", agid: "aid" });
+    expect(await verifyVisa(legacy)).toMatchObject({ sub: base.passportId, agid: "aid" });
   });
 
   it("verifies across a rotation where _PREV was pasted without the trailing newline", async () => {
@@ -126,7 +129,7 @@ describe("VISA_SECRET whitespace normalisation", () => {
     process.env.VISA_SECRET = OTHER32;
     process.env.VISA_SECRET_PREV = BASE32; // newline lost in the copy
 
-    expect(await verifyVisa(token)).toMatchObject({ sub: "pid", agid: "aid" });
+    expect(await verifyVisa(token)).toMatchObject({ sub: base.passportId, agid: "aid" });
   });
 
   it("verifies across the same rotation in the opposite direction", async () => {
@@ -138,14 +141,14 @@ describe("VISA_SECRET whitespace normalisation", () => {
     process.env.VISA_SECRET = OTHER32;
     process.env.VISA_SECRET_PREV = `${BASE32}\n`;
 
-    expect(await verifyVisa(token)).toMatchObject({ sub: "pid", agid: "aid" });
+    expect(await verifyVisa(token)).toMatchObject({ sub: base.passportId, agid: "aid" });
   });
 
   it("tolerates whitespace generally, not just a trailing newline", async () => {
     process.env.VISA_SECRET = `  ${BASE32}\r\n`;
     const { token } = await mintVisa(base);
     process.env.VISA_SECRET = BASE32;
-    expect(await verifyVisa(token)).toMatchObject({ sub: "pid" });
+    expect(await verifyVisa(token)).toMatchObject({ sub: base.passportId });
   });
 
   it("treats a whitespace-only VISA_SECRET_PREV as absent, not as a broken secret", async () => {
@@ -157,7 +160,7 @@ describe("VISA_SECRET whitespace normalisation", () => {
     for (const blank of ["\n", " ", "  \r\n  ", ""]) {
       process.env.VISA_SECRET_PREV = blank;
       expect(await verifyVisa(token), `blank _PREV ${JSON.stringify(blank)}`).toMatchObject({
-        sub: "pid",
+        sub: base.passportId,
       });
       expect(await verifyVisa("not.a.jwt")).toBeNull();
     }
@@ -187,7 +190,7 @@ describe("VISA_SECRET whitespace normalisation", () => {
     // gate below refuses to launch on exactly that shape.
     process.env.VISA_SECRET = `${" ".repeat(20)}too-short${" ".repeat(20)}`;
     const { token } = await mintVisa(base);
-    expect(await verifyVisa(token)).toMatchObject({ sub: "pid" });
+    expect(await verifyVisa(token)).toMatchObject({ sub: base.passportId });
   });
 
 });

@@ -46,8 +46,8 @@ describe("self-host auth surface", () => {
 
 describe("the local stack defaults sign-up off, and keeps a mode someone chose", () => {
   const script = source("scripts/dev-stack.sh");
-  const preserve = script.slice(script.indexOf('if [[ -f "$ENVF" ]]'), script.indexOf('cat > "$ENVF"'));
-  const heredoc = script.slice(script.indexOf('cat > "$ENVF"'), script.indexOf("\nEOF"));
+  const preserve = script.slice(script.indexOf('if [[ -f "$ENVF" ]]'), script.indexOf('cat > "$ENV_DRAFT"'));
+  const heredoc = script.slice(script.indexOf('cat > "$ENV_DRAFT"'), script.indexOf("\nEOF"));
 
   it("writes closed unless the previous file said otherwise", () => {
     expect(preserve).toContain(

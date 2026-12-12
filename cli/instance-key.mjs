@@ -2,11 +2,11 @@
 //
 // The app half lives in lib/crypto/instanceKey.ts. This is the plain-ESM twin
 // the CLI uses to GENERATE a key and to check that a running deployment
-// actually publishes it. The kid derivation is duplicated rather than imported
-// because the shipped CLI is deliberately transpilation-free — so
-// cli/__tests__/instance-key.test.mjs pins the two derivations to agree.
-import { ed25519 } from "@noble/curves/ed25519";
-import { sha256 } from "@noble/hashes/sha256";
+// actually publishes it. Both use the same portable thumbprint implementation.
+import { deriveEd25519PublicKey, randomEd25519Seed } from "./ed25519-signing.mjs";
+import { JWKS_PATH, loopbackInstanceOrigin, readJwks } from "./artifact-jwks.mjs";
+import { findPinnedRoot, instanceCandidates, resolveInstanceRoot } from "./pq-artifact-verification.mjs";
+import { ed25519JwkThumbprint } from "./ed25519-thumbprint.mjs";
 
 const b64url = (bytes) =>
   Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -16,14 +16,14 @@ const fromB64url = (value) =>
 
 /** RFC 7638 JWK thumbprint — the same value the app publishes as `kid`. */
 export function instanceKidFromSeed(seed) {
-  const publicKey = ed25519.getPublicKey(fromB64url(seed));
+  const publicKey = deriveEd25519PublicKey(fromB64url(seed));
   const x = b64url(publicKey);
-  return b64url(sha256(new TextEncoder().encode(`{"crv":"Ed25519","kty":"OKP","x":"${x}"}`)));
+  return ed25519JwkThumbprint(x);
 }
 
 /** Generate a fresh instance signing key. The seed is printed once, never stored. */
 export function generateInstanceKey() {
-  const seed = b64url(ed25519.utils.randomPrivateKey());
+  const seed = b64url(randomEd25519Seed());
   return { seed, kid: instanceKidFromSeed(seed) };
 }
 
@@ -41,8 +41,9 @@ export function generateInstanceKey() {
 export function retiredKeyEntry(seed) {
   const bytes = fromB64url(seed);
   if (bytes.length !== 32) throw new Error("A signing seed is 32 bytes, base64url-encoded.");
-  const x = b64url(ed25519.getPublicKey(bytes));
-  return { entry: `${instanceKidFromSeed(seed)}:${x}`, kid: instanceKidFromSeed(seed) };
+  const x = b64url(deriveEd25519PublicKey(bytes));
+  const kid = ed25519JwkThumbprint(x);
+  return { entry: `${kid}:${x}`, kid };
 }
 
 /**
@@ -55,24 +56,45 @@ export function retiredKeyEntry(seed) {
  * healthy. This is the check that makes a self-hosted deployment debuggable
  * without reading someone else's logs.
  */
-export async function checkIssuerPublishesKey({ issuer, kid, fetch: fetchImpl = fetch }) {
-  const url = new URL("/.well-known/jwks.json", issuer).toString();
-  let payload;
+export async function checkIssuerPublishesKey(options) {
+  const { issuer, kid, fetch: fetchImpl = fetch, at = Math.floor(Date.now() / 1000) } = options;
+  const { origin, protocol } = new URL(issuer);
+  if (protocol === "http:" && !loopbackInstanceOrigin(issuer)) {
+    return { ok: false, reason: "untrusted_issuer" };
+  }
+  const url = new URL(JWKS_PATH, issuer).toString();
+  const pinnedRoot = findPinnedRoot(options.pinnedRoots, origin);
+  async function load(revalidate) {
+    const init = revalidate ? { cache: "no-cache" } : undefined;
+    const res = await fetchImpl(url, protocol === "http:" ? { ...init, redirect: "error", credentials: "omit" } : init);
+    if (protocol === "http:" && (res.redirected || (res.url && res.url !== url))) {
+      return { error: "The loopback JWKS redirected." };
+    }
+    if (!res.ok) return { error: `${url} responded ${res.status}` };
+    const body = await readJwks(res);
+    return { keys: Array.isArray(body?.keys) ? body.keys : [] };
+  }
+  async function contains(keys) {
+    if (keys.some(key => key?.kty === "OKP" && key.crv === "Ed25519" && key.kid === kid)) return { ok: true };
+    const pq = keys.filter(key => key?.kty === "AKP" && key.kid === kid);
+    if (pq.length === 0) return { ok: false };
+    const root = await resolveInstanceRoot(origin, keys, options, pinnedRoot);
+    if (!root.ok) return root;
+    return { ok: pq.some(key => instanceCandidates([key], { kid, alg: key.alg }, { ...root, issuer: origin, at }).length > 0) };
+  }
   try {
-    const res = await fetchImpl(url);
-    if (!res.ok) return { ok: false, reason: `${url} responded ${res.status}` };
-    payload = await res.json();
+    const initial = await load(false);
+    if (initial.error) return { ok: false, reason: initial.error };
+    let result = await contains(initial.keys);
+    if (!result.ok && result.reason !== "root_not_pinned") {
+      const fresh = await load(true).catch(() => null);
+      if (fresh?.keys) result = await contains(fresh.keys);
+    }
+    if (result.ok) return { ok: true, reason: `${url} publishes ${kid}` };
+    if (result.reason === "root_not_pinned") return { ok: false, reason: "root_not_pinned" };
+    if (!initial.keys.length) return { ok: false, reason: `${url} publishes no keys` };
+    return { ok: false, reason: `${url} does not publish the key this deployment signs with (${kid})` };
   } catch (error) {
     return { ok: false, reason: `${url} is unreachable (${error.message})` };
   }
-
-  const keys = Array.isArray(payload?.keys) ? payload.keys : [];
-  if (keys.length === 0) return { ok: false, reason: `${url} publishes no keys` };
-  if (!keys.some((key) => key?.kid === kid)) {
-    return {
-      ok: false,
-      reason: `${url} does not publish the key this deployment signs with (${kid})`,
-    };
-  }
-  return { ok: true, reason: `${url} publishes ${kid}` };
 }

@@ -12,12 +12,14 @@
 // person reading a statement does not have. Every string below is written so a
 // reader cannot come away believing the stronger thing, because the stronger
 // thing is what they will want to believe.
+import { STATEMENT_VERSION, UPGRADE_DOCS } from "@/cli/artifact-policy.mjs";
 import { MICROCENTS_PER_USD } from "@/lib/pricing";
 import type { StatementClaims, VerifyFailure, VerifyStepName } from "@/sdk/verify";
 
 import {
   describeFailure,
-  isFetchableIssuer,
+  decodeSegment,
+  preflightArtifact,
   type FailurePresentation,
 } from "@/lib/verify/receipt-view";
 
@@ -39,21 +41,6 @@ export interface StatementPeek {
 }
 
 const NOT_JWS: StatementPeek = { kind: "not_jws", issuer: null, algorithm: null };
-
-function decodeSegment(segment: string): Record<string, unknown> | null {
-  try {
-    const b64 = segment.replace(/-/g, "+").replace(/_/g, "/");
-    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const parsed: unknown = JSON.parse(
-      new TextDecoder().decode(Uint8Array.from(atob(padded), (c) => c.charCodeAt(0)))
-    );
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 export function peekStatement(input: string): StatementPeek {
   const parts = input.trim().split(".");
@@ -86,12 +73,7 @@ export function peekStatement(input: string): StatementPeek {
 export function statementPreflight(
   input: string
 ): { step: VerifyStepName; reason: VerifyFailure } | null {
-  const peek = peekStatement(input);
-  if (peek.kind === "not_jws") return { step: "parse", reason: "malformed" };
-  if (peek.algorithm !== "EdDSA") return { step: "algorithm", reason: "bad_signature" };
-  if (peek.kind !== "statement") return { step: "type", reason: "wrong_type" };
-  if (!isFetchableIssuer(peek.issuer)) return { step: "issuer", reason: "untrusted_issuer" };
-  return null;
+  return preflightArtifact(input, "passcontrol-statement+jws", STATEMENT_VERSION);
 }
 
 // ── Why a check refused ────────────────────────────────────────────────────
@@ -144,6 +126,7 @@ const STATEMENT_FAILURES: Partial<Record<VerifyFailure, FailurePresentation>> = 
   // Deliberately NOT "forged". We are behind; the statement is not wrong.
   unsupported_version: {
     kind: "unchecked",
+    docs: UPGRADE_DOCS,
     title: "This statement is newer than this page.",
     body:
       "It was signed by a newer version of PassControl than this page understands, so it is not checked rather than checked wrongly. Verify it with an up-to-date copy of the passcontrol command-line tool.",
@@ -160,6 +143,7 @@ export function describeStatementFailure(
   reason: VerifyFailure,
   step?: VerifyStepName
 ): FailurePresentation {
+  if (step === "algorithm" && reason === "malformed") return describeFailure(reason, step);
   return STATEMENT_FAILURES[reason] ?? describeFailure(reason, step);
 }
 

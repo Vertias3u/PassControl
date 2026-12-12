@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "@/cli/text-suffix.mjs";
 import { requestShapeFamily, type ProviderId } from "@/lib/providers";
 import { servesResponsesOnly } from "@/lib/scope";
 export { clientModelIsUsable as directClientModelIsUsable } from "@/lib/agent-connect";
@@ -77,7 +78,7 @@ export function buildDirectConnectSetup(input: {
   key: string | null;
   model: string;
 }): DirectConnectSetup {
-  const origin = input.origin.replace(/\/+$/, "");
+  const origin = stripTrailingSlashes(input.origin);
   const family = requestShapeFamily(input.provider);
   const key = input.key ?? DIRECT_KEY_PLACEHOLDER;
   const shared = { envFileName: ENV_FILE_NAME, loadCommand: LOAD_COMMAND, runtimeNote: RUNTIME_NOTE } as const;
@@ -181,7 +182,7 @@ export function buildHermesCloudSetup(input: {
   if (requestShapeFamily(input.provider) !== "openai") return null;
   // Hermes speaks Chat Completions; a Responses-only provider would refuse it.
   if (servesResponsesOnly(input.provider)) return null;
-  const origin = input.origin.replace(/\/+$/u, "");
+  const origin = stripTrailingSlashes(input.origin);
   const yaml = (value: string) => JSON.stringify(value);
   return {
     version: "0.18.2",

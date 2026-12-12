@@ -162,6 +162,7 @@ function demoCall(body: Record<string, unknown> = DEMO, allowedModel = "demo-1")
 }
 
 beforeEach(() => {
+  vi.stubEnv("PASSCONTROL_ISSUER", "https://control.test");
   vi.clearAllMocks();
   serviceClientMock.mockReturnValue({ rpc: vi.fn(async () => ({ data: null, error: null })) });
   openHoldMock.mockResolvedValue({ ok: true, reserved: 1 });
@@ -262,6 +263,11 @@ describe("a demo refusal is signed too", () => {
     expect(res.status).toBe(402);
     expect(res.headers.get(RECEIPT_HEADER)).toMatch(UUID_RE);
     expect(signReceiptMock.mock.calls[0]![0]).toMatchObject({ status: "blocked_budget" });
+    const body = await res.json();
+    expect(body).toEqual({ error: "blocked_budget", message: "This call would exceed this agent's cumulative spending limit; the owner can raise it on the agent's page.", dashboard: "https://control.test/dashboard/agents/agent-id#agent-operate" });
+    expect(JSON.stringify(body)).not.toContain("provider-key");
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("retry-after")).toBeNull();
   });
 });
 

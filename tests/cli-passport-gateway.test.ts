@@ -1,3 +1,4 @@
+import { pqPassport } from "./support/pq-fake-gateway.mjs";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,8 +40,7 @@ const CLI = fileURLToPath(new URL("../bin/passcontrol.mjs", import.meta.url));
 const repo = fileURLToPath(new URL("..", import.meta.url));
 
 // A real, throwaway passport shape. Never used against anything but port 1.
-const PASSPORT_ID = "x".repeat(43);
-const PASSPORT_SECRET = "y".repeat(43);
+const { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET } = pqPassport();
 
 // The CLI merges a global profile and a project `.passcontrol` into the
 // environment at import time. Both are pointed at an empty directory here, or
@@ -129,7 +129,7 @@ describe("passcontrol call — where the passport signature goes", () => {
   it("still allows loopback HTTP, which then fails at the socket rather than the rule", async () => {
     const result = await run(["call", "hi"], withPassport("http://127.0.0.1:1"));
     expect(result.stderr).not.toMatch(/must be a bare HTTPS origin/);
-    expect(output(result)).toMatch(/fetch failed|ECONNREFUSED|connect/i);
+    expect(output(result)).toMatch(/Could not reach the gateway to register a boarding pass/);
   }, 20000);
 
   // Ordering, made observable. With BOTH a refused gateway and no passport, the
@@ -182,7 +182,6 @@ describe("the long-running passport entrypoints refuse before they start", () =>
 describe("no passport-path URL is built from the raw gateway string", () => {
   const CREDENTIAL_PATH_FILES = [
     "bin/passcontrol.mjs",
-    "cli/visa-client.mjs",
     "cli/sidecar.mjs",
     "cli/mcp/gateway.mjs",
   ];
@@ -200,6 +199,11 @@ describe("no passport-path URL is built from the raw gateway string", () => {
   // The shape of the defect itself: the configuration string, or a cosmetic
   // tidy-up of it, standing in for a validated destination.
   const RAW_CONFIG = /config\.gateway|current\.gateway|trimSlash\(|opts\.gateway/;
+
+  it("passes the validated CLI origin into the PQ visa client", () => {
+    const source = readFileSync(join(repo, "cli/visa-client.mjs"), "utf8");
+    expect(source).toMatch(/const origin = bareGatewayOrigin\(gateway\);\s*return createPqVisaClient\(\{\s*origin,/);
+  });
 
   it.each(CREDENTIAL_PATH_FILES)("%s builds fetch URLs only from a validated origin", (file) => {
     const source = readFileSync(join(repo, file), "utf8");

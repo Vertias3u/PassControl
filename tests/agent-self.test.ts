@@ -625,3 +625,18 @@ describe("GET /api/v1/self, the injection guard", () => {
     });
   });
 });
+
+// T4.2b follow-up: a request already known to be blocked stops before policy or sender proof.
+describe("admission refusals on /self", () => {
+  it.each([
+    ["revoked pass", { platformKill: false, userKill: false, denylist: [], passRevoked: true }],
+    ["tenant kill", { platformKill: false, userKill: true, denylist: [], passRevoked: false }],
+  ])("refuses %s with 403 blocked_suspended before reading policy or evaluating sender proof", async (_label, kill) => {
+    h.readKillState.mockResolvedValueOnce(kill);
+    h.readPolicy.mockResolvedValue({ policy: {}, shadow: null, senderConstraintMode: "required", budget: { known: false }, period: { known: false } });
+    const res = await get();
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+    expect(h.readPolicy).not.toHaveBeenCalled();
+  });
+});

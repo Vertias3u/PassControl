@@ -41,6 +41,7 @@
 // So `selfhost` admits plain HTTP, any port, IP literals and private addresses,
 // and keeps only the structural checks. That is a real capability, and
 // .env.example says so in plain words rather than burying it.
+import { stripTrailingSlashes } from "@/cli/text-suffix.mjs";
 import { isVerifiableDomain } from "../owner/domain";
 
 /** Long enough for a real base URL, short enough that no query survives here. */
@@ -191,7 +192,7 @@ function azureEndpoint(value: unknown): string | null {
   if (url.port && url.port !== "443") return null;
   const hostname = url.hostname.toLowerCase();
   if (!AZURE_HOST.test(hostname)) return null;
-  if (url.pathname.replace(/\/+$/u, "") !== AZURE_BASE_PATH) return null;
+  if (stripTrailingSlashes(url.pathname) !== AZURE_BASE_PATH) return null;
   return `https://${hostname}${AZURE_BASE_PATH}`;
 }
 
@@ -207,7 +208,7 @@ export function azureEndpointSuggestion(value: unknown): string | null {
   if (url.port && url.port !== "443") return null;
   const hostname = url.hostname.toLowerCase();
   if (!AZURE_HOST.test(hostname)) return null;
-  const path = url.pathname.replace(/\/+$/u, "");
+  const path = stripTrailingSlashes(url.pathname);
   if (path !== "" && path !== "/openai") return null;
   return `https://${hostname}${AZURE_BASE_PATH}`;
 }
@@ -262,7 +263,7 @@ export function normalizeEndpoint(
 ): string | null {
   const url = parseStructurally(value);
   if (!url || !isEndpointAllowed(value, policy)) return null;
-  const path = url.pathname.replace(/\/+$/u, "");
+  const path = stripTrailingSlashes(url.pathname);
   return `${url.protocol}//${url.host}${path}`;
 }
 
@@ -324,7 +325,7 @@ export function versionlessUpstreamPath(upstreamPath: readonly string[]): readon
  * host and port as the base the operator gate already admitted.
  */
 export function serverRootOf(base: string): string {
-  const trimmed = base.replace(/\/+$/u, "");
+  const trimmed = stripTrailingSlashes(base);
   const cut = trimmed.lastIndexOf("/");
   const last = trimmed.slice(cut + 1);
   return cut > trimmed.indexOf("//") + 1 && VERSION_SEGMENT.test(last) ? trimmed.slice(0, cut) : trimmed;
@@ -340,7 +341,7 @@ export function joinUpstream(base: string, upstreamPath: readonly string[]): str
     }
   }
   // Trailing separators collapse; the segments are already known to carry none.
-  return `${base.replace(/\/+$/u, "")}/${upstreamPath.join("/")}`;
+  return `${stripTrailingSlashes(base)}/${upstreamPath.join("/")}`;
 }
 
 /**

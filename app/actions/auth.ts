@@ -13,9 +13,11 @@ import { validatePassword } from "@/lib/password";
 import { authEmailRedirect } from "@/lib/auth/emailRedirect";
 import {
   PASSWORD_RECOVERY_COOKIE,
-  verifyPasswordRecoveryTicket,
+  PASSWORD_RECOVERY_MAX_AGE_S,
+  verifiedPasswordRecoveryTicketId,
 } from "@/lib/auth/passwordRecovery";
 import { rateLimit } from "@/lib/ratelimit";
+import { claimNonce } from "@/lib/state/redis";
 import { isLockedOut, recordLoginFailure, clearLoginFailures } from "@/lib/auth/lockout";
 import { logSecurityEvent, maskEmail } from "@/lib/seclog";
 import { dispatchSecurityAlert } from "@/lib/alert";
@@ -244,7 +246,8 @@ export async function resetPassword(
 
   const cookieStore = await cookies();
   const recoveryTicket = cookieStore.get(PASSWORD_RECOVERY_COOKIE)?.value;
-  if (!(await verifyPasswordRecoveryTicket(recoveryTicket, user.id))) {
+  const ticketId = await verifiedPasswordRecoveryTicketId(recoveryTicket, user.id);
+  if (!ticketId || !(await claimNonce(`pw-recovery:${ticketId}`, PASSWORD_RECOVERY_MAX_AGE_S).catch(() => false))) {
     return { error: "This recovery link is invalid or expired. Request a new one." };
   }
 

@@ -50,17 +50,17 @@ import {
   type RowState,
   type StepRow,
 } from "@/lib/verify/receipt-view";
-import { verifyReceipt, type ReceiptClaims, type VerifyStep, type VerifyStepName } from "@/sdk/verify";
+import { verifyReceipt, type ReceiptClaims, type ReceiptFinality, type VerifyStep, type VerifyStepName } from "@/sdk/verify";
 
 function receiptVerifierIntro(): string {
-  return "Paste a signed receipt. It is checked here and never leaves this browser. The only request made is to the issuer’s own address, for the public keys they publish.";
+  return "Paste a signed receipt. It is checked here and never leaves this browser. The only requests made are to the issuer’s own address, for the public keys they publish and the checkpoint proof of this receipt’s ID.";
 }
 
 const REVEAL_FLOOR_MS = 180;
 
 const STEP_LABELS: Record<VerifyStepName, string> = {
   parse: "Reads as a signed artifact",
-  algorithm: "Signed with Ed25519",
+  algorithm: "Uses the signature algorithm for this version",
   type: "Typed as a call receipt",
   issuer: "Names an issuer we can look up",
   version: "A version this page understands",
@@ -70,6 +70,9 @@ const STEP_LABELS: Record<VerifyStepName, string> = {
 };
 
 /** Screen readers get the state as a word; the glyph is decoration. */
+const stepLabel = (name: VerifyStepName, reason?: string) =>
+  reason === "claims" ? "Signed claims are consistent" : STEP_LABELS[name];
+
 const STATE_WORDS: Record<RowState, string> = {
   waiting: "not started",
   active: "checking",
@@ -88,7 +91,7 @@ const revealFloorMs = (): number =>
     : REVEAL_FLOOR_MS;
 
 type Outcome =
-  | { kind: "ok"; claims: ReceiptClaims; totalMs: number }
+  | { kind: "ok"; claims: ReceiptClaims; finality?: ReceiptFinality; totalMs: number }
   | { kind: "failed"; presentation: FailurePresentation; totalMs: number };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -129,8 +132,9 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
-export function ReceiptVerifier() {
+export function ReceiptVerifier({ localIssuer, localRootThumbprint }: { localIssuer?: string; localRootThumbprint?: string } = {}) {
   const [input, setInput] = useState("");
+  const [rootPin, setRootPin] = useState("");
   const [peek, setPeek] = useState<PeekResult | null>(null);
   const [rows, setRows] = useState<StepRow[]>(initialStepRows);
   const [running, setRunning] = useState(false);
@@ -152,7 +156,7 @@ export function ReceiptVerifier() {
     setPeek(value.trim() ? peekArtifact(value) : null);
   };
 
-  const run = useCallback(async (jws: string) => {
+  const run = useCallback(async (jws: string, pin = "") => {
     const id = ++runId.current;
     const stale = () => runId.current !== id;
 
@@ -171,9 +175,6 @@ export function ReceiptVerifier() {
     // second copy of the same assumptions.
     const local = preflight(trimmed);
     if (local) {
-      // The step is passed, not just the reason: `bad_signature` means two
-      // different things depending on where it arose, and only one of them is
-      // evidence of tampering. See describeFailure.
       const presentation = describeFailure(local.reason, local.step);
       setRows(rowsFailingAt(local.step));
       setOutcome({ kind: "failed", presentation, totalMs: 0 });
@@ -183,12 +184,15 @@ export function ReceiptVerifier() {
     }
 
     const issuer = peekArtifact(trimmed).issuer!;
+    const origin = new URL(issuer).origin;
+    const root = pin || (origin === localIssuer ? localRootThumbprint : undefined);
     const queue: VerifyStep[] = [];
     let settled = false;
     const floor = revealFloorMs();
 
     const finished = verifyReceipt(trimmed, {
       trustedIssuers: [issuer],
+      pinnedRoots: root ? { [origin]: root } : undefined,
       onStep: (step) => queue.push(step),
     }).finally(() => {
       settled = true;
@@ -213,7 +217,7 @@ export function ReceiptVerifier() {
       if (stale()) return;
       setRows((prev) => applyStep(prev, at, step));
       setSaid(
-        `Check ${shown + 1} of ${STEP_ORDER.length}, ${STEP_LABELS[step.step] ?? step.step}: ${
+        `Check ${shown + 1} of ${STEP_ORDER.length}, ${stepLabel(step.step, step.reason)}: ${
           step.ok ? "passed" : "failed"
         }.`
       );
@@ -255,12 +259,12 @@ export function ReceiptVerifier() {
     const presentation = result.ok ? null : describeFailure(result.reason, failedAt);
     setOutcome(
       result.ok
-        ? { kind: "ok", claims: result.claims, totalMs }
+        ? { kind: "ok", claims: result.claims, finality: result.finality, totalMs }
         : { kind: "failed", presentation: presentation!, totalMs }
     );
     setSaid(result.ok ? "The signature is genuine." : presentation!.title);
     setRunning(false);
-  }, []);
+  }, [localIssuer, localRootThumbprint]);
 
   // A receipt in the URL fragment verifies on arrival. Fragments are never sent
   // to the server, so a shared link carries the receipt to its reader without it
@@ -296,7 +300,7 @@ export function ReceiptVerifier() {
           className="grid min-w-0 gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(input);
+            void run(input, rootPin.trim());
           }}
         >
           <label htmlFor="receipt" className="text-sm font-semibold text-foreground">
@@ -312,6 +316,18 @@ export function ReceiptVerifier() {
             placeholder="eyJhbGciOiJFZERTQSIs… (one long line, two dots in it)"
             className="w-full min-w-0 resize-y rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs leading-5 text-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           />
+
+          <label className="grid gap-1 text-sm text-foreground">
+            Post-quantum root thumbprint
+            <input
+              value={rootPin}
+              onChange={(e) => setRootPin(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Only for another issuer: paste the root thumbprint it publishes"
+              className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs"
+            />
+          </label>
 
           {peek ? <PeekHint peek={peek} /> : null}
 
@@ -360,7 +376,7 @@ export function ReceiptVerifier() {
         {said}
       </p>
 
-      {outcome?.kind === "ok" ? <ReceiptDocument claims={outcome.claims} /> : null}
+      {outcome?.kind === "ok" ? <ReceiptDocument claims={outcome.claims} finality={outcome.finality} /> : null}
       {outcome?.kind === "failed" ? <Failure presentation={outcome.presentation} /> : null}
       {running || outcome ? (
         <Inspection
@@ -406,7 +422,7 @@ function Inspection({
   totalMs: number | null;
   kind: FailureKind | null;
 }) {
-  const ran = rows.filter((r) => r.state === "pass" || r.state === "fail").length;
+  const passed = rows.filter((r) => r.state === "pass").length;
   // The rail follows the KIND of failure, not merely the fact that a row failed.
   // An unreachable key list is our outage, not the receipt's fault, and a red bar
   // above a card that says "this says nothing about the receipt itself" reads as
@@ -433,7 +449,7 @@ function Inspection({
               would hide the evidence, which is the one thing this page is for. */}
           {totalMs === null ? null : (
             <p className="m-0 font-mono text-xs tabular-nums text-muted-foreground">
-              {ran} of {rows.length} checks · {totalMs.toFixed(1)} ms
+              {passed} of {rows.length} checks passed · {totalMs.toFixed(1)} ms
             </p>
           )}
         </div>
@@ -454,7 +470,7 @@ function Inspection({
             >
               <span className="pcv-mark" aria-hidden="true" />
               <span className="pcv-label min-w-0 break-words">
-                {STEP_LABELS[row.name]}
+                {stepLabel(row.name, row.reason)}
                 <span className="sr-only"> — {STATE_WORDS[row.state]}</span>
               </span>
               <span className="pcv-ms font-mono text-xs tabular-nums text-muted-foreground">
@@ -472,7 +488,13 @@ function Inspection({
   );
 }
 
-export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
+const finalityLabels = {
+  pq_final: { state: "pq-final", text: "Post-quantum final" },
+  pending: { state: "pending", text: "Sealing within the hour" },
+  unverified: { state: "unverified", text: "Checkpoint finality unverified" },
+};
+
+export function ReceiptDocument({ claims, finality }: { claims: ReceiptClaims; finality?: ReceiptFinality }) {
   const verdict = describeVerdict(claims.res.status, claims.res.http);
   const authentication = describeReceiptAuthentication(claims);
   const owner = describeOwner(claims.own ?? null);
@@ -512,6 +534,11 @@ export function ReceiptDocument({ claims }: { claims: ReceiptClaims }) {
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
               Signature matches
             </span>
+            {finality && (
+              <span data-state={finalityLabels[finality].state} className="ml-2 inline-flex rounded-full border border-border px-2.5 py-0.5 text-xs font-semibold text-foreground">
+                {finalityLabels[finality].text}
+              </span>
+            )}
             <h2 className="mt-2.5 mb-0 text-xl font-semibold leading-7 text-foreground">
               The signature is genuine.
             </h2>
@@ -731,6 +758,7 @@ function Failure({ presentation }: { presentation: FailurePresentation }) {
         </h2>
         <p className="mt-2 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
           {presentation.body}
+          {presentation.docs && <> <a href={presentation.docs} className="underline">Upgrade documentation</a></>}
         </p>
       </div>
     </section>

@@ -1,6 +1,6 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 
 import { sidecarKey } from "../sidecar-token.mjs";
 import { createSidecar } from "../sidecar.mjs";
@@ -12,7 +12,6 @@ import { openFeed } from "../watch.mjs";
 // what is asserted is what the feed says, what it never says (a prompt), and that it
 // never changes what the client gets or sends anything upstream.
 
-const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
 const MARKER = "PROMPT-MARKER-7f3c9e"; // in every request body; never on the feed
 
 let gateway;
@@ -32,13 +31,9 @@ const REFUSAL = { error: "blocked_suspended", message: `PassControl refused this
 const PROVIDER_ERROR = { type: "error", error: { type: "overloaded_error", message: "Overloaded" } };
 
 function startGateway() {
+  const auth = nodePqAuth({ visa: "fake.visa.token" });
   return http.createServer((req, res) => {
-    if (req.url === "/api/auth/challenge") {
-      req.resume();
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-      return;
-    }
+    if (auth(req, res)) return;
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
@@ -81,12 +76,12 @@ afterEach(async () => {
 });
 
 async function start(options = {}) {
-  const secret = ed25519.utils.randomPrivateKey();
-  callerKey = sidecarKey(options.passportSecret ?? b64url(secret));
+  const { passportId, passportSecret } = pqPassport();
+  callerKey = sidecarKey(options.passportSecret ?? passportSecret);
   sidecar = createSidecar({
     gateway: `http://127.0.0.1:${gatewayPort}`,
-    passportId: b64url(ed25519.getPublicKey(secret)),
-    passportSecret: b64url(secret),
+    passportId,
+    passportSecret,
     onRefusal: () => {},
     ...options,
   });

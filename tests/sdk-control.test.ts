@@ -48,6 +48,34 @@ describe("ControlClient — request shaping", () => {
     expect(JSON.parse(calls[0]!.body!)).toMatchObject({name:"bot",passportProof:"proof"});
   });
 
+  it("rotates, attaches and revokes passes using the control route envelopes", async () => {
+    const proof = { passportPubkey: "slh1.example", passportProof: "proof" };
+    const rotated = {
+      id: "agent/id", passport_pubkey: proof.passportPubkey, previous_valid_until: "2030-01-01T00:00:00.000Z",
+      expires_at: null, max_grace_seconds: 604800,
+    };
+    next = { status: 200, body: { data: rotated } };
+    const rotation = { ...proof, graceSeconds: 0, expiresAt: null };
+    expect(await pc().agents.rotate("agent/id", rotation, { idempotencyKey: "rotate-1" })).toEqual(rotated);
+
+    const attached = { id: rotated.id, passport_pubkey: proof.passportPubkey };
+    next = { status: 200, body: { data: attached } };
+    expect(await pc().agents.attachPassport("agent/id", proof, { idempotencyKey: "attach-1" })).toEqual(attached);
+
+    const revoked = { id: rotated.id, pid: "pass1.example", revoked_at: rotated.previous_valid_until, immediate: false };
+    next = { status: 200, body: { data: revoked } };
+    expect(await pc().agents.passes.revoke("agent/id", { pid: revoked.pid }, { idempotencyKey: "revoke-1" })).toEqual(revoked);
+
+    expect(calls.map(call => ({
+      url: call.url, method: call.method, body: JSON.parse(call.body!),
+      idempotency: call.headers.get("idempotency-key"),
+    }))).toEqual([
+      { url: "https://gw.example.com/api/control/v1/agents/agent%2Fid/rotate", method: "POST", body: rotation, idempotency: "rotate-1" },
+      { url: "https://gw.example.com/api/control/v1/agents/agent%2Fid/passport", method: "POST", body: proof, idempotency: "attach-1" },
+      { url: "https://gw.example.com/api/control/v1/agents/agent%2Fid/passes/revoke", method: "POST", body: { pid: revoked.pid }, idempotency: "revoke-1" },
+    ]);
+  });
+
   it("PATCH update sends the partial body", async () => {
     next = { status: 200, body: { data: { id: "a1" } } };
     await pc().agents.update("a1", { budget_tokens: 1000 });

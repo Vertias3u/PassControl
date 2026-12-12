@@ -4,6 +4,7 @@
 // checks, each pass / fail / not run, and the agent tree, worded as
 // `passcontrol verify session` words them (bin/passcontrol.mjs). Pure, so the
 // evidence a visitor reads is as testable as the verifier's own answer.
+import { UPGRADE_DOCS } from "@/cli/artifact-policy.mjs";
 import type { SessionClaims, SessionVerifyResult } from "@/sdk/verify";
 import { describeLineage } from "@/lib/verify/receipt-view";
 
@@ -43,7 +44,11 @@ const REASONS: Record<string, string> = {
   untrusted_issuer: "the issuer in the seal is not the one it was checked against",
   unknown_key: "the issuer does not publish the key this was signed with",
   jwks_unreachable: "the issuer's key set could not be fetched from this browser",
-  unsupported_version: "signed by a newer PassControl than this page understands",
+  unsupported_version: `unsupported version, upgrade PassControl (${UPGRADE_DOCS})`,
+  root_not_pinned: "the issuer has no trusted post-quantum root pin",
+  archive_proof_required: "the Ed25519 signature requires archive inclusion proof",
+  legacy_after_cutover: "the artifact uses Ed25519 after cutover",
+  claims: "the receipt carries missing or conflicting claims",
   expired: "expired",
   malformed_bundle: "the bundle is not a list of receipts",
   malformed_journal: "the journal could not be read as a list of receipt ids",

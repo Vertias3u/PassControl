@@ -26,18 +26,23 @@
 // machine and say plainly that the key is still live.
 import fs from "node:fs";
 import path from "node:path";
+import { parseEnv } from "node:util";
 import {
   PASSPORT_KEY_STORAGE_OS,
   createPassportCredentialStore,
 } from "./passport-key-store.mjs";
+import { passCacheKey, requirePqPassportId } from "./pass-manager.mjs";
+import { createFilePassStore } from "./pass-store.mjs";
 import {
   CONFIG_FILE,
-  config,
+  bareGatewayOrigin,
   configSources,
   globalConfigPath,
   mergeConfigFile,
   ok,
+  operatorEnv,
   requireControlGateway,
+  resolveConfigDefaults,
   step,
   warn,
 } from "./config.mjs";
@@ -101,6 +106,26 @@ export async function logoutCommand(opts = {}, deps = {}) {
     return { target: null, keyRevoked: false, agentRevoked: false, agent: null, warnings };
   }
 
+  const contents = fs.readFileSync(target, "utf8");
+  const values = parseEnv(contents);
+  const passportId = values.PASSPORT_ID;
+  // An explicitly selected source can be shadowed by a project or profile.
+  // Use its own origin, or the origin it would inherit from earlier sources.
+  const sourceIndex = configSources.findIndex((source) => source.path === target);
+  const inherited = configSources.slice(0, Math.max(sourceIndex, 0)).reverse()
+    .find((source) => source.values.PASSCONTROL_GATEWAY);
+  const { gateway } = resolveConfigDefaults({
+    PASSCONTROL_GATEWAY: values.PASSCONTROL_GATEWAY ||
+      operatorEnv("PASSCONTROL_GATEWAY") || inherited?.values.PASSCONTROL_GATEWAY,
+  });
+  let pqPassport = false;
+  try {
+    requirePqPassportId(passportId);
+    pqPassport = true;
+  } catch (error) {
+    if (error.status === 426) warn(error.message);
+  }
+
   // ── Ask before destroying the passport, BEFORE touching anything ─────────
   //
   // `login` and `logout` differ by ONE CHARACTER, and only one of them asks.
@@ -119,10 +144,7 @@ export async function logoutCommand(opts = {}, deps = {}) {
     // would silently stop asking for exactly the passports that are hardest to
     // lose — the migrated ones. The marker is the tier 1 tell, and it stands in
     // for a secret this file no longer contains.
-    const contents = fs.readFileSync(target, "utf8");
-    const holdsPassport =
-      /^PASSPORT_SECRET=(.+)$/mu.exec(contents)?.[1]?.trim() ||
-      /^PASSPORT_KEY_STORAGE=(.+)$/mu.exec(contents)?.[1]?.trim();
+    const holdsPassport = values.PASSPORT_SECRET?.trim() || values.PASSPORT_KEY_STORAGE?.trim();
     if (holdsPassport) {
       warn(`${target} holds a passport secret, and PassControl has no copy of it.`);
       step("Clearing it is permanent — anything still using that passport keeps working, but");
@@ -136,18 +158,18 @@ export async function logoutCommand(opts = {}, deps = {}) {
 
   // Validated before any socket opens, the ordering every other command uses. A
   // logout aimed at a rejected origin must cost zero requests.
-  const origin = config.apiKey ? requireControlGateway(config) : null;
-  const apiKey = config.apiKey;
+  const apiKey = values.PASSCONTROL_API_KEY;
+  const origin = apiKey ? requireControlGateway({ gateway }) : null;
 
   // ── Which agent is this passport? ─────────────────────────────────────────
   // The config holds a PUBLIC key, not an agent id, so the name has to be looked
   // up — and it has to happen while the control key still works. Best effort: a
   // failure here costs the operator a name, not their logout.
   let agent = null;
-  if (origin && apiKey && config.passportId) {
+  if (origin && apiKey && passportId) {
     try {
       const listed = (await control(origin, apiKey, "GET", "/agents", fetchImpl)) ?? [];
-      agent = listed.find((row) => row?.passport_pubkey === config.passportId) ?? null;
+      agent = listed.find((row) => row?.passport_pubkey === passportId) ?? null;
     } catch {
       warnings.push("Could not list agents, so this could not name the agent behind the passport.");
     }
@@ -222,12 +244,12 @@ export async function logoutCommand(opts = {}, deps = {}) {
   // swallowed: "cleared the credentials" must not be printed over a key that is
   // still sitting in the operator's Keychain.
   let osKeyCleared = null;
-  if (config.passportStorageMarker === PASSPORT_KEY_STORAGE_OS && config.passportId) {
+  if (values.PASSPORT_KEY_STORAGE === PASSPORT_KEY_STORAGE_OS && passportId) {
     // Injectable for the same reason the fetch and confirm seams exist: a test
     // must be able to assert this deletion without reaching into the developer's
     // real Keychain. tests/passport-key-store-os.test.ts covers the real one.
     const store = deps.credentialStore ?? createPassportCredentialStore();
-    osKeyCleared = store.delete(config.passportId);
+    osKeyCleared = store.delete(passportId);
     if (osKeyCleared.ok) {
       ok(`removed the passport key from the ${store.name}`);
     } else {
@@ -243,6 +265,13 @@ export async function logoutCommand(opts = {}, deps = {}) {
     PASSPORT_KEY_STORAGE: "",
     PASSCONTROL_API_KEY: "",
   });
+  if (pqPassport) {
+    try {
+      await createFilePassStore().clear(passCacheKey(origin ?? bareGatewayOrigin(gateway), passportId));
+    } catch {
+      warnings.push("Could not remove the cached boarding pass.");
+    }
+  }
   ok(`cleared the credentials in ${target}`);
 
   for (const line of warnings) warn(line);

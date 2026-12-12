@@ -1,0 +1,73 @@
+{
+  "source": "https://github.com/usnistgov/ACVP-Server",
+  "path": "gen-val/json-files/",
+  "commit": "c719d09ba78c58c8a2083f0967c23fafb2e088bc",
+  "commit_date": "2026-12-01T19:56:53Z",
+  "retrieved": "2026-12-06",
+  "trim": "Only testGroups whose parameterSet is ML-DSA-44 or SLH-DSA-SHA2-128s, in prompt.json and expectedResults.json (matched by tgId); re-serialised with jq -c.",
+  "tgIds_kept": {
+    "ML-DSA-keyGen-FIPS204": [
+      1
+    ],
+    "ML-DSA-sigGen-FIPS204": [
+      1,
+      2,
+      7,
+      8,
+      13,
+      14,
+      19,
+      20
+    ],
+    "ML-DSA-sigVer-FIPS204": [
+      1,
+      2,
+      7,
+      8
+    ],
+    "SLH-DSA-keyGen-FIPS205": [
+      1
+    ],
+    "SLH-DSA-sigGen-FIPS205": [
+      19,
+      20,
+      31,
+      55,
+      56,
+      67
+    ],
+    "SLH-DSA-sigVer-FIPS205": [
+      19,
+      20,
+      31
+    ]
+  },
+  "sha256_original": {
+    "ML-DSA-keyGen-FIPS204/expectedResults.json": "2de20e48f07d0e3895b84197917f564504670f17c368a36eae1eed4bc20dbf85",
+    "ML-DSA-keyGen-FIPS204/prompt.json": "e452891e6849605ece0dedaf0d4cd216cda283abd950d7503921e7b46a3f7953",
+    "ML-DSA-sigGen-FIPS204/expectedResults.json": "17bf0355c6e30c58bf2947d01c1018c0290cb675faf1801a480ab2887e435261",
+    "ML-DSA-sigGen-FIPS204/prompt.json": "ac916a58f4db15d30684686deaec4426b8d713932f0389ff2728e93abd7f62d6",
+    "ML-DSA-sigVer-FIPS204/expectedResults.json": "09404115e6ae01df4d7da39d26923f5e7d0f4f4aa8337968e06151ec322e4013",
+    "ML-DSA-sigVer-FIPS204/prompt.json": "c079f98addbde09bb8a577fa37683fa592a32e82ea116f1de21c91eda8c8c9bb",
+    "SLH-DSA-keyGen-FIPS205/expectedResults.json": "d3f5ba0b5e729b1dfe7907ef8fd600b6318e98c2879baec73dbad8c1e55ad092",
+    "SLH-DSA-keyGen-FIPS205/prompt.json": "20a6614abc77fb6e9a6046727e07eddcd1d49bfad6d9b2cd6b8f01b5e05c2dc6",
+    "SLH-DSA-sigGen-FIPS205/expectedResults.json": "4e0954ddcb751fd081ac46dcf96333cffb628ac6d1fcf1302804cd685b5cdeaf",
+    "SLH-DSA-sigGen-FIPS205/prompt.json": "b261941fdb250fa3f8613a1109b344d40fc96907afc327b0517780b387d4ed8a",
+    "SLH-DSA-sigVer-FIPS205/expectedResults.json": "f7a5744806df55bd603fbefc637f438756246f963cd5160c5596ec3c7919d3fe",
+    "SLH-DSA-sigVer-FIPS205/prompt.json": "42c00dcb860901b310ab6b3b3e25c6cb18d473306cb6a173a8675e93c88245ad"
+  },
+  "sha256_trimmed": {
+    "ML-DSA-keyGen-FIPS204/expectedResults.json": "46d60114892d277bcb4d7fcda659eb47b581f3ac9d6f631d306e298dd2d38f85",
+    "ML-DSA-keyGen-FIPS204/prompt.json": "37574890a1b5e8e012d879b8ec5b5b818a68183758665c970238ee9a7c6e2509",
+    "ML-DSA-sigGen-FIPS204/expectedResults.json": "90b2fcc689d9dce48ba9cf6138b93629c3fd7f61e57fee0f36f55b6ea4fcbaad",
+    "ML-DSA-sigGen-FIPS204/prompt.json": "dfc4964d3d2ba6f3f59a196f0f1a08c5d15883472e578e713a7f31c6ec08c51d",
+    "ML-DSA-sigVer-FIPS204/expectedResults.json": "8d8d1c8d196ed647c53dc0c7601f9823d9f138b04506eb6e677897c592cf4c7c",
+    "ML-DSA-sigVer-FIPS204/prompt.json": "902686b981216d2490c69ee50c15a486ab3a1f28e71d0775873ad7483fac581c",
+    "SLH-DSA-keyGen-FIPS205/expectedResults.json": "36a26e2bcdbe2c3fa018de08a79b04c2104eb7d4995a345aff5c7cbe1ca6d1c9",
+    "SLH-DSA-keyGen-FIPS205/prompt.json": "eb7c5800abc7cc1c2b089241f106f03e43641dbaa70afc43326d7af5f4fc296b",
+    "SLH-DSA-sigGen-FIPS205/expectedResults.json": "7775169284609d17260f544308b1656ddc29f876d9e87c4ffe1919de166f0148",
+    "SLH-DSA-sigGen-FIPS205/prompt.json": "94b1daa7458affad34e7c4d77d04b3663f9ca00a5f1ea665808b632b233e511a",
+    "SLH-DSA-sigVer-FIPS205/expectedResults.json": "e13197af4b12c591c94192922d9c7d0e23768de536e2a7baef9abcab96b23b9e",
+    "SLH-DSA-sigVer-FIPS205/prompt.json": "ff6dc5a55137c319c07e1dc9dc786b11ea7507bd449a0806cb0534d73a141667"
+  }
+}

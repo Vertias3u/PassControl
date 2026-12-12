@@ -234,7 +234,9 @@ export function deriveFirstCallActivation(input: {
   if (activeAgents.length === 0) return { stage: "agent" };
 
   const byId = new Map(activeAgents.map((agent) => [agent.id, agent]));
-  const relevantRows = input.logs.filter((row) => row.agent_id && byId.has(row.agent_id));
+  // The keyless demo has its own proof. It must not complete the real-provider
+  // guide, even after a provider key is added later.
+  const relevantRows = input.logs.filter((row) => row.provider !== "demo" && row.agent_id && byId.has(row.agent_id));
 
   // Housekeeping is preserved in the log and excluded from the milestone.
   //

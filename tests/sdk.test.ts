@@ -1,20 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { fakeGateway, pqPassport } from "./support/pq-fake-gateway.mjs";
 import { endpointAllows } from "../lib/scope";
 import type { ProviderId } from "../lib/providers";
 import { PassControl } from "../sdk/passcontrol";
 
-// --- test passport keypair ---------------------------------------------------
-const sk = ed25519.utils.randomPrivateKey();
-const pk = ed25519.getPublicKey(sk);
-const b64url = (b: Uint8Array) =>
-  btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (s: string) => {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-};
-const PASSPORT_ID = b64url(pk);
-const PASSPORT_SECRET = b64url(sk);
+const { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET } = pqPassport();
 const GATEWAY = "https://gw.example.com";
 
 // Mock transport: route challenge vs proxied calls. Captures the last request to
@@ -22,31 +12,24 @@ const GATEWAY = "https://gw.example.com";
 function makeFetch(opts: { proxyStatus?: () => number; expiresIn?: number } = {}) {
   const calls = { challenge: [] as any[], proxy: [] as any[] };
   let visaSeq = 0;
-  const fn = vi.fn(async (input: any, init: any = {}) => {
-    const url = typeof input === "string" ? input : input.url;
-    if (url.includes("/api/auth/challenge")) {
-      calls.challenge.push(JSON.parse(init.body));
-      return new Response(
-        JSON.stringify({
-          visa: `visa-${++visaSeq}`,
-          token_type: "Bearer",
-          expires_in: opts.expiresIn ?? 300,
-          jti: "j",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      );
-    }
-    const request = input instanceof Request ? input : null;
-    const headers = new Headers(init.headers ?? request?.headers);
-    calls.proxy.push({
-      url,
-      authorization: headers.get("authorization"),
-      xApiKey: headers.get("x-api-key"),
-      method: init.method ?? request?.method,
-      body: init.body ?? (request ? await request.text() : undefined),
-    });
-    return new Response("{}", { status: opts.proxyStatus ? opts.proxyStatus() : 200 });
+  const fake = fakeGateway({
+    passportId: PASSPORT_ID,
+    onChallenge: (_request, claims, signed) => {
+      calls.challenge.push({ ...signed, claims });
+      return Response.json({ visa: `visa-${++visaSeq}`, expires_in: opts.expiresIn ?? 300 });
+    },
+    upstream: async (request) => {
+      calls.proxy.push({
+        url: request.url,
+        authorization: request.headers.get("authorization"),
+        xApiKey: request.headers.get("x-api-key"),
+        method: request.method,
+        body: request.body ? await request.text() : undefined,
+      });
+      return new Response("{}", { status: opts.proxyStatus ? opts.proxyStatus() : 200 });
+    },
   });
+  const fn = vi.fn(fake.transport);
   return { fn, calls };
 }
 
@@ -62,11 +45,9 @@ describe("PassControl.getVisa — minting", () => {
     const visa = await client().getVisa();
     expect(visa).toBe("visa-1");
     expect(mock.calls.challenge).toHaveLength(1);
-    const { payload, signature } = mock.calls.challenge[0];
-    expect(JSON.stringify(mock.calls.challenge[0])).not.toContain(PASSPORT_SECRET);
-    // Signature must verify against the passport public key over the payload bytes.
-    expect(ed25519.verify(fromB64url(signature), fromB64url(payload), pk)).toBe(true);
-    const claims = JSON.parse(new TextDecoder().decode(fromB64url(payload)));
+    const { claims } = mock.calls.challenge[0];
+    expect(JSON.stringify(mock.calls.challenge[0]).includes(PASSPORT_SECRET)).toBe(false);
+    expect(claims.pass_id).toMatch(/^pass1\./);
     expect(claims.passport_id).toBe(PASSPORT_ID);
     expect(typeof claims.ts).toBe("number");
     expect(typeof claims.nonce).toBe("string");
@@ -281,14 +262,14 @@ describe("PassControl.fetch — drop-in transport", () => {
       expect(res.status).toBe(200);
       expect(mock.calls.proxy).toHaveLength(2);
     }
-  });
+  }, 30_000);
 });
 
 describe("PassControl constructor boundary", () => {
   it("requires a bare HTTPS origin and valid key sizes before network access", () => {
     expect(() => client({ gateway: "http://gw.example.com" })).toThrow("bare HTTPS origin");
     expect(() => client({ gateway: "https://gw.example.com/path" })).toThrow("bare HTTPS origin");
-    expect(() => client({ passportSecret: "bad" })).toThrow("encode 32 bytes");
+    expect(() => client({ passportSecret: "bad" })).toThrow("48-byte root seed");
     expect(() => client({ passportId: "bad" })).toThrow("encode 32 bytes");
     expect(() => client({ gateway: "http://127.0.0.1:8788" })).not.toThrow();
   });

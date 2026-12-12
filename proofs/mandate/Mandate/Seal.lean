@@ -278,8 +278,8 @@ theorem account_ordinary_passed (f : Functions) (i : Input) (s : Accounting)
   · by_cases hu : r.decision = .unknown
     · simp [account, lookupDoc, hm, hu] at h
     · have h' := h
-      simp only [account, lookupDoc, hm, hu, door, bne_self_eq_false, Bool.false_eq_true,
-        if_false, Bool.not_false, beq_self_eq_true, decide_false, ite_false, reduceCtorEq] at h'
+      simp only [account, lookupDoc, hm, door, bne_self_eq_false, Bool.false_eq_true,
+        ite_false, Bool.not_false] at h'
       simp_all [Bool.and_eq_true]
   · simp [account, lookupDoc, hm] at h
 

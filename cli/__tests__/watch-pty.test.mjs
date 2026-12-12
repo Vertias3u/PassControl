@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 
 import { sidecarKey } from "../sidecar-token.mjs";
 import { createSidecar } from "../sidecar.mjs";
@@ -60,6 +60,8 @@ ok = pump(15, b"live")
 say("live" if ok else "no-live")
 sys.stdin.readline()
 say("denied" if pump(10, b"DENIED blocked_suspended") else "no-denied")
+# The budget arrives through its own signed read; on a busy machine it lands late.
+say("budget" if pump(20, b"$0.50 of $2.00") else "no-budget")
 mark = len(buf)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 60, 0, 0))
 pump(10, b"TIME      SUB-AGENT")
@@ -89,13 +91,11 @@ async function listen(server) {
 
 describe.skipIf(process.platform === "win32" || !hasPython())("passcontrol watch under a real pty", () => {
   it("fills live, shows a refusal's reason, survives a resize, and Ctrl-C leaves the terminal sane", async () => {
+    const auth = nodePqAuth({ visa: "fake.visa.token" });
     const gateway = http.createServer((req, res) => {
+      if (auth(req, res)) return;
       req.resume();
       req.on("end", () => {
-        if (req.url === "/api/auth/challenge") {
-          res.writeHead(200, { "content-type": "application/json" });
-          return res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-        }
         if (req.url.startsWith("/api/v1/self")) {
           res.writeHead(200, { "content-type": "application/json" });
           return res.end(JSON.stringify({ budget: { period: { kind: "day", used_microcents: 50_000_000, limit_microcents: 200_000_000, remaining_microcents: 150_000_000 } } }));
@@ -109,11 +109,11 @@ describe.skipIf(process.platform === "win32" || !hasPython())("passcontrol watch
       });
     });
     const gatewayPort = await listen(gateway);
-    const secret = ed25519.utils.randomPrivateKey();
+    const { passportId, passportSecret } = pqPassport();
     const sidecar = createSidecar({
       gateway: `http://127.0.0.1:${gatewayPort}`,
-      passportId: Buffer.from(ed25519.getPublicKey(secret)).toString("base64url"),
-      passportSecret: Buffer.from(secret).toString("base64url"),
+      passportId,
+      passportSecret,
       onRefusal: () => {},
     });
     const port = await listen(sidecar.server);
@@ -131,7 +131,7 @@ describe.skipIf(process.platform === "win32" || !hasPython())("passcontrol watch
     fs.mkdirSync(path.join(home, "config", "passcontrol"));
     fs.writeFileSync(
       path.join(home, "config", "passcontrol", "config"),
-      `PASSPORT_ID=${Buffer.from(ed25519.getPublicKey(secret)).toString("base64url")}\nPASSPORT_SECRET=${Buffer.from(secret).toString("base64url")}\n`
+      `PASSPORT_ID=${passportId}\nPASSPORT_SECRET=${passportSecret}\n`
     );
     const configBefore = fs.readFileSync(path.join(home, "config", "passcontrol", "config"), "utf8");
 
@@ -176,7 +176,7 @@ describe.skipIf(process.platform === "win32" || !hasPython())("passcontrol watch
     const post = (headers) =>
       fetch(`http://127.0.0.1:${port}/api/v1/anthropic/v1/messages`, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${sidecarKey(Buffer.from(secret).toString("base64url"))}`, ...headers },
+        headers: { "content-type": "application/json", authorization: `Bearer ${sidecarKey(passportSecret)}`, ...headers },
         body: JSON.stringify({ model: "claude-haiku-5-5", messages: [{ role: "user", content: "hi" }] }),
       }).then((r) => r.text());
     await post({ "x-claude-code-session-id": "sess-pty-1" });
@@ -184,6 +184,7 @@ describe.skipIf(process.platform === "win32" || !hasPython())("passcontrol watch
     child.stdin.write("go\n");
 
     expect(await said("denied")).toBe("denied");
+    expect(await said("budget")).toBe("budget");
     const resized = await said("resized");
     const mark = Number(resized.split(":")[1]);
     await new Promise((resolve) => child.on("exit", resolve));

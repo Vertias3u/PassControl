@@ -1,7 +1,9 @@
+import { ALGS, ROOT_ALG, decodeCanonical } from "@/cli/pq-core.mjs";
+import { parsePassportId } from "@/lib/crypto/registry";
+
 const GRID_SIZE = 7 as const;
 const HALF_GRID_WIDTH = 4;
-const PUBLIC_KEY_BYTES = 32;
-const PUBLIC_KEY_BASE64URL_LENGTH = 43;
+const PUBLIC_KEY_BYTES = ALGS[ROOT_ALG].publicKeyBytes;
 
 type SigilPalette = Readonly<{
   background: string;
@@ -95,54 +97,6 @@ function neutralSigil(): PassportSigil {
   };
 }
 
-function base64urlValue(code: number): number {
-  if (code >= 65 && code <= 90) return code - 65;
-  if (code >= 97 && code <= 122) return code - 97 + 26;
-  if (code >= 48 && code <= 57) return code - 48 + 52;
-  if (code === 45) return 62;
-  if (code === 95) return 63;
-  return -1;
-}
-
-/**
- * Decode only the canonical, unpadded base64url shape of a raw Ed25519 public
- * key. The length check happens before scanning so malformed legacy or
- * attacker-controlled input cannot make sigil generation do unbounded work.
- */
-function decodePublicKey(passportId: string): Uint8Array | null {
-  if (
-    typeof passportId !== "string" ||
-    passportId.length !== PUBLIC_KEY_BASE64URL_LENGTH
-  ) {
-    return null;
-  }
-
-  const bytes = new Uint8Array(PUBLIC_KEY_BYTES);
-  let buffer = 0;
-  let bits = 0;
-  let byteIndex = 0;
-
-  for (let index = 0; index < PUBLIC_KEY_BASE64URL_LENGTH; index += 1) {
-    const value = base64urlValue(passportId.charCodeAt(index));
-    if (value < 0) return null;
-
-    buffer = (buffer << 6) | value;
-    bits += 6;
-
-    if (bits >= 8) {
-      bits -= 8;
-      if (byteIndex >= PUBLIC_KEY_BYTES) return null;
-      bytes[byteIndex] = (buffer >>> bits) & 0xff;
-      byteIndex += 1;
-      buffer &= (1 << bits) - 1;
-    }
-  }
-
-  // 43 base64url characters encode 32 bytes plus two zero padding bits.
-  if (byteIndex !== PUBLIC_KEY_BYTES || bits !== 2 || buffer !== 0) return null;
-  return bytes;
-}
-
 function seedFromPublicKey(bytes: Uint8Array): number {
   let seed = 0x811c9dc5;
 
@@ -206,11 +160,10 @@ function cellsFromSeed(initialSeed: number): readonly PassportSigilCell[] {
 
 /**
  * Build a deterministic, horizontally mirrored 7×7 sigil from a passport's
- * raw 32-byte Ed25519 public key. Invalid and legacy identifiers share one
- * bounded neutral fallback.
+ * public key. Historical raw public keys retain their original artwork.
  */
 export function createPassportSigil(passportId: string): PassportSigil {
-  const publicKey = decodePublicKey(passportId);
+  const publicKey = parsePassportId(passportId)?.publicKey ?? decodeCanonical(passportId, PUBLIC_KEY_BYTES);
   if (!publicKey) return neutralSigil();
 
   const seed = seedFromPublicKey(publicKey);

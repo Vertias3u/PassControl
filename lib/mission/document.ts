@@ -5,3 +5,6 @@ export interface MissionDocument {
   readonly money: number;
   readonly tools: readonly unknown[];
 }
+
+/** Core has no mission records to classify. */
+export function hasNoPrivateEnvelope(_document: MissionDocument): boolean { return true; }

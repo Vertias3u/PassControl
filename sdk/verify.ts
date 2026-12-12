@@ -1,4 +1,20 @@
-import { validDoorActClaims } from "../cli/door-act.mjs";
+import { authenticatedCutover, verifyArchivedReceipt, type ArchiveEvidence } from "../cli/archive-verification.mjs";
+export type { ArchiveEvidence, ArchiveInclusion } from "../cli/archive-verification.mjs";
+import { stripTrailingSlashes } from "../cli/text-suffix.mjs";
+import { isCheckpointReceiptId, receiptCheckpointFinality, type CheckpointCache, type CheckpointEvidence, type ReceiptFinality } from "../cli/checkpoint-verification.mjs";
+export { CHECKPOINT_TYP, verifyCheckpoint, verifyCheckpointChain } from "../cli/checkpoint-verification.mjs";
+export type { CheckpointCache, CheckpointClaims, CheckpointEvidence, CheckpointInclusion, ReceiptFinality } from "../cli/checkpoint-verification.mjs";
+export { verifyIndexedMerkleProof } from "../cli/indexed-merkle.mjs";
+import { checkDelegationChain, delegationPassHints, type DelegationCheck } from "../cli/delegation.mjs";
+import { publicDirectoryHost, readDirectoryPass } from "./door.js";
+import { evaluateMandateClaims, MANDATE_ACTS, MANDATE_CREDENTIAL_TYP, prepareMandateEvaluation } from "../cli/mandate-credential.mjs";
+import { validReceiptClaims } from "../cli/receipt-claims.mjs";
+import { acceptSignature, acceptCompactSignature, malformedSignatureStep, AGENT_TOKEN_VERSION, CRL_VERSION, MANDATE_VERSION, RECEIPT_VERSION,
+  SESSION_VERSION, STATEMENT_VERSION, type ArtifactPolicy, type ArtifactVersion } from "../cli/artifact-policy.mjs";
+import { DOOR_TOKEN_MAX_CHARS, JWKS_BYTES, JWKS_PATH, fetchPinnedJson, instanceArtifactOrigin, instanceRootOrigin, loopbackInstanceOrigin, readJwks } from "../cli/artifact-jwks.mjs";
+import { decodeCanonical, parsePassId, parsePassportId, ROOT_ALG } from "../cli/pq-core.mjs";
+import { decodePqArtifact, findPinnedRoot, validPqAgentTokenIdentity, instanceCandidates, matchPqSignature, pqSessionReceiptLimit, resolveInstanceRoot } from "../cli/pq-artifact-verification.mjs";
+import { decodeEd25519Signature, verifyEd25519WithCanonicalPublicKey } from "../cli/ed25519-verification.mjs";
 import { DEFAULT_AGENT_ISSUER, AGENT_NOT_PERMISSION, doorOrigin, doorDocument } from "./door.js";
 // Verifying what PassControl signs — from outside PassControl.
 //
@@ -7,19 +23,22 @@ import { DEFAULT_AGENT_ISSUER, AGENT_NOT_PERMISSION, doorOrigin, doorDocument } 
 // offline: no account here, no callback, and it keeps working after the issuing
 // deployment is gone.
 //
-// Dependencies: only @noble/curves + the platform `fetch`. Runs on Node 18+,
-// edge runtimes, and the browser.
-import { ed25519 } from "@noble/curves/ed25519";
+// Runs with platform fetch in Node, edge runtimes and browsers.
 import { sha256 } from "@noble/hashes/sha256";
-import { DOOR_ACT_RECEIPT_VERSION, AGENT_TOKEN_PROTOCOL, RECEIPT_PROTOCOL, SESSION_PROTOCOL, STATEMENT_PROTOCOL } from "../cli/protocols.mjs";
 
 export const RECEIPT_TYP = "passcontrol-receipt+jwt";
 export const AGENT_TOKEN_TYP = "passcontrol-agent+jwt";
 
 /** The newest artifact version this verifier understands. */
-export const SUPPORTED_VER = RECEIPT_PROTOCOL.maximum;
+export const SUPPORTED_VER = RECEIPT_VERSION.max;
 
 export type VerifyFailure =
+  | "lattice_signatures_refused"
+  | "algorithm_downgrade"
+  | "root_not_pinned"
+  | "archive_proof_required"
+  | "archive_unavailable"
+  | "legacy_after_cutover"
   | "claims"
   | "malformed"
   | "untrusted_issuer"
@@ -34,6 +53,9 @@ export type VerifyFailure =
   | "status_unavailable";
 
 export type VerifyResult<T> = { ok: true; claims: T } | { ok: false; reason: VerifyFailure };
+export type ReceiptVerifyResult =
+  | { ok: true; claims: ReceiptClaims; finality?: ReceiptFinality }
+  | { ok: false; reason: VerifyFailure };
 
 /**
  * The checks this verifier runs, in the order it runs them. Exposed so a UI can
@@ -70,6 +92,7 @@ export interface ReceiptClaims {
     | { kind: "door_act" }
     | { kind: "direct_key"; kid: string; use: string }
     | { kind: "passport_proof_per_request" }
+    | { kind: "passport"; prf?: true }
     // ver 3: a WORKER acting under a signed delegation from the agent. `sub` is the
     // root passport; `act` is the worker's key; `ch` commits to the chain
     // (verifyDelegationChain checks a chain you hold against it).
@@ -154,6 +177,7 @@ export interface MandateReference { id: string; hash: string }
 export interface AgentTokenClaims {
   sandbox?: { approval: string };
   mnd?: MandateReference;
+  pid?: string | null;
   iss: string;
   sub: string;
   aud: string;
@@ -166,7 +190,7 @@ export interface AgentTokenClaims {
   [claim: string]: unknown;
 }
 
-export interface VerifyOptions {
+export interface VerifyOptions extends ArtifactPolicy {
   /**
    * Origins whose signatures this verifier accepts. REQUIRED, with no default,
    * ever — a verifier that trusts whatever issuer the token names is not
@@ -174,8 +198,14 @@ export interface VerifyOptions {
    */
   trustedIssuers: string[];
   fetch?: typeof fetch;
+  /** Supply saved evidence or disable the default online v6 inclusion lookup. */
+  checkpoint?: CheckpointEvidence | false;
+  /** Saved archive seal and proof for a legacy historical artifact under requirePostQuantum. */
+  archive?: ArchiveEvidence;
   /** Cache of issuer origin -> JWK Set, reused across calls. */
   jwksCache?: Map<string, PublicJwk[]>;
+  /** Cache of verified online checkpoints, reused across calls. Defaults to sharing the JWKS cache lifetime. */
+  checkpointCache?: CheckpointCache;
   /**
    * Called as each check resolves, in order, stopping at the first failure.
    *
@@ -191,8 +221,11 @@ export interface VerifyOptions {
 
 export interface PublicJwk {
   kty: string;
-  crv: string;
-  x: string;
+  crv?: string;
+  x?: string;
+  pub?: string;
+  pc_use?: string;
+  pc_cert?: string;
   alg?: string;
   use?: string;
   kid?: string;
@@ -217,14 +250,15 @@ const utf8 = (s: string) => new TextEncoder().encode(s);
  * A trailing slash is the one normalisation worth allowing.
  */
 export function matchesIssuer(iss: string, trusted: string[]): boolean {
-  const strip = (v: string) => v.replace(/\/+$/, "");
-  return trusted.some((candidate) => strip(candidate) === strip(iss));
+  const issuer = stripTrailingSlashes(iss);
+  return trusted.some((candidate) => stripTrailingSlashes(candidate) === issuer);
 }
 
 async function loadJwks(
   issuer: string,
   options: VerifyOptions,
-  revalidate = false
+  revalidate = false,
+  pinned = false
 ): Promise<PublicJwk[] | null> {
   if (!revalidate) {
     const cached = options.jwksCache?.get(issuer);
@@ -233,14 +267,16 @@ async function loadJwks(
 
   const fetchImpl = options.fetch ?? fetch;
   try {
-    // `no-cache` means "revalidate with the origin", not "do not cache" — an
-    // unchanged key set still answers 304, so the retry below is cheap.
-    const res = await fetchImpl(
-      new URL("/.well-known/jwks.json", issuer).toString(),
-      revalidate ? { cache: "no-cache" } : undefined
-    );
-    if (!res.ok) return null;
-    const body = (await res.json()) as { keys?: PublicJwk[] };
+    const url = new URL(JWKS_PATH, issuer).toString();
+    let body: { keys?: PublicJwk[] } | null;
+    if (pinned) {
+      body = await fetchPinnedJson(url, fetchImpl, revalidate) as typeof body;
+      if (!Array.isArray(body?.keys)) return null;
+    } else {
+      const res = await fetchImpl(url, revalidate ? { cache: "no-cache" } : undefined);
+      if (!res.ok) return null;
+      body = await readJwks(res);
+    }
     const keys = Array.isArray(body?.keys) ? body.keys : [];
     options.jwksCache?.set(issuer, keys);
     return keys;
@@ -255,6 +291,8 @@ const selectCandidates = (keys: PublicJwk[], kid?: string): PublicJwk[] =>
       key?.kty === "OKP" &&
       key?.crv === "Ed25519" &&
       typeof key.x === "string" &&
+      (key.alg === undefined || key.alg === "EdDSA") &&
+      (key.use === undefined || key.use === "sig") &&
       (!kid || !key.kid || key.kid === kid)
   );
 
@@ -284,28 +322,16 @@ function tracer(onStep: VerifyOptions["onStep"]) {
   };
 }
 
-/**
- * Which claim carries the artifact's version, and the newest value understood.
- *
- * Receipts version themselves with `ver`; statements use `v` and have their own
- * version line entirely. Without this parameter a statement would flow through
- * the receipt's gate, find no `ver`, read as version 0 and be accepted whatever
- * it claimed — so a future statement v2 would pass a v1 verifier silently. That
- * is the exact forward-compatibility failure SUPPORTED_VER exists to prevent.
- *
- * The default reproduces the receipt behaviour byte for byte, so the
- * verifyReceipt call site is unchanged.
- */
-interface VersionGate {
-  claim: "ver" | "v";
-  max: number;
+interface StrictIssuer {
+  origins: (string | null)[];
 }
-
-async function verifySigned<T extends { iss?: unknown; ver?: unknown; v?: unknown }>(
+async function verifySigned<T extends { iss?: unknown }>(
   token: string,
   typ: string,
   options: VerifyOptions,
-  version: VersionGate = { claim: "ver", max: SUPPORTED_VER }
+  version: ArtifactVersion = RECEIPT_VERSION,
+  strict?: StrictIssuer,
+  validClaims?: (claims: T) => boolean,
 ): Promise<VerifyResult<T>> {
   const trace = tracer(options.onStep);
 
@@ -316,12 +342,14 @@ async function verifySigned<T extends { iss?: unknown; ver?: unknown; v?: unknow
     return { ok: false, reason };
   };
 
+  if (typeof token !== "string") return fail("parse", "malformed");
   const parts = token.split(".");
-  if (parts.length !== 3) return fail("parse", "malformed");
+  if (parts.length !== 3 || (strict && !parts.every(part => /^[A-Za-z0-9_-]+$/.test(part)))) return fail("parse", "malformed");
   const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
-  if (!headerPart || !payloadPart || !signaturePart) return fail("parse", "malformed");
+  if (!headerPart || !payloadPart || !signaturePart || (strict && !decodeCanonical(signaturePart)))
+    return fail("parse", "malformed");
 
-  let header: { alg?: string; typ?: string; kid?: string };
+  let header: { alg?: string; typ?: string; kid?: string; crit?: unknown; b64?: unknown };
   let claims: T;
   try {
     header = JSON.parse(new TextDecoder().decode(b64urlToBytes(headerPart)));
@@ -329,69 +357,99 @@ async function verifySigned<T extends { iss?: unknown; ver?: unknown; v?: unknow
   } catch {
     return fail("parse", "malformed");
   }
+  if (header === null || typeof header !== "object" || Array.isArray(header) ||
+      claims === null || typeof claims !== "object" || Array.isArray(claims)) {
+    return fail("parse", "malformed");
+  }
+  const record = claims as Record<string, unknown>;
+  const rule = acceptCompactSignature(header, record, version, { ...options, strictCutover: true });
+  if (rule === "lattice_signatures_refused") return fail("algorithm", rule);
+  const needsArchive = rule === "archive_proof_required" && version.legacyLifetime === undefined;
+  const pq = !rule && header.alg !== "EdDSA";
+  if (pq && !decodePqArtifact(parts)) return fail("parse", "malformed");
+  const edSignature = strict && !rule && !pq ? decodeEd25519Signature(signaturePart) : undefined;
+  if (edSignature === null) return fail("parse", "malformed");
   trace("parse", true);
-
-  // EdDSA is pinned, never read from the token. A verifier that dispatches on
-  // the token's own `alg` accepts alg:"none", and accepts an HS256 MAC computed
-  // over the public key it just fetched from the JWKS — the key material is
-  // public, so the "secret" is known to the attacker. That single mistake turns
-  // this whole mechanism into decoration.
-  if (header.alg !== "EdDSA") return fail("algorithm", "bad_signature");
+  // Preserve the trace's ordering while deriving both gates from the same rule.
+  if (rule === "bad_signature" ||
+      (rule === "malformed" && malformedSignatureStep(header, record, version) === "algorithm"))
+    return fail("algorithm", rule);
   trace("algorithm", true);
 
-  // RFC 8725 explicit typing: a historical receipt must never satisfy a live
-  // authentication decision, and both are signed by the same key.
   if (header.typ !== typ) return fail("type", "wrong_type");
   trace("type", true);
 
-  const iss = typeof claims.iss === "string" ? claims.iss : "";
-  if (!iss || !matchesIssuer(iss, options.trustedIssuers)) {
-    return fail("issuer", "untrusted_issuer");
-  }
+  const rawIssuer = typeof claims.iss === "string" ? claims.iss : "";
+  const strictOrigin = pq ? instanceArtifactOrigin : doorOrigin;
+  const rootOriginRequired = pq || needsArchive;
+  const iss = strict ? strictOrigin(rawIssuer) : rootOriginRequired ? instanceRootOrigin(rawIssuer) : rawIssuer;
+  if (!iss) return fail("issuer", "untrusted_issuer");
+  const trusted = strict ? strict.origins.includes(iss)
+    : rootOriginRequired && iss.startsWith("http://")
+      ? options.trustedIssuers.some(value => loopbackInstanceOrigin(value) === iss)
+      : matchesIssuer(rawIssuer, options.trustedIssuers);
+  if (!trusted) return fail("issuer", "untrusted_issuer");
+  const pinnedRoot = pq ? findPinnedRoot(options.pinnedRoots, iss) : undefined;
+  if (pinnedRoot && (pinnedRoot.pin === null || (pinnedRoot.pin === undefined && options.trustOnFirstUse !== true)))
+    return fail("issuer", "root_not_pinned");
   trace("issuer", true);
-
-  // Additive-only versioning: a NEWER artifact than we understand is refused
-  // (it may rely on a claim we would ignore), but unknown claims within a
-  // supported version are fine — that is what lets the issuer add a field
-  // without invalidating verifiers already in the field.
-  const declared = (claims as Record<string, unknown>)[version.claim];
-  const ver = typeof declared === "number" ? declared : 0;
-  if (ver > version.max) return fail("version", "unsupported_version");
+  if (rule && (!needsArchive || !findPinnedRoot(options.pinnedRoots, iss).pin)) return fail("version", rule);
   trace("version", true);
 
-  const keys = await loadJwks(iss, options);
+  if (strict && (typeof header.kid !== "string" || !header.kid)) return fail("key", "unknown_key");
+  const trustOptions = options;
+  if (strict) options = { ...options, fetch: pinnedJwksFetch(iss, options.fetch ?? fetch) };
+
+  const pinnedJwks = needsArchive || (!strict && pq && iss.startsWith("http://"));
+  let keys = await loadJwks(iss, options, false, pinnedJwks);
   if (!keys) return fail("jwks", "jwks_unreachable");
   trace("jwks", true);
 
-  let candidates = selectCandidates(keys, header.kid);
-  if (candidates.length === 0) {
-    // Before saying an issuer does not publish this key — which is presented as
-    // a forgery — go back to the origin once, bypassing any HTTP cache. The
-    // JWKS ships `max-age=300, stale-while-revalidate=86400`, so a browser can
-    // hold a key list a day old; across a key rotation that list is missing the
-    // NEW key, and a genuine receipt signed minutes ago resolves to unknown_key.
-    // (INSTANCE_SIGNING_KEY_PREV keeps OLD keys published for the reverse case.)
-    // The retry is the price of an accusation, not of verification: it only runs
-    // on the path that was about to make one, and an unchanged key set answers
-    // 304. If it fails we keep `unknown_key` — we did reach the issuer and did
-    // read a key list, so "could not reach" would misdescribe what happened.
-    const fresh = await loadJwks(iss, options, true);
-    if (fresh) candidates = selectCandidates(fresh, header.kid);
+  const select = async (keys: PublicJwk[]) => {
+    if (!pq) return { candidates: selectCandidates(keys, header.kid) };
+    const root = await resolveInstanceRoot(iss, keys, trustOptions, pinnedRoot);
+    if (!root.ok) return { candidates: [], reason: root.reason };
+    return { candidates: instanceCandidates(keys, header, { ...root, issuer: iss, at: record.iat as number }) };
+  };
+  let selection = await select(keys);
+  if (selection.candidates.length === 0 && (!selection.reason || selection.reason === "unknown_key")) {
+    const fresh = await loadJwks(iss, options, true, pinnedJwks);
+    if (fresh) {
+      keys = fresh;
+      selection = await select(fresh);
+    }
   }
-  if (candidates.length === 0) return fail("key", "unknown_key");
+  const { candidates, reason } = selection;
+  if (candidates.length === 0) return fail("key", reason ?? "unknown_key");
   trace("key", true);
 
-  const signature = b64urlToBytes(signaturePart);
+  const finish = async (): Promise<VerifyResult<T>> => {
+    if ((validClaims && !validClaims(claims)) ||
+        (typ === AGENT_TOKEN_TYP && pq && !validPqAgentTokenIdentity(record, header.alg))) {
+      return fail("signature", "claims");
+    }
+    if (header.alg === "EdDSA" && !needsArchive) {
+      const archive = await authenticatedCutover(iss, keys, trustOptions);
+      if (!archive.ok) return fail("signature", archive.reason);
+      const { cutover } = archive;
+      if (cutover !== undefined && acceptCompactSignature(header, record, version, { cutover }) === "legacy_after_cutover") {
+        return fail("signature", "legacy_after_cutover");
+      }
+    }
+    if (needsArchive && !await verifyArchivedReceipt(token, record, header.kid, keys, trustOptions))
+      return fail("signature", "archive_proof_required");
+    trace("signature", true);
+    return { ok: true, claims };
+  };
+  if (pq) {
+    const failure = matchPqSignature(parts, header.alg!, candidates);
+    return failure ? fail("signature", failure) : finish();
+  }
+  const signature = edSignature ?? decodeEd25519Signature(signaturePart);
+  if (!signature) return fail("signature", "malformed");
   const signed = utf8(`${headerPart}.${payloadPart}`);
   for (const key of candidates) {
-    try {
-      if (ed25519.verify(signature, signed, b64urlToBytes(key.x))) {
-        trace("signature", true);
-        return { ok: true, claims };
-      }
-    } catch {
-      // Try the next key; a malformed JWK entry must not abort verification.
-    }
+    if (verifyEd25519WithCanonicalPublicKey(signature, signed, key.x!)) return finish();
   }
   return fail("signature", "bad_signature");
 }
@@ -412,38 +470,22 @@ async function verifySigned<T extends { iss?: unknown; ver?: unknown; v?: unknow
 export async function verifyReceipt(
   jws: string,
   options: VerifyOptions
-): Promise<VerifyResult<ReceiptClaims>> {
-  const result = await verifySigned<ReceiptClaims>(jws, RECEIPT_TYP, options);
-  if (result.ok && result.claims.ver === 4 && !validGatewayEndingClaims(result.claims)) {
-    return { ok: false, reason: "claims" };
-  }
-  if (result.ok && ((result.claims.ver === DOOR_ACT_RECEIPT_VERSION && !validDoorActClaims(result.claims)) ||
-    (result.claims.ver !== DOOR_ACT_RECEIPT_VERSION && result.claims.auth?.kind === "door_act"))) return {ok:false,reason:"claims"};
-  return result;
-}
-
-// v4 changes WHO acted. Reject contradictory identity evidence even when signed.
-// Keep in sync with the standalone CLI verifier.
-function validGatewayEndingClaims(c: Record<string, unknown>): boolean {
-  const auth = c.auth as Record<string, unknown> | null | undefined;
-  const end = c.end as Record<string, unknown> | null | undefined;
-  return c.sub === "gateway" &&
-    !["vjti", "act", "passportId", "visaJti", "agentAccessKeyId", "credentialUseId"].some((key) => key in c) &&
-    !!auth && typeof auth === "object" && !Array.isArray(auth) && auth.kind === "gateway_ending" &&
-    !["act", "kid", "use", "dlg", "dep", "ch", "prf"].some((key) => key in auth) &&
-    !!end && !Array.isArray(end) &&
-    typeof end.thg === "string" && end.thg.length > 0 &&
-    typeof end.knd === "string" && end.knd.length > 0 &&
-    ["kill_switch", "session", "service", "mission_end", "budget_pause"].includes(end.trg as string) &&
-    Number.isSafeInteger(end.sat) && (end.sat as number) >= 0;
+): Promise<ReceiptVerifyResult> {
+  const trust = options.checkpoint === false ? options : { ...options, jwksCache: options.jwksCache ?? new Map() };
+  const result = await verifySigned<ReceiptClaims>(jws, RECEIPT_TYP, trust, RECEIPT_VERSION, undefined, validReceiptClaims);
+  if (!result.ok) return result;
+  if (result.claims.ver !== 6) return options.requirePostQuantum ? { ...result, finality: "pq_final" } : result;
+  if (options.checkpoint === false) return result;
+  if (!isCheckpointReceiptId(result.claims.jti)) return { ...result, finality: "unverified" };
+  return { ...result, finality: await receiptCheckpointFinality(jws, result.claims, trust) };
 }
 
 // ── Signed spend statements ────────────────────────────────────────────────
 
 export const STATEMENT_TYP = "passcontrol-statement+jws";
 
-/** The newest statement version this verifier understands. See STATEMENT_PROTOCOL. */
-export const STATEMENT_SUPPORTED_VER = STATEMENT_PROTOCOL.maximum;
+/** The newest statement version this verifier understands. */
+export const STATEMENT_SUPPORTED_VER = STATEMENT_VERSION.max;
 
 /** One agent's slice of a statement. `agid` is null for a deleted agent. */
 export interface StatementAgentSubtotal {
@@ -503,10 +545,7 @@ export function verifyStatement(
   jws: string,
   options: VerifyOptions
 ): Promise<VerifyResult<StatementClaims>> {
-  return verifySigned<StatementClaims>(jws, STATEMENT_TYP, options, {
-    claim: "v",
-    max: STATEMENT_SUPPORTED_VER,
-  });
+  return verifySigned<StatementClaims>(jws, STATEMENT_TYP, options, STATEMENT_VERSION);
 }
 
 /**
@@ -565,8 +604,8 @@ export function verifyInclusion(
 
 export const SESSION_TYP = "passcontrol-session+jws";
 
-/** The newest session-seal version this verifier understands. See SESSION_PROTOCOL. */
-export const SESSION_SUPPORTED_VER = SESSION_PROTOCOL.maximum;
+/** The newest session-seal version this verifier understands. */
+export const SESSION_SUPPORTED_VER = SESSION_VERSION.max;
 
 /** One node of a session's agent tree. `agt: null` is the main agent; `par: null` is "spawned by the main agent". */
 export interface SessionTreeNode {
@@ -774,17 +813,17 @@ export async function verifySession(input: SessionBundle, options: VerifyOptions
     otherSessions: 0,
   };
 
-  const sealed = await verifySigned<SessionClaims>(String(input?.seal ?? ""), SESSION_TYP, { ...options, jwksCache }, {
-    claim: "v",
-    max: SESSION_SUPPORTED_VER,
-  });
+  const seal = String(input?.seal ?? "");
+  const sealed = await verifySigned<SessionClaims>(seal, SESSION_TYP, { ...options, jwksCache }, SESSION_VERSION);
   if (!sealed.ok) return { ...result, reason: sealed.reason };
   const claims = sealed.claims;
   result.claims = claims;
   result.checks.signature = true;
 
   const bundle = Array.isArray(input?.bundle) && input.bundle.every((j) => typeof j === "string") ? input.bundle : null;
-  if (!bundle) return { ...result, reason: "malformed_bundle", checks: { ...result.checks, bundle: false } };
+  const pqHeader = claims.v === SESSION_VERSION.max ? decodePqArtifact(seal.split("."))?.header : undefined;
+  if (!bundle || (pqHeader && bundle.length > pqSessionReceiptLimit(pqHeader.alg)))
+    return { ...result, reason: "malformed_bundle", checks: { ...result.checks, bundle: false } };
 
   // 2. The root and every total, recomputed from the bundle.
   const decoded = bundle.map(decodePayload);
@@ -799,7 +838,7 @@ export async function verifySession(input: SessionBundle, options: VerifyOptions
 
   // 3. Every receipt verifies, and belongs to this session, agent and window.
   // Traced steps describe the seal only; the receipts are checked untraced.
-  const receiptOptions: VerifyOptions = { ...options, jwksCache, onStep: undefined };
+  const receiptOptions: VerifyOptions = { ...options, jwksCache, onStep: undefined, checkpoint: false };
   const seen = new Set<string>();
   for (let index = 0; index < bundle.length; index++) {
     const id = orNull(decoded[index]?.jti);
@@ -873,7 +912,7 @@ export async function verifyAgentToken(
 ): Promise<VerifyResult<AgentTokenClaims>> {
   if (!options.audience) return { ok: false, reason: "wrong_audience" };
 
-  const result = await verifySigned<AgentTokenClaims>(token, AGENT_TOKEN_TYP, options);
+  const result = await verifySigned<AgentTokenClaims>(token, AGENT_TOKEN_TYP, options, AGENT_TOKEN_VERSION);
   if (!result.ok) return result;
 
   const claims = result.claims;
@@ -915,8 +954,110 @@ async function passportStatus(
 }
 
 export { DEFAULT_AGENT_ISSUER } from "./door.js";
-const JWKS_BYTES = 65_536;
 const REVOCATION_BYTES = 1_048_576;
+const PASS_REVOCATIONS_VERSION = { claim: "v", max: 1 } as const;
+
+function freshRevocationTime(iat: number, maxAgeSeconds: number): boolean {
+  const now = Math.floor(Date.now() / 1000);
+  return iat <= now && now - iat <= maxAgeSeconds;
+}
+
+function revocationInstant(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+async function checkPassRevocation(input: {
+  issuer: string; passport: string; pid: string; created: number; freshness: number;
+  transport: typeof fetch; verifyOptions: VerifyOptions; revalidate?: true;
+}): Promise<"revocation_unavailable" | "stale_revocations" | "revoked" | null> {
+  const { issuer, passport, pid, created, freshness, transport, verifyOptions } = input;
+  let wire: string;
+  try {
+    wire = await doorDocument(`${issuer}/agents/${passport}/revocations`, transport, REVOCATION_BYTES,
+      input.revalidate ? { revalidate: true } : undefined);
+  } catch {
+    return "revocation_unavailable";
+  }
+  const result = await verifySigned<{ iss: string; sub: string; fmt: string; iat: number;
+    passes: { pid: string; revokedAt: string; notValidAfter: string }[] }>(
+    wire, "passcontrol-pass-revocations+jws", verifyOptions, PASS_REVOCATIONS_VERSION, { origins: [issuer] },
+  );
+  if (!result.ok) return "revocation_unavailable";
+  const list = result.claims;
+  if (list.fmt !== "passcontrol.pass-revocations" || list.sub !== passport ||
+    !Number.isSafeInteger(list.iat) || !Array.isArray(list.passes) ||
+    !list.passes.every(e => e && parsePassId(e.pid) && revocationInstant(e.revokedAt) && revocationInstant(e.notValidAfter))) {
+    return "revocation_unavailable";
+  }
+  if (!freshRevocationTime(list.iat, freshness)) return "stale_revocations";
+  return list.passes.some(e => e.pid === pid && created * 1000 >= Date.parse(e.revokedAt)) ? "revoked" : null;
+}
+
+/** Check the passport CRL and, for pass-signed artifacts, the signed pass list. */
+export async function checkArtifactPassRevocations(input: {
+  issuer: string; passport: string; pid?: string; created: number; freshness: number;
+  transport: typeof fetch; policy: ArtifactPolicy;
+}): Promise<"revocation_unavailable" | "stale_revocations" | "revoked" | null> {
+  const { issuer, passport, created, freshness, transport, policy } = input;
+  const verifyOptions: VerifyOptions = { ...policy, trustedIssuers: [], fetch: transport, jwksCache: new Map() };
+  let wire: string;
+  try {
+    wire = await doorDocument(`${issuer}/.well-known/passport-revocations`, transport, REVOCATION_BYTES, { revalidate: true });
+  } catch {
+    return "revocation_unavailable";
+  }
+  const result = await verifySigned<{ iss: string; fmt: string; v: number; iat: number;
+    passRevocations: string; entries: { id: string; notValidAfter: string }[] }>(
+    wire, "passcontrol-crl+jws", verifyOptions, CRL_VERSION, { origins: [issuer] },
+  );
+  if (!result.ok) return "revocation_unavailable";
+  const list = result.claims;
+  if (list.fmt !== "passcontrol.revocations" || list.v !== CRL_VERSION.max ||
+      list.passRevocations !== `${issuer}/agents/{passport}/revocations` ||
+      !Number.isSafeInteger(list.iat) || !Array.isArray(list.entries) ||
+      !list.entries.every(entry => entry && typeof entry.id === "string" && revocationInstant(entry.notValidAfter))) {
+    return "revocation_unavailable";
+  }
+  if (!freshRevocationTime(list.iat, freshness)) return "stale_revocations";
+  if (list.entries.some(entry => entry.id === passport && created * 1000 >= Date.parse(entry.notValidAfter))) return "revoked";
+  return input.pid ? checkPassRevocation({ ...input, pid: input.pid, verifyOptions, revalidate: true }) : null;
+}
+
+/**
+ * Verify a PQ chain with certificates and signed revocation evidence from its
+ * configured issuer. Set nowSeconds to null when checking a historical chain.
+ */
+export async function verifyDelegationChainFromDirectory(
+  input: { chain: unknown; rootPassportId: string; issuer: string; nowSeconds?: number | null },
+  options: ArtifactPolicy & { fetch?: typeof fetch; revocation?: { maxAgeSeconds: number } } = {},
+): Promise<DelegationCheck | { ok: false; reason: "directory_unavailable" | "revocation_unavailable" | "stale_revocations" | "revoked" }> {
+  const issuer = doorOrigin(input.issuer);
+  const freshness = options.revocation?.maxAgeSeconds ?? 300;
+  if (!issuer || !publicDirectoryHost(new URL(issuer).hostname) || !Number.isFinite(freshness) || freshness <= 0) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (parsePassportId(input.rootPassportId)?.alg !== ROOT_ALG) return { ok: false, reason: "malformed" };
+  const rootMode = acceptSignature({ artifact: "delegation_link", alg: ROOT_ALG }) === null;
+  const hints = rootMode ? [] : delegationPassHints(input.chain);
+  if (!hints || (!rootMode && hints[0]?.iss !== input.rootPassportId)) return { ok: false, reason: "malformed" };
+  const transport = options.fetch ?? fetch;
+  let passes;
+  try {
+    passes = new Map(await Promise.all(hints.map(async ({ iss, pid }) =>
+      [pid, await readDirectoryPass(issuer, iss, pid, transport)] as const)));
+  } catch {
+    return { ok: false, reason: "directory_unavailable" };
+  }
+  const checked = checkDelegationChain({ ...input, audience: issuer, passes, policy: options });
+  if (!checked.ok) return checked;
+  for (const link of checked.links) {
+    const reason = await checkArtifactPassRevocations({
+      issuer, passport: link.iss, pid: link.pid, created: link.iat, freshness, transport, policy: options,
+    });
+    if (reason) return { ok: false, reason };
+  }
+  return checked;
+}
 
 /**
  * The SDK signature verifier's transport for a door decision: bounded, pinned to
@@ -925,21 +1066,21 @@ const REVOCATION_BYTES = 1_048_576;
  * identity or mandate decision. Shared by verifyAgent and evaluateMandateCredential.
  */
 function pinnedJwksFetch(issuer: string, transport: typeof fetch): typeof fetch {
-  return async (input) => {
+  return async (input, init) => {
     const url = String(input);
-    if (url !== `${issuer}/.well-known/jwks.json`) throw new Error("untrusted key URL");
-    const document = JSON.parse(await doorDocument(url, transport, JWKS_BYTES));
+    if (url !== issuer + JWKS_PATH) throw new Error("untrusted key URL");
+    const revalidate = init?.cache === "no-cache" ? { revalidate: true as const } : undefined;
+    const document = JSON.parse(await doorDocument(url, transport, JWKS_BYTES, revalidate));
     if (!Array.isArray(document?.keys)) throw new Error("invalid JWKS");
-    const keys = document.keys.filter((key: PublicJwk) => key && typeof key.kid === "string" && key.kid &&
-      (!key.alg || key.alg === "EdDSA") && (!key.use || key.use === "sig"));
+    const keys = document.keys.filter((key: PublicJwk) => key && typeof key.kid === "string" && key.kid);
     return new Response(JSON.stringify({ keys }));
   };
 }
 
 type DoorOwner = NonNullable<AgentTokenClaims["own"]>;
-export interface VerifyAgentOptions {
+export interface VerifyAgentOptions extends ArtifactPolicy {
   audience: string;
-  /** Replaces the default trust set. Only bare HTTPS ASCII origins are accepted. */
+  /** Replaces the default trust set. PQ issuers may also use a bare HTTP loopback origin. */
   trustedIssuers?: string[];
   /** Maximum time since issuance, in seconds. Default: 300. */
   maxAgeSeconds?: number;
@@ -961,32 +1102,21 @@ export async function verifyAgent(token: string, options: VerifyAgentOptions): P
   const freshness = options.revocation?.maxAgeSeconds;
   if (!options.audience || !Number.isFinite(maxAge) || maxAge <= 0 ||
     (options.revocation && (!Number.isFinite(freshness) || freshness! <= 0))) return { ok: false, reason: "invalid_options" };
-  if (typeof token !== "string" || token.length > JWKS_BYTES) return { ok: false, reason: "malformed" };
-  const parts = token.split(".");
-  let header: Record<string, unknown>;
-  let unsigned: Record<string, unknown>;
-  try {
-    if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))) throw new Error("compact JWS required");
-    if (b64urlToBytes(parts[2]!).length !== 64) throw new Error("Ed25519 signature required");
-    header = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0]!)));
-    unsigned = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1]!)));
-    if (!header || typeof header !== "object" || Array.isArray(header) || !unsigned || typeof unsigned !== "object" || Array.isArray(unsigned)) throw new Error("object required");
-  } catch { return { ok: false, reason: "malformed" }; }
-  const issuer = doorOrigin(unsigned.iss);
-  const trusted = (options.trustedIssuers ?? [DEFAULT_AGENT_ISSUER]).map(doorOrigin);
-  if (!issuer || !trusted.includes(issuer)) return { ok: false, reason: "untrusted_issuer" };
-  if (header.alg !== "EdDSA" || header.crit !== undefined || header.b64 !== undefined) return { ok: false, reason: "bad_signature" };
-  if (typeof header.kid !== "string" || !header.kid) return { ok: false, reason: "unknown_key" };
+  if (typeof token !== "string" || token.length > DOOR_TOKEN_MAX_CHARS) return { ok: false, reason: "malformed" };
   const transport = options.fetch ?? fetch;
-  const verifyOptions: VerifyOptions = { trustedIssuers: [unsigned.iss as string], fetch: pinnedJwksFetch(issuer, transport) };
-  const verified = await verifySigned<AgentTokenClaims>(token, AGENT_TOKEN_TYP, verifyOptions, { claim: "ver", max: AGENT_TOKEN_PROTOCOL.maximum });
+  const origins = (options.trustedIssuers ?? [DEFAULT_AGENT_ISSUER]).map(instanceArtifactOrigin);
+  const verifyOptions: VerifyOptions = { ...options, trustedIssuers: [], jwksCache: new Map() };
+  const verified = await verifySigned<AgentTokenClaims>(token, AGENT_TOKEN_TYP, verifyOptions, AGENT_TOKEN_VERSION, { origins });
   if (!verified.ok) return verified;
   const c = verified.claims;
+  const issuer = instanceArtifactOrigin(c.iss)!;
   const now = Math.floor(Date.now() / 1000);
   if (c.aud !== options.audience) return { ok: false, reason: "wrong_audience" };
   if (!Number.isSafeInteger(c.iat) || !Number.isSafeInteger(c.exp) || c.exp <= c.iat ||
     typeof c.sub !== "string" || !c.sub || typeof c.agid !== "string" || !c.agid || typeof c.jti !== "string" || !c.jti ||
-    c.ver !== AGENT_TOKEN_PROTOCOL.maximum || (c.nbf !== undefined && !Number.isSafeInteger(c.nbf))) return { ok: false, reason: "claims" };
+    (c.nbf !== undefined && !Number.isSafeInteger(c.nbf)) ||
+    (c.ver !== AGENT_TOKEN_VERSION.max && c.pid != null))
+    return { ok: false, reason: "claims" };
   if (c.exp <= now) return { ok: false, reason: "expired" };
   if (c.iat > now || (typeof c.nbf === "number" && c.nbf > now)) return { ok: false, reason: "not_yet_valid" };
   if (now - c.iat > maxAge) return { ok: false, reason: "too_old" };
@@ -1004,27 +1134,34 @@ export async function verifyAgent(token: string, options: VerifyAgentOptions): P
     let list: string;
     try { list = await doorDocument(`${issuer}/.well-known/passport-revocations`, transport, REVOCATION_BYTES); }
     catch { return { ok: false, reason: "revocation_unavailable" }; }
-    try {
-      const parts = list.split(".");
-      if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))) throw new Error("malformed list");
-      if (b64urlToBytes(parts[2]!).length !== 64) throw new Error("Ed25519 signature required");
-      const head = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0]!)));
-      const body = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1]!)));
-      if (!head || typeof head.kid !== "string" || !head.kid || head.crit !== undefined || head.b64 !== undefined ||
-        !body || typeof body !== "object" || Array.isArray(body)) throw new Error("malformed list");
-    } catch { return { ok: false, reason: "revocation_unavailable" }; }
-    // Same signature checks and key cache as the token, with a separate type
-    // and version gate. An agent token can never masquerade as a list.
-    const result = await verifySigned<{ iss: string; iat: number; fmt: string; v: number; entries: { id: string; notValidAfter: string }[] }>(
-      list, "passcontrol-crl+jws", verifyOptions, { claim: "v", max: 1 });
-    if (!result.ok) return { ok: false, reason: "revocation_unavailable" };
+    let invalidVersionPair = false;
+    const result = await verifySigned<{ iss: string; iat: number; fmt: string; v: number;
+      entries: { id: string; notValidAfter: string }[]; passRevocations?: string }>(
+      list, "passcontrol-crl+jws", {
+        ...verifyOptions,
+        onStep: ({ ok, step }) => { invalidVersionPair ||= !ok && (step === "algorithm" || step === "version"); },
+      }, CRL_VERSION, { origins: [issuer] });
+    if (!result.ok) {
+      return (invalidVersionPair && result.reason !== "bad_signature") || result.reason === "root_not_pinned"
+        ? result : { ok: false, reason: "revocation_unavailable" };
+    }
     const crl = result.claims;
-    if (doorOrigin(crl.iss) !== issuer || crl.fmt !== "passcontrol.revocations" || crl.v !== 1 ||
-      !Number.isSafeInteger(crl.iat) || !Array.isArray(crl.entries) || crl.entries.some((e) =>
-        !e || typeof e.id !== "string" || typeof e.notValidAfter !== "string" || !Number.isFinite(Date.parse(e.notValidAfter)))) return { ok: false, reason: "revocation_unavailable" };
-    const listNow = Math.floor(Date.now() / 1000);
-    if (crl.iat > listNow || listNow - crl.iat > freshness!) return { ok: false, reason: "stale_revocations" };
+    const validEntry = (e: { id: string; notValidAfter: string }) =>
+      !!e && typeof e.id === "string" && revocationInstant(e.notValidAfter);
+    if (crl.fmt !== "passcontrol.revocations" || !Number.isSafeInteger(crl.iat) ||
+      !Array.isArray(crl.entries) || !crl.entries.every(validEntry) ||
+      (crl.v === CRL_VERSION.max && crl.passRevocations !== `${issuer}/agents/{passport}/revocations`)) {
+      return { ok: false, reason: "revocation_unavailable" };
+    }
+    if (!freshRevocationTime(crl.iat, freshness!)) return { ok: false, reason: "stale_revocations" };
     if (crl.entries.some((e) => e.id === c.sub && Date.parse(e.notValidAfter) < Date.now())) return { ok: false, reason: "revoked" };
+    if (c.ver === AGENT_TOKEN_VERSION.max && c.pid != null) {
+      if (crl.v !== CRL_VERSION.max) return { ok: false, reason: "revocation_unavailable" };
+      const reason = await checkPassRevocation({
+        issuer, passport: c.sub, pid: c.pid, created: c.iat, freshness: freshness!, transport, verifyOptions,
+      });
+      if (reason) return { ok: false, reason };
+    }
   }
   return { ok: true, ...(c.sandbox ? { sandbox: c.sandbox } : {}), passport: c.sub, ...(c.mnd ? { mnd: c.mnd } : {}), owner, tier: owner?.tier ?? "unverified", issuer, notPermission: AGENT_NOT_PERMISSION };
 }
@@ -1043,13 +1180,10 @@ export type { CheckMandateOptions, CheckMandateResult, MandateAnswer } from './c
 // lib/mandate/check.ts branch for branch on what a credential can see; the tie
 // test compares the two on generated cases so they cannot drift apart.
 
-export const MANDATE_CREDENTIAL_TYP = "dc+sd-jwt";
-export const MANDATE_CREDENTIAL_VCT = "eu.vertias.passcontrol.mandate.act.1";
-export const MANDATE_SPECIAL_CONSTRAINT = "eu.vertias.passcontrol.constraints.special.1";
-const MANDATE_ACTS = ["read", "create", "buy", "send_message", "sign_up"] as const;
+export { MANDATE_CREDENTIAL_TYP, MANDATE_CREDENTIAL_VCT, MANDATE_SPECIAL_CONSTRAINT } from "../cli/mandate-credential.mjs";
 export type MandateCredentialAct = (typeof MANDATE_ACTS)[number];
 
-export interface EvaluateMandateOptions {
+export interface EvaluateMandateOptions extends ArtifactPolicy {
   /** This door's own origin; a clause applies only where `where` equals it. */
   audience: string;
   /** The passport from a successful verifyAgent; the credential must be bound to it. */
@@ -1059,7 +1193,7 @@ export interface EvaluateMandateOptions {
   act: MandateCredentialAct;
   /** Integer minor units, no conversion. Required exactly when the clause names a currency. */
   amount?: { value: number; currency: string };
-  /** Replaces the default trust set. Only bare HTTPS ASCII origins are accepted. */
+  /** Replaces the default trust set. PQ issuers may also use a bare HTTP loopback origin. */
   trustedIssuers?: string[];
   fetch?: typeof fetch;
   /** Milliseconds since the epoch. Default: Date.now(). */
@@ -1072,45 +1206,6 @@ export type EvaluateMandateResult =
   | { ok: false; reason: VerifyFailure | "invalid_options" | "claims" | "wrong_passport" | "unknown_constraint" |
       "mandate_changed" | "expired" | "not_started" | "clause" | "currency" | "per_act" | "total" | "count" };
 
-/** Same bytes as lib/mission/document.ts canonicalJson: UTF-16 key sort, safe integers only. */
-function mandateCanonicalJson(value: unknown): string {
-  if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value)) throw new Error("non-integer number");
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) return `[${value.map(mandateCanonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record).sort().map((k) => `${JSON.stringify(k)}:${mandateCanonicalJson(record[k])}`).join(",")}}`;
-  }
-  throw new Error("non-JSON value");
-}
-const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const isNonNegativeSafe = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
-
-interface CredentialClause {
-  kind: "special"; where: string; what: MandateCredentialAct; until: string;
-  howMuch?: { perAct?: number; total?: number; count?: number; currency?: string };
-}
-/** Structure only; the issuer already enforced the full mission grammar, and the hash pins the bytes. */
-function credentialClause(raw: unknown): CredentialClause | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const c = raw as Record<string, unknown>;
-  if (Object.keys(c).some((k) => !["kind", "where", "what", "until", "howMuch"].includes(k))) return null;
-  if (typeof c.where !== "string" || !MANDATE_ACTS.includes(c.what as MandateCredentialAct) ||
-    typeof c.until !== "string" || !Number.isFinite(Date.parse(c.until))) return null;
-  if (c.howMuch !== undefined) {
-    const h = c.howMuch as Record<string, unknown>;
-    if (!h || typeof h !== "object" || Array.isArray(h) || Object.keys(h).length === 0 ||
-      Object.keys(h).some((k) => !["perAct", "total", "count", "currency"].includes(k))) return null;
-    for (const k of ["perAct", "total", "count"]) if (h[k] !== undefined && !isNonNegativeSafe(h[k])) return null;
-    const money = h.perAct !== undefined || h.total !== undefined;
-    if (money !== (h.currency !== undefined) || (h.currency !== undefined && (typeof h.currency !== "string" || !/^[A-Z]{3}$/.test(h.currency)))) return null;
-  }
-  return c as unknown as CredentialClause;
-}
-
 /**
  * Check a presented mandate credential against one act at this door, offline.
  * This is not permission and not the final decision: on success it names the
@@ -1118,76 +1213,16 @@ function credentialClause(raw: unknown): CredentialClause | null {
  * that risk explicitly) before acting. Unknown constraint types fail (AP2 rule).
  */
 export async function evaluateMandateCredential(credential: string, options: EvaluateMandateOptions): Promise<EvaluateMandateResult> {
-  const now = options.now ?? Date.now();
-  const audience = doorOrigin(options.audience);
-  const amount = options.amount;
-  if (!audience || !Number.isFinite(now) || typeof options.passport !== "string" || !options.passport ||
-    !options.mnd || typeof options.mnd.id !== "string" || typeof options.mnd.hash !== "string" ||
-    !MANDATE_ACTS.includes(options.act) ||
-    (amount !== undefined && (!amount || !isNonNegativeSafe(amount.value) || typeof amount.currency !== "string" || !/^[A-Z]{3}$/.test(amount.currency))))
-    return { ok: false, reason: "invalid_options" };
+  const context = prepareMandateEvaluation(options);
+  if (!context) return { ok: false, reason: "invalid_options" };
 
   // Wire form: `<compact JWS>~`, zero disclosures, no key-binding JWT.
-  if (typeof credential !== "string" || credential.length > JWKS_BYTES || !credential.endsWith("~") ||
+  if (typeof credential !== "string" || credential.length > DOOR_TOKEN_MAX_CHARS || !credential.endsWith("~") ||
     credential.indexOf("~") !== credential.length - 1) return { ok: false, reason: "malformed" };
   const token = credential.slice(0, -1);
-  const parts = token.split(".");
-  let header: Record<string, unknown>, unsigned: Record<string, unknown>;
-  try {
-    if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part))) throw new Error("compact JWS required");
-    if (b64urlToBytes(parts[2]!).length !== 64) throw new Error("Ed25519 signature required");
-    header = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0]!)));
-    unsigned = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1]!)));
-    if (!header || typeof header !== "object" || Array.isArray(header) || !unsigned || typeof unsigned !== "object" || Array.isArray(unsigned)) throw new Error("object required");
-  } catch { return { ok: false, reason: "malformed" }; }
-  const issuer = doorOrigin(unsigned.iss);
-  const trusted = (options.trustedIssuers ?? [DEFAULT_AGENT_ISSUER]).map(doorOrigin);
-  if (!issuer || !trusted.includes(issuer)) return { ok: false, reason: "untrusted_issuer" };
-  if (header.alg !== "EdDSA" || header.crit !== undefined || header.b64 !== undefined) return { ok: false, reason: "bad_signature" };
-  if (typeof header.kid !== "string" || !header.kid) return { ok: false, reason: "unknown_key" };
+  const origins = (options.trustedIssuers ?? [DEFAULT_AGENT_ISSUER]).map(instanceArtifactOrigin);
   const verified = await verifySigned<Record<string, any>>(token, MANDATE_CREDENTIAL_TYP,
-    { trustedIssuers: [unsigned.iss as string], fetch: pinnedJwksFetch(issuer, options.fetch ?? fetch) }, { claim: "ver", max: 0 });
+    { ...options, trustedIssuers: [] }, MANDATE_VERSION, { origins });
   if (!verified.ok) return verified;
-  const c = verified.claims;
-
-  // Envelope and bindings. Signed, so a mismatch is the issuer's or the presenter's, never ours to repair.
-  if (c.vct !== MANDATE_CREDENTIAL_VCT || typeof c.jti !== "string" || !Number.isSafeInteger(c.iat) ||
-    !Number.isSafeInteger(c.nbf) || !Number.isSafeInteger(c.exp) || c.exp <= c.nbf ||
-    typeof c.public_hash !== "string" || !/^[a-f0-9]{64}$/.test(c.public_hash) ||
-    typeof c.private_hash !== "string" || !/^[a-f0-9]{64}$/.test(c.private_hash) || !Array.isArray(c.constraints))
-    return { ok: false, reason: "claims" };
-  const jwk = c.cnf?.jwk;
-  if (!jwk || typeof jwk !== "object" || Object.keys(c.cnf).join(",") !== "jwk" || jwk.kty !== "OKP" || jwk.crv !== "Ed25519" ||
-    jwk.x !== options.passport) return { ok: false, reason: "wrong_passport" };
-  if (c.jti !== options.mnd.id) return { ok: false, reason: "claims" };
-  // AP2: an evaluator MUST fail any constraint it does not implement. v1 issues exactly one.
-  if (c.constraints.length !== 1 || c.constraints[0]?.type !== MANDATE_SPECIAL_CONSTRAINT ||
-    !Array.isArray(c.constraints[0]?.clauses) || Object.keys(c.constraints[0]).sort().join(",") !== "clauses,type")
-    return { ok: false, reason: "unknown_constraint" };
-  const rawClauses: unknown[] = c.constraints[0].clauses;
-  if (rawClauses.some((x) => !x || typeof x !== "object" || (x as Record<string, unknown>).kind !== "special"))
-    return { ok: false, reason: "unknown_constraint" };
-  const clauses = rawClauses.map(credentialClause);
-  if (clauses.length === 0 || clauses.some((x) => x === null)) return { ok: false, reason: "claims" };
-  let publicHash: string;
-  try { publicHash = hex(sha256(new TextEncoder().encode(mandateCanonicalJson(rawClauses)))); }
-  catch { return { ok: false, reason: "claims" }; }
-  if (publicHash !== c.public_hash) return { ok: false, reason: "claims" };
-
-  // From here, the live check's order (lib/mandate/check.ts).
-  if (now >= c.exp * 1000) return { ok: false, reason: "expired" };
-  if (now < c.nbf * 1000) return { ok: false, reason: "not_started" };
-  if (c.public_hash !== options.mnd.hash) return { ok: false, reason: "mandate_changed" };
-  const index = clauses.findIndex((x) => x!.where === audience && x!.what === options.act);
-  if (index < 0) return { ok: false, reason: "clause" };
-  const clause = clauses[index]!, h = clause.howMuch;
-  if (now >= Date.parse(clause.until)) return { ok: false, reason: "expired" };
-  if ((h?.currency && (!amount || amount.currency !== h.currency)) || (!h?.currency && amount)) return { ok: false, reason: "currency" };
-  if (h?.perAct !== undefined && amount!.value > h.perAct) return { ok: false, reason: "per_act" };
-  // A single act must fit on fresh counters; earlier acts are invisible here.
-  if (h?.total !== undefined && (amount?.value ?? 0) > h.total) return { ok: false, reason: "total" };
-  if (h?.count !== undefined && 1 > h.count) return { ok: false, reason: "count" };
-  const unchecked: MandateUnchecked[] = [
-    ...(h?.total !== undefined ? ["total" as const] : []), ...(h?.count !== undefined ? ["count" as const] : []), "revocation", "stop"];
-  return { ok: true, ...(c.sandbox ? { sandbox: c.sandbox } : {}), clause: index, unchecked, liveCheckRequired: true, notPermission: AGENT_NOT_PERMISSION };
+  return evaluateMandateClaims(verified.claims, options, context);
 }

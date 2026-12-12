@@ -39,11 +39,11 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
 });
-function request(access_token: string, expires_at = Math.floor(Date.now() / 1000) + 3600) {
+function request(access_token: string, expires_at = Math.floor(Date.now() / 1000) + 3600, pathname = "/dashboard") {
   const session = { access_token, refresh_token: "fake-refresh", expires_at,
     token_type: "bearer", user: { id: "owner", factors: [] } };
   const value = "base64-" + Buffer.from(JSON.stringify(session)).toString("base64url");
-  return new NextRequest("https://passcontrol.test/dashboard", { headers: { cookie: `sb-${new URL(url).hostname.split(".")[0]}-auth-token=${value}` } });
+  return new NextRequest(`https://passcontrol.test${pathname}`, { headers: { cookie: `sb-${new URL(url).hostname.split(".")[0]}-auth-token=${value}` } });
 }
 describe("page gating with verified claims", () => {
   it("the real explicit-token allowExpired call verifies an expired signature with only a JWKS read", async () => {
@@ -232,5 +232,30 @@ describe("page gating with verified claims", () => {
   });
   it("keeps API routes outside the page gate", () => {
     expect(new RegExp(`^${config.matcher[0]}$`).test("/api/v1/openai/chat")).toBe(false);
+  });
+});
+
+
+describe("auth entry pages require server-confirmed sessions", () => {
+  it.each(["/login", "/signup"])("keeps %s reachable when valid claims belong to an ended session", async pathname => {
+    const response = await middleware(request(token, undefined, pathname));
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(requests).toContain(`${url}/auth/v1/user`);
+  });
+
+  it.each(["/login", "/signup"])("redirects %s for a server-confirmed session", async pathname => {
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(input instanceof Request ? input.url : input);
+      if (target === `${url}/auth/v1/user`) {
+        requests.push(target);
+        return Response.json({ id: "owner", factors: [] });
+      }
+      return originalFetch(input, init);
+    }));
+    const response = await middleware(request(token, undefined, pathname));
+    expect(response.headers.get("location")).toBe("https://passcontrol.test/dashboard");
+    expect(requests).toContain(`${url}/auth/v1/user`);
   });
 });

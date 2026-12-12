@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { expect, it } from "vitest";
+import { ALGS, ROOT_ALG, SIZE_BUDGETS, INSTANCE_ALG } from "../cli/pq-core.mjs";
+import { AGENT_COLS } from "../lib/control/columns";
 import { validateAgentUpdate } from "../lib/validate";
 import { MAX_FALLBACKS, MAX_FALLBACK_MODEL_LEN } from "../lib/providers/fallbacks";
 const require = createRequire(import.meta.url);
@@ -10,12 +12,24 @@ const schemas = spec.components.schemas;
 const operation = (id: string): any => Object.values(spec.paths).flatMap((p: any) => Object.values(p)).find((op: any) => op.operationId === id);
 it("C1: public guide states proof limits and provides curl, exact Node import and Python JWT verification", () => {
   const doc = read("docs/public-api-v1.md");
-  for (const phrase of ["curl", 'from "passcontrol/verify"', "jwt.decode(", 'algorithms=["EdDSA"]', "audience=", "issuer=", "not permission", "300", "Accepts PassControl passports", "unpublished", "https://passcontrol.vertias.eu", "revocation", "offline", "no uptime guarantee"]) expect(doc).toContain(phrase);
+  for (const phrase of ["curl", 'from "passcontrol/verify"', "jwt.decode(", 'algorithms=["ML-DSA-44"]', "audience=", "issuer=", "not permission", "300", "Accepts PassControl passports", "unpublished", "https://passcontrol.vertias.eu", "revocation", "offline", "no uptime guarantee"]) expect(doc).toContain(phrase);
+  const python = doc.split("```python\n").find(block => block.split("```")[0]?.includes("jwt.decode("))?.split("```")[0];
+  expect(python).toContain('key.verify(signature, msg)');
+  expect(python).toContain('"passcontrol-agent+jwt"');
+  expect(python).toContain('"passcontrol-receipt+jwt"');
+  expect(python).not.toContain('verify_signature');
 });
 
 it("documents the required creation proof, expiry input and returned expiry", () => {
   expect(schemas.AgentCreate.required).toContain("passportProof");
-  expect(schemas.AgentCreate.properties.passportProof).toMatchObject({ type: "string", minLength: 86, maxLength: 86 });
+  const proofLength = Math.ceil(ALGS[ROOT_ALG].signatureBytes * 4 / 3);
+  const props = schemas.AgentCreate.properties;
+  expect(props.passportProof.oneOf[0]).toMatchObject({ type: "string", minLength: proofLength, maxLength: proofLength });
+  const proof = Buffer.alloc(ALGS[ROOT_ALG].signatureBytes).toString("base64url");
+  expect(proof).toMatch(new RegExp(props.passportProof.oneOf[0].pattern));
+  expect(proof.slice(0, -1) + "B").not.toMatch(new RegExp(props.passportProof.oneOf[0].pattern));
+  expect(props.passportPubkey.oneOf[0].pattern).toBe("^slh1\\.[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$");
+  expect(props.passportPubkey.description).toMatch(/422 passport_proof_invalid/);
   expect(schemas.AgentCreate.properties.expiresAt.type).toEqual(["string", "null"]);
   const created = operation("createAgent").responses[201].content["application/json"].schema.properties.data;
   expect(created.required).toEqual(expect.arrayContaining(["id", "name", "expires_at"]));
@@ -95,4 +109,56 @@ it("C2: OpenAPI describes anonymous public paths at the origin rather than under
     expect(operation.responses["200"]).toBeTruthy();
   }
   expect(schema.components.schemas.PublicPassport.required).toEqual(expect.arrayContaining(["passportId", "displayId", "status", "issuedAt", "expiresAt", "retired", "owner"]));
+});
+
+it("documents the anonymous pass revocation document and durable revoke acknowledgement", () => {
+  const op = spec.paths["/agents/{id}/revocations"]?.get;
+  expect(op).toMatchObject({ security: [], servers: [{ url: "{gateway}" }] });
+  expect(op.responses[200].content["application/jose"]).toBeDefined();
+  for (const status of [404, 429, 503]) expect(op.responses[status]).toBeDefined();
+  expect(schemas.PublicRevocationClaims.allOf[1].then.required).toEqual(["passRevocations"]);
+  const revoke = spec.paths["/agents/{id}/passes/revoke"].post.responses[200].content["application/json"];
+  expect(revoke.schema.properties.data.properties.immediate.description).toMatch(/recorded.*15 minutes.*retry/i);
+  expect(read("docs/public-api-v1.md")).toContain("/agents/{id}/revocations");
+});
+
+it("exposes the stored passport algorithm on control agent reads", () => {
+  expect(AGENT_COLS.split(", ")).toContain("passport_alg");
+  expect(schemas.Agent.properties.passport_alg.enum).toEqual([ROOT_ALG, "Ed25519", null]);
+});
+
+it("documents standard and emergency auth size budgets and the nullable emergency pid", () => {
+  const cases = [
+    ["mintWorkVisa", "challengeBody"],
+    ["mintPublicAgentToken", "agentTokenBody"],
+    ["exchangeDelegation", "delegatedBody"],
+  ] as const;
+  for (const [id, budget] of cases) {
+    const limits = SIZE_BUDGETS[budget];
+    expect(operation(id).description).toContain(`${limits[INSTANCE_ALG]! / 1024} KiB`);
+    expect(operation(id).description).toContain(`${limits[ROOT_ALG]! / 1024} KiB under \`LATTICE_SIGNATURES=refuse\``);
+  }
+  expect(operation("exchangeDelegation").requestBody.content["application/json"].schema.properties.chain.items.maxLength)
+    .toBe(SIZE_BUDGETS.delegationLink[INSTANCE_ALG]);
+  expect(schemas.PublicAgentTokenClaims.allOf[1].properties.pid).toMatchObject({
+    type: ["string", "null"], description: expect.stringMatching(/null only.*emergency/i),
+  });
+});
+
+it("documents pass registration, passport mutations and the optional anchor", () => {
+  const register = operation("registerAgentPass");
+  expect(register.security).toEqual([]);
+  expect(register.requestBody.content["application/json"].schema.required).toEqual(["certificate", "pop"]);
+  for (const status of [200, 201]) {
+    expect(register.responses[status].content["application/json"].schema.required).toEqual(["pid", "nbf", "exp"]);
+  }
+  for (const [id, fields] of [
+    ["rotateAgentPassport", ["id", "passport_pubkey", "previous_valid_until", "expires_at", "max_grace_seconds"]],
+    ["attachAgentPassport", ["id", "passport_pubkey"]],
+  ] as const) {
+    const op = operation(id);
+    expect(op.security).toBeUndefined();
+    expect(op.responses[200].content["application/json"].schema.properties.data.required).toEqual(fields);
+  }
+  expect(operation("getPqRootAnchor")).toMatchObject({ security: [], responses: { 404: expect.any(Object) } });
 });

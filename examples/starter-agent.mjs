@@ -11,33 +11,19 @@
 //
 // Get PASSPORT_ID/SECRET from the dashboard "Issue passport" modal, or:
 //   node examples/fleet-admin.mjs create my-first-agent
-import { ed25519 } from "@noble/curves/ed25519";
-import { config, fail, formatChallengeError, formatProxyError, ok, requirePassport, resolveModel, step } from "./_config.mjs";
+import { createFilePassStore } from "../cli/pass-store.mjs";
+import { createPqVisaClient } from "../cli/pq-visa-client.mjs";
+import { config, fail, formatProxyError, ok, requirePassport, resolveModel, step } from "./_config.mjs";
 
 const GATEWAY = config.gateway;
 const { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET } = requirePassport();
 const MODEL = resolveModel("anthropic");
 const MAX_TURNS = 6;
 
-const b64url = (b) => Buffer.from(b).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (s) => new Uint8Array(Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64"));
-
-// ── 1. Mint a work-visa (sign a challenge with the passport) ──────────────────
-async function mintVisa() {
-  const obj = { passport_id: PASSPORT_ID, ts: Date.now(), nonce: crypto.randomUUID(), purpose: "challenge" };
-  const payload = b64url(new TextEncoder().encode(JSON.stringify(obj)));
-  const signature = b64url(ed25519.sign(fromB64url(payload), fromB64url(PASSPORT_SECRET)));
-  const res = await fetch(`${GATEWAY}/api/auth/challenge`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ payload, signature }),
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(formatChallengeError(res.status, body));
-  }
-  return (await res.json()).visa;
-}
+// ── 1. Register a boarding pass and mint a work visa on demand ───────────────
+const visas = createPqVisaClient({
+  origin: GATEWAY, passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET, fetch, passStore: createFilePassStore(),
+});
 
 // ── 2. The agent's tools (run locally; the model decides when to call them) ───
 const tools = [
@@ -83,12 +69,16 @@ function runTool(name, input) {
 }
 
 // ── 3. Call the model THROUGH PassControl (visa as the key) ───────────────────
-async function callModel(visa, messages) {
-  const res = await fetch(`${GATEWAY}/api/v1/anthropic/v1/messages`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${visa}` },
+async function callModel(messages) {
+  const url = `${GATEWAY}/api/v1/anthropic/v1/messages`;
+  const res = await visas.fetchWithVisa(visa => fetch(url, {
+    method: "POST", redirect: "error",
+    headers: {
+      "content-type": "application/json", authorization: `Bearer ${visa}`,
+      "x-passcontrol-proof": visas.createProof(visa, "POST", url),
+    },
     body: JSON.stringify({ model: MODEL, max_tokens: 512, tools, messages }),
-  });
+  }));
   if (!res.ok) throw new Error(formatProxyError(res.status, await res.text()));
   return res.json();
 }
@@ -96,7 +86,7 @@ async function callModel(visa, messages) {
 // ── 4. The agent loop: think → (maybe) call tools → think → … → answer ────────
 async function main() {
   step(`PassControl starter agent -> ${MODEL} via ${GATEWAY}\n`);
-  const visa = await mintVisa();
+  await visas.getVisa();
   ok("visa minted\n");
 
   const messages = [
@@ -108,11 +98,25 @@ async function main() {
   ];
 
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
-    const reply = await callModel(visa, messages);
-    messages.push({ role: "assistant", content: reply.content });
+    const reply = await callModel(messages);
+    const content = reply.content ?? [];
+    const toolUses = content.filter((b) => b.type === "tool_use");
+    const text = content.filter((b) => b.type === "text").map((b) => b.text).join("");
 
-    const toolUses = (reply.content ?? []).filter((b) => b.type === "tool_use");
-    const text = (reply.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("");
+    // A turn that did not finish is not "finished": newer models can decline a
+    // request (HTTP 200, stop_reason "refusal"), and their thinking counts toward
+    // max_tokens, so a turn can end on the cap before writing any text.
+    if (reply.stop_reason === "refusal") {
+      throw new Error(`refused: the model declined this request (${reply.stop_details?.category ?? "no category given"}). Try a different prompt.`);
+    }
+    if (reply.stop_reason === "max_tokens") {
+      throw new Error("truncated: the reply reached max_tokens before it finished (thinking counts toward it). Raise max_tokens or lower the effort level.");
+    }
+    if (reply.stop_reason !== "tool_use" && !text) {
+      throw new Error("empty reply: the model ended its turn with no text and no tool call.");
+    }
+
+    messages.push({ role: "assistant", content });
     if (text) step(`assistant: ${text}\n`);
 
     if (reply.stop_reason !== "tool_use" || toolUses.length === 0) {

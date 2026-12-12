@@ -12,6 +12,7 @@
 //   * it never throws. Every outcome is one line, and the caller exits 0.
 // Only a good answer is cached. A failure is shown as the failure, never as an
 // older budget that might read as current.
+import { stripTrailingSlashes } from "./text-suffix.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { limitReached, panelRows, paused, statusLine } from "./budget-format.mjs";
@@ -241,7 +242,7 @@ export async function statusPanelText({
   fetch: fetchImpl = globalThis.fetch,
   timeoutMs = TIMEOUT_MS,
 }) {
-  const dashboard = `${String(gateway ?? "").replace(/\/+$/, "")}/dashboard`;
+  const dashboard = `${stripTrailingSlashes(String(gateway ?? ""))}/dashboard`;
   const headers = { accept: "application/json" };
   if (sidecarKey) headers.authorization = `Bearer ${sidecarKey}`;
   if (typeof session === "string" && DECLARED_SESSION.test(session)) headers["x-claude-code-session-id"] = session;

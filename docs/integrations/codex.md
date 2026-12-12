@@ -35,7 +35,9 @@ Then open Codex, type `/hooks`, and trust PassControl's three hooks. Codex skips
 trusted, without saying so. Set up before the third hook existed? Re-run the `--write` line and trust
 the new one; the two you trusted stay trusted.
 
-- A suspended agent, or the kill switch, blocks the next prompt and refuses tools.
+- A suspended agent, or the kill switch, blocks prompts and refuses tools once the cached
+  state refreshes. With the sidecar running and gateway reachable, allow about 15 seconds
+  for a subscription stop to reach the hooks. Gateway calls are refused at once.
 - The agent's tool rules refuse what they deny. An "ask the owner" rule waits for the owner's answer.
 - With the injection guard on, the tool output Codex hands its PostToolUse hook is checked on this
   machine. Some built-in or hosted tools may not hand theirs to the hook, and those are not checked.

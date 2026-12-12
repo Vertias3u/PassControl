@@ -5,6 +5,7 @@ import {
   type GateInput,
   type GateStepName,
 } from "@/lib/gate";
+import { isBlocked, type KillState } from "@/lib/state/killswitch";
 
 const MONDAY_MORNING = new Date("2026-07-27T10:00:00.000Z");
 
@@ -241,5 +242,49 @@ describe("the output ceiling in the policy step (K2)", () => {
   it("exempts a model listing, which runs no inference", () => {
     const listing = evaluateGate(allowedInput({ policy: ceiling, method: "GET", path: ["models"], model: "" }));
     expect(listing.deniedBy).toBeUndefined();
+  });
+});
+
+describe("kill step parity with isBlocked", () => {
+  it("denies a revoked pass with rule kill:pass_revoked and status 403", () => {
+    const result = evaluateGate(
+      allowedInput({
+        killState: { platformKill: false, userKill: false, denylist: [], passRevoked: true },
+      })
+    );
+    expect(result.verdict).toBe("deny");
+    expect(result.deniedBy).toBe("kill");
+    expect(result.steps.find((s) => s.name === "kill")).toMatchObject({
+      status: "fail",
+      rule: "kill:pass_revoked",
+      httpStatus: 403,
+    });
+  });
+
+  it("rejects every KillState that isBlocked rejects, and allows every state it allows", () => {
+    const agentId = "agent-a";
+    const states: KillState[] = [];
+    for (const platformKill of [false, true]) {
+      for (const userKill of [false, true]) {
+        for (const passRevoked of [undefined, false, true]) {
+          for (const denylist of [[], ["other-agent"], [agentId]]) {
+            states.push({
+              platformKill,
+              userKill,
+              denylist,
+              ...(passRevoked === undefined ? {} : { passRevoked }),
+            });
+          }
+        }
+      }
+    }
+    for (const killState of states) {
+      const result = evaluateGate(allowedInput({ agentId, killState }));
+      const blocked = isBlocked(killState, agentId);
+      expect(result.deniedBy === "kill", JSON.stringify(killState)).toBe(blocked);
+      if (blocked) {
+        expect(result.steps.find((s) => s.name === "kill")?.httpStatus).toBe(403);
+      }
+    }
   });
 });

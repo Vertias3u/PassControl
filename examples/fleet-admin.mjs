@@ -19,15 +19,12 @@
 //
 // A `create`d agent's printed PASSPORT_ID/SECRET feed straight into chat-agent.mjs.
 import { signPassportProof } from "../cli/passport-proof.mjs";
-import { ed25519 } from "@noble/curves/ed25519";
+import { generatePassport } from "../cli/pass-manager.mjs";
 import { config, die, fail, ok, requireControlApiKey, step } from "./_config.mjs";
 
 const GATEWAY = config.gateway;
 const API_KEY = requireControlApiKey();
 const BASE = `${GATEWAY}/api/control/v1`;
-
-const b64url = (bytes) =>
-  Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 function usage() {
   return "Usage: node examples/fleet-admin.mjs list|spend|audit|create <name>|suspend <id>|resume <id>|revoke <id>|kill on|off";
@@ -89,19 +86,17 @@ async function main() {
       if (!name) throw new Error("Usage: node examples/fleet-admin.mjs create <name>");
       // Generate the passport IN THIS PROCESS; only the public key leaves.
       const account = await api("GET", "/account");
-      const priv = ed25519.utils.randomPrivateKey();
-      const pub = ed25519.getPublicKey(priv);
-      const passportId = b64url(pub);
+      const { passportId, passportSecret } = generatePassport();
       const created = await api("POST", "/agents", {
         name,
         passportPubkey: passportId,
-        passportProof: signPassportProof(account.user_id, passportId, priv, GATEWAY),
+        passportProof: signPassportProof(account.user_id, passportId, passportSecret, GATEWAY),
         scopes: [{ provider: "anthropic", models: ["claude-*"] }],
       });
       ok(`created agent ${created.id} (${created.name})`);
       step("Store these - the secret is shown once and is the agent's passport:");
       console.log(`  PASSPORT_ID=${passportId}`);
-      console.log(`  PASSPORT_SECRET=${b64url(priv)}`);
+      console.log(`  PASSPORT_SECRET=pc_slh1_${passportSecret}`);
       step('Next: add them to .passcontrol, then run `node examples/chat-agent.mjs "hi"`.');
       break;
     }

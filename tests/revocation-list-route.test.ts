@@ -1,3 +1,6 @@
+import { instancePqFixture } from "./support/pq-instance-fixture";
+import { loadInstanceArtifactTrust } from "@/lib/crypto/instance-artifact-trust";
+import { verifyInstanceArtifact } from "@/lib/crypto/registry/instance-artifacts";
 // GET /.well-known/passport-revocations
 //
 // The contract a stranger relies on: a signed document, or an error. Never an
@@ -16,8 +19,8 @@ vi.mock("@/lib/ratelimit", () => ({ rateLimit: (...a: unknown[]) => rateLimitMoc
 
 import { GET } from "@/app/.well-known/passport-revocations/route";
 import { loadInstanceSigner } from "@/lib/crypto/instanceKey";
-import { verifyCompactJws } from "@/lib/crypto/jws";
-import { REVOCATION_LIST_TYP } from "@/lib/revocation-list";
+import { signCompactJws, verifyCompactJws } from "@/lib/crypto/jws";
+import { buildRevocationListClaims, REVOCATION_LIST_TYP } from "@/lib/revocation-list";
 
 const SEED = bytesToBase64url(new Uint8Array(32).fill(7));
 const ISSUER = "https://gw.example.com";
@@ -30,11 +33,11 @@ const ISSUER = "https://gw.example.com";
  */
 const filters: { table: string; eq: [string, unknown][]; in: [string, string[]][]; not: unknown[] }[] = [];
 
-function db(audit: { data: unknown; error: unknown }, agents: { data: unknown; error: unknown }) {
+function db(audit: { data: unknown; error: unknown }, agents: { data: unknown; error: unknown }, tombstones: unknown[] = []) {
   fromMock.mockImplementation((table: string) => {
     const record = { table, eq: [] as [string, unknown][], in: [] as [string, string[]][], not: [] as unknown[] };
     filters.push(record);
-    const source = table === "agents" ? agents : table === "admin_audit" ? audit : { data: [], error: null };
+    const source = table === "agents" ? agents : table === "admin_audit" ? audit : { data: table === "passport_tombstones" ? tombstones : [], error: null };
     // The loader pages on the primary key, so every row carries one.
     const result = Array.isArray(source.data)
       ? { ...source, data: source.data.map((row, i) => ({ id: `row-${i}`, ...(row as object) })) }
@@ -193,6 +196,17 @@ describe("what it does when it cannot answer", () => {
     expect((await payloadOf(res))?.entries).toEqual([]);
   });
 
+  it("refuses to publish an oversized Ed25519 CRL", async () => {
+    const entries = Array.from({ length: 12_000 }, (_, i) => ({
+      passport_pubkey: Buffer.from(i.toString(16).padStart(32, "0")).toString("base64url"),
+      not_valid_after: "2026-03-01T00:00:00Z",
+    }));
+    db({ data: [], error: null }, { data: [], error: null }, entries);
+    const result = await GET(request());
+    expect(result.status).toBe(503);
+    expect(await result.json()).toMatchObject({ error: { code: "revocation_list_unavailable" } });
+  });
+
   it("never caches an error", async () => {
     delete process.env.INSTANCE_SIGNING_KEY;
     expect((await GET(request())).headers.get("cache-control")).toBe("no-store");
@@ -241,4 +255,55 @@ describe("cost of being asked", () => {
     expect(agents?.in).toEqual([["id", ["a1"]]]);
     expect(agents?.not).toHaveLength(0);
   });
+});
+
+it("refuses to publish an Ed25519 CRL when PQ is configured but unavailable", async () => {
+  vi.stubEnv("INSTANCE_PQ_SIGNING_KEY", SEED);
+  try {
+    expect((await GET(new Request(ISSUER))).status).toBe(503);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("preserves the v1 CRL compact JWS bytes", async () => {
+  const at = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+  try {
+    const res = await GET(request());
+    const { kid, seed } = loadInstanceSigner()!;
+    const claims = buildRevocationListClaims({ issuer: ISSUER, generatedAt: at,
+      entries: [{ id: "key-one", notValidAfter: "2026-03-01T00:00:00.000Z" }],
+    });
+    expect(await res.text()).toBe(signCompactJws({ typ: REVOCATION_LIST_TYP, kid, seed, claims }));
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("publishes the v2 passport-scoped locator without reading pass rows", async () => {
+  const { root, opSeed, rows } = instancePqFixture(ISSUER, Math.floor(Date.now() / 1000) - 60);
+  const regularDb = fromMock.getMockImplementation()!;
+  fromMock.mockImplementation(table => table === "instance_keys"
+    ? { select: () => ({ order: () => ({ abortSignal: async () => ({ data: rows, error: null }) }) }) }
+    : regularDb(table));
+  vi.stubEnv("INSTANCE_PQ_SIGNING_KEY", opSeed);
+  vi.stubEnv("INSTANCE_ROOT_THUMBPRINT", root.thumbprint);
+  try {
+    const res = await GET(request());
+    expect(res.status).toBe(200);
+    const verified = verifyInstanceArtifact(await res.text(), await loadInstanceArtifactTrust(), {
+      typ: REVOCATION_LIST_TYP, version: "v", legacy: [1], pq: 2,
+    });
+    expect(verified?.claims).toMatchObject({
+      v: 2, passRevocations: ISSUER + "/agents/{passport}/revocations",
+      covers: { excludes: expect.arrayContaining(["pass_revoked"]) },
+    });
+    expect(verified?.claims).not.toHaveProperty("passes");
+    expect((verified?.claims.covers as { includes: string[] }).includes).not.toContain("pass_revoked");
+    expect(filters.map(({ table }) => table)).not.toContain("pass_revocations");
+    expect(filters.map(({ table }) => table)).not.toContain("pass_tombstones");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

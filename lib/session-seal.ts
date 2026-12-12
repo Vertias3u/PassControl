@@ -20,12 +20,13 @@
  * (lib/statement.ts, lib/merkle.ts), unchanged.
  */
 import { base64urlToBytes, bytesToBase64url } from "@/lib/encoding";
-import { loadInstanceSigner } from "@/lib/crypto/instanceKey";
-import { signCompactJws } from "@/lib/crypto/jws";
+import { loadInstanceArtifactSigner, signInstanceArtifact, type InstanceArtifactSigner } from "@/lib/crypto/instance-artifact-signer";
+import { verifyInstanceArtifact, type InstanceArtifactTrust } from "@/lib/crypto/registry/instance-artifacts";
 import { merkleLeaf, merkleRoot } from "@/lib/merkle";
 
 export const SESSION_FORMAT = "passcontrol.session";
 export const SESSION_VERSION = 1;
+export const PQ_SESSION_VERSION = 2;
 /** One key signs receipts, statements and seals: `typ` is what keeps them apart. */
 export const SESSION_TYP = "passcontrol-session+jws";
 
@@ -51,7 +52,7 @@ export interface SessionClaims {
   jti: string;
   iat: number;
   fmt: typeof SESSION_FORMAT;
-  v: typeof SESSION_VERSION;
+  v: typeof SESSION_VERSION | typeof PQ_SESSION_VERSION;
   ses: { id: string; src: string };
   /** Half-open `[from, to)`, epoch seconds, over the receipts' own start times. */
   per: { from: number; to: number };
@@ -88,7 +89,7 @@ type ReceiptClaims = {
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
-/** Our own receipt's claims. We signed it, so decoding without verifying is sound here. */
+/** The server verifies each stored receipt before passing the rows to this builder. */
 function claimsOf(jws: string): ReceiptClaims {
   return JSON.parse(new TextDecoder().decode(base64urlToBytes(jws.split(".")[1] ?? ""))) as ReceiptClaims;
 }
@@ -155,17 +156,23 @@ export function buildSessionClaims(input: SessionInput): { claims: SessionClaims
 }
 
 /** Sign a seal, or null when this instance has no signing key. Never throws. */
-export function signSessionSeal(claims: SessionClaims): string | null {
+export async function signSessionSeal(
+  claims: SessionClaims,
+  selected?: InstanceArtifactSigner,
+): Promise<string | null> {
   try {
-    const signer = loadInstanceSigner();
+    const signer = selected ?? await loadInstanceArtifactSigner();
     if (!signer) return null;
-    return signCompactJws({
-      typ: SESSION_TYP,
-      kid: signer.kid,
-      seed: signer.seed,
-      claims: claims as unknown as Record<string, unknown>,
+    return signInstanceArtifact(signer, SESSION_TYP, {
+      ...claims, v: signer.alg === "EdDSA" ? SESSION_VERSION : PQ_SESSION_VERSION,
     });
   } catch {
     return null;
   }
+}
+
+export function verifyInstanceSessionSeal(jws: string, trust: InstanceArtifactTrust, expectedIssuer?: string) {
+  return verifyInstanceArtifact(jws, trust, {
+    typ: SESSION_TYP, version: "v", legacy: [SESSION_VERSION], pq: PQ_SESSION_VERSION, expectedIssuer,
+  });
 }

@@ -190,6 +190,7 @@ function call(headers?: Record<string, string>) {
 }
 
 beforeEach(() => {
+  vi.stubEnv("PASSCONTROL_ISSUER", "https://control.test");
   vi.clearAllMocks();
   delete process.env.PASSCONTROL_TRUST_CF_CONNECTING_IP;
   serviceClientMock.mockReturnValue({
@@ -449,7 +450,7 @@ describe("Direct Agent Key gateway authentication", () => {
       type: "refused",
       status: "blocked_scope",
       model: "gpt-4o",
-      origin: "https://gateway.test",
+      origin: process.env.PASSCONTROL_ISSUER,
     });
   });
 
@@ -657,6 +658,7 @@ describe("the soft pause on a Direct Agent Key", () => {
     const body = await res.json();
     expect(body.error).toBe("blocked_budget_pause");
     expect(body.message).toMatch(/its total spend is 60% of its budget \(\$6\.00 of \$10\.00\), past the 50% pause line/);
+    expect(JSON.stringify(body)).not.toContain("provider-key");
     // A lifetime cap's pause clears only when the owner says so: no retry-after.
     expect(res.headers.get("retry-after")).toBeNull();
     expect(readPauseViewMock).toHaveBeenCalledWith(directPrincipal.agentId, expect.objectContaining({ capMicrocents: 10 * 100_000_000 }), expect.any(Number));

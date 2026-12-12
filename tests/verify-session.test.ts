@@ -351,7 +351,7 @@ describe("check 1: the seal itself", () => {
 
   it("refuses a seal newer than it understands, on the session's own version line", async () => {
     const { bundle, claims } = build();
-    const r = await both({ seal: seal({ ...claims, v: SESSION_PROTOCOL.maximum + 1 }), bundle });
+    const r = await both({ seal: seal({ ...claims, v: sdk.SESSION_SUPPORTED_VER + 1 }), bundle });
     expect(r.reason).toBe("unsupported_version");
   });
 
@@ -370,7 +370,7 @@ describe("check 1: the seal itself", () => {
 });
 
 describe("protocol", () => {
-  it("both verifiers gate on SESSION_PROTOCOL", () => {
+  it("both verifiers add v2 to the legacy session protocol", () => {
     expect(sdk.SESSION_SUPPORTED_VER).toBe(SESSION_PROTOCOL.maximum);
     expect(cli.SESSION_SUPPORTED_VER).toBe(SESSION_PROTOCOL.maximum);
     expect(sdk.SESSION_TYP).toBe("passcontrol-session+jws");

@@ -25,6 +25,11 @@ paths = [
   # made-up literal, but `.test.ts$` did not match it and the gate went red on a
   # string that never existed anywhere but that assertion.
   '''tests/.*\.test\.tsx?$''',
+  # Signed public documents, not secrets: compact JWS that gitleaks's jwt rule reads as
+  # bearer tokens. The fixtures are test vectors; the seal is published by design.
+  '''tests/fixtures/(archive-seal|checkpoints)\.json$''',
+  '''public/\.well-known/passcontrol-archive-seal\.json$''',
+  '''cloud/archive/passcontrol-archive-seal\.json$''',
 ]
 regexes = [
   # The seeded keyless-demo passport, committed ON PURPOSE and documented at
@@ -41,4 +46,7 @@ regexes = [
   '''XqsVuXtmWiu6bKEmmqov2Q2TwkOVdzlZMWR-NWubSKo''',   # demo passport secret
   '''kZCFp7d2x4VDruiulJ21gogYbczBDAGZa-OuwR3qgh8''',   # demo passport id
   '''pc_demolocaltrydemolocaltrydemolocaltry0000''',   # demo control-plane key
+  # 2.1.0 post-quantum demo passport (lib/demo/identity.ts), the same public demo identity.
+  '''AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w''',   # demo passport seed
+  '''slh1\.ISIjJCUmJygpKissLS4vMGeLUEP-a0z76LjHtd8UdE4''',   # demo passport id
 ]

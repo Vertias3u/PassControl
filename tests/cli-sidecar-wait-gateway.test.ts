@@ -1,3 +1,4 @@
+import { nodePqAuth, pqPassport } from "./support/pq-fake-gateway.mjs";
 // `passcontrol sidecar` started before its gateway is up (sprint T2). 1.4.0 printed
 // "✗ could not mint initial visa: fetch failed" and carried on listening: it looked
 // fatal, said nothing when the gateway came up, and a REFUSED passport got the same
@@ -23,7 +24,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { isPassportRefusal, warmVisa } from "../cli/sidecar.mjs";
 
 const CLI = fileURLToPath(new URL("../bin/passcontrol.mjs", import.meta.url));
-const SEED = Buffer.alloc(32, 7).toString("base64url");
+const { passportId, passportSecret: SEED } = pqPassport();
 
 const closers: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -41,12 +42,13 @@ function freePort() {
   });
 }
 
-function gatewayOn(port: number, answer: (res: import("node:http").ServerResponse) => void, seen: string[] = []) {
+function gatewayOn(port: number, answer: () => Response, seen: string[] = []) {
   return new Promise<Server>((resolve) => {
+    const auth = nodePqAuth({ onChallenge: answer });
     const s = createServer((req, res) => {
-      req.resume();
       seen.push(`${req.method} ${req.url} ${req.headers.authorization ? "auth" : "none"}`);
-      if (req.url === "/api/auth/challenge") return answer(res);
+      if (auth(req, res)) return;
+      req.resume();
       res.setHeader("content-type", "application/json");
       res.end("{}");
     });
@@ -55,10 +57,7 @@ function gatewayOn(port: number, answer: (res: import("node:http").ServerRespons
   });
 }
 
-const visaAnswer = (res: import("node:http").ServerResponse) => {
-  res.setHeader("content-type", "application/json");
-  res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-};
+const visaAnswer = () => Response.json({ visa: "fake.visa.token", expires_in: 300 });
 
 function runSidecar(gatewayPort: number) {
   const home = mkdtempSync(join(tmpdir(), "pc-sidecar-wait-"));
@@ -69,7 +68,7 @@ function runSidecar(gatewayPort: number) {
         HOME: home,
         XDG_CONFIG_HOME: home,
         PASSCONTROL_GATEWAY: `http://127.0.0.1:${gatewayPort}`,
-        PASSPORT_ID: "pid",
+        PASSPORT_ID: passportId,
         PASSPORT_SECRET: SEED,
         NO_COLOR: "1",
         CI: "1",
@@ -110,13 +109,7 @@ describe("a sidecar started before its gateway", () => {
   it("waits through a gateway that answers 503 while it starts", async () => {
     const gatewayPort = await freePort();
     let ready = false;
-    await gatewayOn(gatewayPort, (res) => {
-      if (!ready) {
-        res.statusCode = 503;
-        return res.end("starting");
-      }
-      visaAnswer(res);
-    });
+    await gatewayOn(gatewayPort, () => ready ? visaAnswer() : new Response("starting", { status: 503 }));
     const s = await runSidecar(gatewayPort);
     expect(await until(() => /not answering yet/i.test(s.out()))).toBe(true);
     ready = true;
@@ -146,17 +139,13 @@ describe("a sidecar whose visa warmed", () => {
 
 describe("a sidecar whose passport the gateway refuses", () => {
   it.each([
-    [401, { error: "unknown_passport" }, /unknown_passport/],
+    [401, { error: "unknown_passport" }, /401/],
     [403, { error: "agent_not_active" }, /suspended or revoked/],
     // Review #3: retrying cannot fix a malformed scope row, so it stops at once and says where to look.
     [409, { error: "agent_scope_invalid" }, /scope list is malformed/],
   ])("exits at once on %s, with the gateway's reason", async (status, body, reason) => {
     const gatewayPort = await freePort();
-    await gatewayOn(gatewayPort, (res) => {
-      res.statusCode = status;
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(body));
-    });
+    await gatewayOn(gatewayPort, () => Response.json(body, { status }));
     const s = await runSidecar(gatewayPort);
     expect(await until(() => s.exitCode() !== null, 10_000)).toBe(true);
     expect(s.exitCode()).toBe(1);

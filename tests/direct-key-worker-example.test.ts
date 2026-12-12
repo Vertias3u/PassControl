@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { isolatedChildEnv } from "./support/isolated-child-env.mjs";
 
 const KEY = "pc_agent_" + "k".repeat(35) + "Zz9_-Ab1";
 
@@ -51,7 +52,7 @@ afterEach(async () => {
 function run(env: Record<string, string>): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["examples/direct-key-worker.mjs"], {
-      env: { NODE_ENV: "test", PATH: process.env.PATH ?? "", ...env },
+      env: isolatedChildEnv({ NODE_ENV: "test", PATH: process.env.PATH ?? "", ...env }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";

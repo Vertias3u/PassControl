@@ -15,7 +15,7 @@ import { serviceCallExplanation, serviceLabelFor } from "@/lib/services/presenta
 import type { ProviderId } from "@/lib/providers";
 import { browserClient } from "@/lib/supabase/client";
 
-type CopyKind = "secret" | "env" | "install" | "client" | "smoke" | "sidecar" | "import" | "mcp";
+type CopyKind = "id" | "secret" | "env" | "install" | "client" | "smoke" | "sidecar" | "import" | "mcp";
 type ConnectMode = "sdk" | "sidecar" | "mcp";
 const PASSPORT_AUTH_METHODS = ["passport", "passport_proof_per_request"] as const;
 
@@ -183,14 +183,22 @@ export function PassportStoreAndConnect({
   );
 
   return (
-    <div className="grid gap-4" data-passport-connect-state={verified ? "verified" : row ? "recorded" : "waiting"}>
+    <div className="grid gap-4" data-state="pq-root-reveal" data-passport-connect-state={verified ? "verified" : row ? "recorded" : "waiting"}>
       <div className="pc-secret-warning">
-        <strong>Shown once.</strong>
+        <strong>Shown once. Back up the private passport before closing.</strong>
         <span>
           Save this only in the agent&apos;s private runtime or secret manager. Do not paste it into source code,
           chat, tickets, logs, a browser-exposed environment variable, or a client&apos;s API-key or token field —
           it is a private key, not an API key, and the gateway will refuse it and flag it as exposed.
         </span>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <code className="break-all">PASSPORT_ID={passportId}</code>
+        <div className="flex flex-wrap gap-2">
+          {copyButton("id", "Copy passport ID", passportId)}
+          {mode === "sdk" ? copyButton("secret", "Copy Passport secret", passportSecret) : null}
+        </div>
       </div>
 
       <div className="pc-segmented" aria-label="Passport connection method">
@@ -291,7 +299,7 @@ export function PassportStoreAndConnect({
               <div><strong id="passport-secret-heading">2. Paste the one-time Passport secret</strong><small className="block text-muted-foreground">Copy this once the command is waiting, not before: it asks with hidden input, so nothing appears as you paste. Copying it earlier replaces the command on your clipboard.</small></div>
               {copyButton("secret", "Copy Passport secret", passportSecret)}
             </div>
-            <pre className="pc-secret-block is-secret whitespace-pre-wrap break-all">{passportSecret}</pre>
+            <pre className="pc-secret-block is-secret whitespace-pre-wrap break-all">{`PASSPORT_SECRET=${passportSecret}`}</pre>
           </section>
           {mode === "sidecar" && serviceSetup ? (
             <section className="grid gap-2" aria-labelledby="passport-svc-sidecar-heading">

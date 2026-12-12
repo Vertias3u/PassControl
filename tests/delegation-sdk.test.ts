@@ -129,23 +129,23 @@ describe("PassControl.fromDelegation and delegate()", () => {
     expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/api/auth/challenge"))).toBe(false);
   });
 
-  it("delegate() from the agent signs link 1; from a worker, link 2 under its chain", () => {
+  it("delegate() from the agent signs link 1; from a worker, link 2 under its chain", async () => {
     const agent = new PassControl({ gateway: AUD, passportId: root.id, passportSecret: root.priv });
     const w1 = generateWorkerKey();
-    const l1 = agent.delegate({ workerPublicKey: w1.publicKey, scope: SCOPE, capMicrocents: 1000, ttlSeconds: 600 });
+    const l1 = await agent.delegate({ workerPublicKey: w1.publicKey, scope: SCOPE, capMicrocents: 1000, ttlSeconds: 600 });
     expect(l1.chain).toHaveLength(1);
     const worker = PassControl.fromDelegation({ gateway: AUD, chain: l1.chain, workerPrivateKey: w1.privateKey });
     const w2 = generateWorkerKey();
-    const l2 = worker.delegate({ workerPublicKey: w2.publicKey, scope: [{ provider: "anthropic", models: ["claude-haiku-4-5"] }], capMicrocents: 100, ttlSeconds: 60 });
+    const l2 = await worker.delegate({ workerPublicKey: w2.publicKey, scope: [{ provider: "anthropic", models: ["claude-haiku-4-5"] }], capMicrocents: 100, ttlSeconds: 60 });
     expect(l2.chain).toHaveLength(2);
     expect(gatewayCheck(l2.chain)).toMatchObject({ ok: true, leaf: { sub: w2.publicKey } });
   });
 
-  it("delegate() takes the issuer as audience when the gateway is reached at another address", () => {
+  it("delegate() takes the issuer as audience when the gateway is reached at another address", async () => {
     const agent = new PassControl({ gateway: "http://localhost:3001", passportId: root.id, passportSecret: root.priv });
-    const { chain } = agent.delegate({ workerPublicKey: generateWorkerKey().publicKey, scope: SCOPE, capMicrocents: 1, ttlSeconds: 60, audience: AUD });
+    const { chain } = await agent.delegate({ workerPublicKey: generateWorkerKey().publicKey, scope: SCOPE, capMicrocents: 1, ttlSeconds: 60, audience: AUD });
     expect(gatewayCheck(chain)).toMatchObject({ ok: true });
-    const defaulted = agent.delegate({ workerPublicKey: generateWorkerKey().publicKey, scope: SCOPE, capMicrocents: 1, ttlSeconds: 60 });
+    const defaulted = await agent.delegate({ workerPublicKey: generateWorkerKey().publicKey, scope: SCOPE, capMicrocents: 1, ttlSeconds: 60 });
     expect(gatewayCheck(defaulted.chain)).toMatchObject({ ok: false, reason: "audience" });
   });
 

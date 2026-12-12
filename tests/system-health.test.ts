@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { curated } from "./support/curated-source";
 
 const rpc = vi.fn();
 const redisReads = vi.hoisted(() => ({
@@ -127,6 +128,12 @@ describe("system health snapshot", () => {
     expect(redis?.impact?.security.summary).toMatch(/Direct Agent Key verification remains fail-closed/i);
     expect(redis?.impact?.security.summary).not.toMatch(/all credentials|same fail mode/i);
   });
+
+  it("omits the post-quantum probe and row from the public snapshot collector", () => {
+    expect(curated("lib/system-health/index.ts")).not.toMatch(/probePqRuntime|pqRuntimeProbe|Post-quantum runtime/);
+    expect(curated("lib/system-health/pq-runtime.ts").trim()).toBe("");
+  });
+
 
 
   it("distinguishes exact-prefix extras from gaps, duplicates, mismatches, and unvetted rows", () => {

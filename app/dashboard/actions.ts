@@ -1326,7 +1326,7 @@ async function completeKeyImportBody(input: {
   // actions, but deliberately defer their route revalidation. The browser has
   // generated the private passport and cannot commit it to reveal-once React
   // state until this action returns. Revalidating here remounts the on-ramp and
-  // destroys that secret. KeyImportOnramp refreshes only after acknowledgement.
+  // destroys that secret. ProviderKeyOnramp refreshes only after acknowledgement.
   const credentialId = await addProviderKeyForUser(auth, keyInput, false);
   const created = await withImportedCredential(auth, credentialId, provider, () =>
     createAgentForUser(auth, { ...agentInput, passportProof: input.passportProof, ...choice })

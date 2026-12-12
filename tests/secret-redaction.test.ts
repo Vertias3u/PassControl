@@ -10,6 +10,7 @@ import {
   secretsToRedact,
 } from "@/lib/providers/secret-redaction";
 import { LOCAL_NO_KEY } from "@/lib/providers";
+import { expectLinearGrowth } from "./support/secret-timing";
 
 const KEY = "sk-proj-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z-ECHO_TEST";
 const enc = new TextEncoder();
@@ -231,21 +232,29 @@ describe("transformed echoes", () => {
     expect(await pipe(events, secrets)).toEqual(events);
   });
 
-  // ~100 needles for a real-length key now, not one: a big buffered answer and a long
-  // stream must still pass quickly.
-  it("redacts a 2 MB body and a 2 MB stream quickly", async () => {
-    const filler = "The quick brown fox jumps over the lazy dog. ".repeat(46_000);
-    const body = `${filler}${ANT}${filler}`;
-    let started = performance.now();
-    const out = clean(body);
-    expect(performance.now() - started).toBeLessThan(1_500);
-    expect(out.text).not.toContain(SECRET.slice(0, 12));
-    const chunks = (body.match(/[\s\S]{1,512}/g) ?? []).map((c) => `data: ${JSON.stringify({ d: c })}\n\n`);
-    started = performance.now();
-    const joined = (await pipe(chunks, secrets)).join("");
-    expect(performance.now() - started).toBeLessThan(3_000);
-    expect(joined).toContain(PROVIDER_KEY_REDACTION);
+  // Keep the same ~100 needles and one echo at each size, so the comparisons
+  // measure growth in body bytes or in the number of fixed-size SSE chunks.
+  const largeBody = (repeats: number) => {
+    const filler = "The quick brown fox jumps over the lazy dog. ".repeat(repeats);
+    return `${filler}${ANT}${filler}`;
+  };
+
+  it("redacts a large buffered body in linear time", async () => {
+    const small = largeBody(5_750);
+    const large = largeBody(46_000);
+    expect(clean(large).text).not.toContain(SECRET.slice(0, 12));
+    await expectLinearGrowth(() => clean(small), () => clean(large), 1_500);
   });
+
+  it("redacts a long SSE stream in linear time", async () => {
+    const chunks = (body: string) => (body.match(/[\s\S]{1,512}/g) ?? [])
+      .map((part) => enc.encode(`data: ${JSON.stringify({ d: part })}\n\n`));
+    const small = chunks(largeBody(5_750));
+    const large = chunks(largeBody(46_000));
+    const run = async (input: Uint8Array[]) => (await pipe(input, secrets)).join("");
+    expect(await run(large)).toContain(PROVIDER_KEY_REDACTION);
+    await expectLinearGrowth(() => run(small), () => run(large), 3_000);
+  }, 45_000);
 
   // WAS THE DOCUMENTED LIMIT, pinned here as "does NOT catch" until 2026-11-10. A key
   // streamed a few characters per event never forms a 12-character byte run: only

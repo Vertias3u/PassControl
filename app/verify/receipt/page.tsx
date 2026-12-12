@@ -12,15 +12,16 @@
 // why the page can honestly say the receipt never leaves the visitor's browser.
 //
 // A static segment, so Next resolves it ahead of [passportId]. Safe: a passport
-// id is a 43-character base64url public key and can never be "receipt".
+// id is a public passport key and can never be "receipt".
 import { IssuerReachNotice } from "@/components/IssuerReachNotice";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SiteLogo, SITE_BRAND_LABEL } from "@/components/SiteBrand";
+import { instanceIssuer } from "@/lib/crypto/instanceKey";
 import { ReceiptVerifier } from "@/components/ReceiptVerifier";
 
 function receiptFooterCopy(): string {
-  return "The receipt never leaves this browser.";
+  return "The signed receipt stays in this browser. Checkpoint lookups send its receipt ID to the issuer.";
 }
 
 // Reads no database, but must stay dynamic so it carries a per-request nonce —
@@ -52,7 +53,7 @@ export default function VerifyReceiptPage() {
 
       <IssuerReachNotice />
 
-      <ReceiptVerifier />
+      <ReceiptVerifier localIssuer={instanceIssuer() ?? undefined} localRootThumbprint={process.env.INSTANCE_ROOT_THUMBPRINT} />
 
       <section className="rounded-xl border border-border bg-secondary/50 p-6 text-sm leading-6 text-muted-foreground sm:p-8">
         <h2 className="m-0 text-base font-bold text-foreground">

@@ -1,14 +1,16 @@
 // Compatibility vocabulary shared by the Control API and the standalone CLI.
 // The CLI ships without the Next app, so this plain ESM module is the canonical
 // runtime source; its declaration lets Edge TypeScript import the same values.
+import { AGENT_TOKEN_VERSION, RECEIPT_VERSION, SESSION_VERSION, STATEMENT_VERSION } from "./artifact-policy.mjs";
+
 export const CONTROL_API_PROTOCOL = { minimum: 1, maximum: 1 };
 export const GATEWAY_API_PROTOCOL = { minimum: 1, maximum: 1 };
 // 3 (Bet D, 2026-10-10): a WORKER's receipt, auth.kind "delegated". Moved so a verifier
 // that predates delegation refuses it as too new instead of rendering it as passport-signed.
 // 4: an ending sent by the gateway on the owner's stop. Older verifiers must refuse it.
-export const DOOR_ACT_RECEIPT_VERSION = 5;
-export const RECEIPT_PROTOCOL = { minimum: 1, maximum: DOOR_ACT_RECEIPT_VERSION };
-export const AGENT_TOKEN_PROTOCOL = { minimum: 1, maximum: 1 };
+export const DOOR_ACT_RECEIPT_VERSION = RECEIPT_VERSION.lastEd25519;
+export const RECEIPT_PROTOCOL = { minimum: 1, maximum: RECEIPT_VERSION.max };
+export const AGENT_TOKEN_PROTOCOL = { minimum: 1, maximum: AGENT_TOKEN_VERSION.max };
 export const WORKSPACE_EXPORT_PROTOCOL = { minimum: 1, maximum: 1 };
 
 /**
@@ -31,7 +33,7 @@ export const WORKSPACE_EXPORT_PROTOCOL = { minimum: 1, maximum: 1 };
  * it means a self-hoster who upgrades the CLI before their gateway will see it,
  * and the release note has to say so.
  */
-export const STATEMENT_PROTOCOL = { minimum: 1, maximum: 1 };
+export const STATEMENT_PROTOCOL = { minimum: 1, maximum: STATEMENT_VERSION.max };
 
 /**
  * Session seals (`passcontrol-session+jws`): one signed commitment over every
@@ -44,7 +46,7 @@ export const STATEMENT_PROTOCOL = { minimum: 1, maximum: 1 };
  * that predates seals as "unavailable", which is true — `verify session` has
  * nothing to verify there — and the release note must say so.
  */
-export const SESSION_PROTOCOL = { minimum: 1, maximum: 1 };
+export const SESSION_PROTOCOL = { minimum: 1, maximum: SESSION_VERSION.max };
 
 export const CLIENT_PROTOCOLS = Object.freeze({
   control_api: CONTROL_API_PROTOCOL,

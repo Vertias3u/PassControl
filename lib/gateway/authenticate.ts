@@ -1,3 +1,5 @@
+import { acceptSignature, LATTICE_REFUSAL, SIGNATURES_PAUSED } from "@/lib/crypto/registry";
+import { findAuthenticatablePassport } from "@/lib/auth/passport";
 // Authentication for every data-plane route: the passport visa door and the
 // Direct Agent Key door, sender-proof enforcement, and the helpers they share.
 //
@@ -13,6 +15,7 @@ import {
   verifySenderProof,
   extractVisaToken,
   SENDER_PROOF_HEADER,
+  SENDER_PROOF_MAX_CHARS,
   SENDER_PROOF_WINDOW_SECONDS,
 } from "@/lib/auth/visa";
 import {
@@ -21,6 +24,9 @@ import {
   type DirectKeyPrincipal,
 } from "@/lib/auth/direct-key";
 import { claimNonce, touchLastSeen, flagPassportSecretExposed } from "@/lib/state/redis";
+import { readKillState, type KillState } from "@/lib/state/killswitch";
+import { passKillOptions } from "@/lib/state/pass-revocation";
+import { ALGS, decodeCanonical, passIdFor } from "@/lib/crypto/pq";
 import { passportIdIfSecret } from "@/lib/auth/passport-secret-detect";
 import { readCurrentAgentPolicyAndShadow } from "@/lib/state/policy";
 import { serviceClient } from "@/lib/supabase";
@@ -58,15 +64,16 @@ export type PassportPrincipal = {
   spentTokens: number;
   spentMicrocents: number;
   passportId: string;
+  pid: string | null;
   visaJti: string;
   visaExpiresAt?: number;
   /**
-   * Present only on a WORKER's visa (ver 3, Bet D). `passportId` and `agentId` stay
+   * Present only on a WORKER's visa (ver 6, Bet D). `passportId` and `agentId` stay
    * the root passport and its agent, so every kill, suspend, denylist and budget check
    * still applies; this names who actually acts and the caps it acts under.
    */
   delegation?: PrincipalDelegation;
-  /** Present only on a mission visa (ver 4, idea 11): the mission and revision it was minted under. */
+  /** Present only on a mission visa (ver 7, idea 11): the mission and revision it was minted under. */
   mission?: { id: string; hash: string };
 };
 
@@ -75,14 +82,14 @@ export type PrincipalDelegation = {
   jti: string;
   depth: number;
   chainHash: string;
-  links: { dlg: string; cap: number; iat: number; exp: number }[];
+  links: { sub: string; pid: string | null; dlg: string; cap: number; iat: number; exp: number }[];
 };
 
 export type GatewayPrincipal = PassportPrincipal | DirectKeyPrincipal;
 export type VisaScope = { provider: string; models: string[] };
 
 export type GatewayAuthentication =
-  | { ok: true; principal: GatewayPrincipal; db: ServiceDatabase; credentialToken: string }
+  | { ok: true; principal: GatewayPrincipal; db: ServiceDatabase; credentialToken: string; kill?: KillState }
   | { ok: false; response: Response };
 
 /** What the sender-constraint check can yield. A worker's method is set by the provider route alone. */
@@ -117,19 +124,59 @@ export type SenderProofEvaluation =
   | { verdict: SenderProofObservation }
   | { verdict: "unavailable" };
 
+type PassPublicKeyRead =
+  | { kind: "found"; pub: string }
+  | { kind: "missing" }
+  | { kind: "unreadable" };
+
+async function readPassPublicKey(db: ServiceDatabase, principal: PassportPrincipal): Promise<PassPublicKeyRead> {
+  const passportId = principal.delegation?.actor ?? principal.passportId;
+  try {
+    let owner = { userId: principal.userId, agentId: principal.agentId };
+    if (principal.delegation) {
+      const worker = await findAuthenticatablePassport(db, passportId, "id,user_id,status");
+      if (!worker.ok) return { kind: worker.code === "lookup_failed" ? "unreadable" : "missing" };
+      if (typeof worker.agent.user_id !== "string") return { kind: "unreadable" };
+      owner = { userId: worker.agent.user_id, agentId: worker.agent.id };
+    }
+    const { data, error } = await db.from("agent_passes").select("pub")
+      .eq("user_id", owner.userId).eq("agent_id", owner.agentId)
+      .eq("passport_pubkey", passportId).eq("pid", principal.pid).maybeSingle();
+    if (error) return { kind: "unreadable" };
+    if (typeof data?.pub === "string") return { kind: "found", pub: data.pub };
+    return { kind: "missing" };
+  } catch {
+    return { kind: "unreadable" };
+  }
+}
+
 export async function evaluateSenderProof(
   req: Request,
   credentialToken: string,
-  principal: PassportPrincipal
+  principal: PassportPrincipal,
+  passPublicKey?: string,
+  db?: ServiceDatabase,
 ): Promise<SenderProofEvaluation> {
+  const header = req.headers.get(SENDER_PROOF_HEADER);
+  if (!header) return { verdict: "missing" };
+  if (header.length > SENDER_PROOF_MAX_CHARS) return { verdict: "invalid" };
+
+  const alg = "ML-DSA-44";
+  let pub = passPublicKey;
+  if (pub === undefined && db) {
+    const read = await readPassPublicKey(db, principal);
+    if (read.kind === "unreadable") return { verdict: "unavailable" };
+    pub = read.kind === "found" ? read.pub : undefined;
+  }
+  const key = decodeCanonical(pub, ALGS[alg].publicKeyBytes);
+  if (!key || !pub || passIdFor({ kty: "AKP", alg, pub }) !== principal.pid) return { verdict: "invalid" };
+
   const proof = verifySenderProof({
-    proof: req.headers.get(SENDER_PROOF_HEADER),
+    proof: header,
     method: req.method,
     url: req.url,
     visa: credentialToken,
-    // A worker's visa binds the WORKER's key (cnf = thumbprint of act.sub): a proof
-    // made with the parent's passport key must not pass for it.
-    passportId: principal.delegation?.actor ?? principal.passportId,
+    passPublicKey: key,
   });
   if (!proof.ok) {
     if (proof.reason === "missing") return { verdict: "missing" };
@@ -141,7 +188,7 @@ export async function evaluateSenderProof(
     // A future-dated proof accepted at one edge of the skew window remains
     // time-valid until the opposite edge, hence 2x window plus one second.
     const claimed = await claimNonce(
-      `sender-proof:${proof.jti}`,
+      `sender-proof:${principal.agentId}:${proof.jti}`,
       SENDER_PROOF_WINDOW_SECONDS * 2 + 1
     );
     return { verdict: claimed ? "pass" : "replayed" };
@@ -154,8 +201,11 @@ export async function enforceSenderConstraint(
   req: Request,
   credentialToken: string,
   principal: PassportPrincipal,
-  policy: Awaited<ReturnType<typeof readCurrentAgentPolicyAndShadow>>
+  policy: Awaited<ReturnType<typeof readCurrentAgentPolicyAndShadow>>,
+  kill: Pick<KillState, "passRevoked" | "passPublicKey"> = {},
+  db?: ServiceDatabase,
 ): Promise<SenderConstraintResult> {
+  if (kill.passRevoked) return { ok: false, response: err(403, "blocked_suspended") };
   const mode = policy.senderConstraintMode;
   if (mode === null) {
     return { ok: false, response: err(503, "sender_constraint_state_unavailable") };
@@ -172,7 +222,11 @@ export async function enforceSenderConstraint(
     return { ok: true, authMethod: "passport" };
   }
 
-  const { verdict } = await evaluateSenderProof(req, credentialToken, principal);
+  if (acceptSignature({ artifact: "sender_proof", alg: "ML-DSA-44" }) === LATTICE_REFUSAL) {
+    if (mode === "observe" && !req.headers.has(SENDER_PROOF_HEADER)) return { ok: true, authMethod: "passport" };
+    return { ok: false, response: errMessage(503, LATTICE_REFUSAL, SIGNATURES_PAUSED) };
+  }
+  const { verdict } = await evaluateSenderProof(req, credentialToken, principal, kill.passPublicKey, db);
 
   if (mode === "observe") {
     // Admitted whatever the verdict, and `authMethod` stays `passport`: the
@@ -280,7 +334,7 @@ export async function authenticateGatewayRequest(
   route: string = "api.proxy",
   // Also read `Authorization: token <x>`, after Bearer and x-api-key. The
   // service route only: it is what GitHub's own clients send.
-  options: { tokenScheme?: boolean; acceptDelegated?: boolean } = {}
+  options: { tokenScheme?: boolean; acceptDelegated?: boolean; service?: string } = {}
 ): Promise<GatewayAuthentication> {
   // extractVisaToken is intentionally still the one header-precedence source:
   // Authorization Bearer wins over x-api-key, including when they carry
@@ -370,6 +424,11 @@ export async function authenticateGatewayRequest(
     }
   }
 
+  // Switch first: in ordinary mode this is the only work done here.
+  if (acceptSignature({ artifact: "sender_proof", alg: "ML-DSA-44" }) === LATTICE_REFUSAL &&
+      req.headers.has(SENDER_PROOF_HEADER)) {
+    return { ok: false, response: errMessage(503, LATTICE_REFUSAL, SIGNATURES_PAUSED) };
+  }
   const claims = await verifyVisa(credential.token);
   if (!claims) {
     // C2. The Direct Agent Key door is limited before any work; this one only
@@ -458,6 +517,7 @@ export async function authenticateGatewayRequest(
     spentTokens: Number(claims.st ?? 0),
     spentMicrocents: Number(claims.sc ?? 0),
     passportId: claims.sub,
+    pid: claims.pid,
     visaJti: claims.jti,
     visaExpiresAt: claims.exp,
     ...(claims.mid && claims.mis ? { mission: { id: claims.mid, hash: claims.mis } } : {}),
@@ -468,20 +528,24 @@ export async function authenticateGatewayRequest(
             jti: claims.act.dlg,
             depth: claims.act.dep,
             chainHash: claims.act.ch,
-            links: claims.dc.map((l) => ({ dlg: l.dlg, cap: l.cap, iat: l.iat, exp: l.exp })),
+            links: claims.dc.map(link => ({ ...link, sub: link.sub ?? claims.sub })),
           },
         }
       : {}),
   };
   // A signed bearer alone cannot identify a presenter whose agent requires
   // sender proof. On failure the decoy still trips as an unauthenticated canary.
+  let killRead: Promise<KillState> | undefined;
   const decoyBeside = await tripwireForSecondaryCredentials(
     req,
     db,
     async () => {
       try {
-        const policy = await readCurrentAgentPolicyAndShadow(db, principal.userId, principal.agentId);
-        const sender = await enforceSenderConstraint(req, credential.token, principal, policy);
+        killRead ??= readKillState(principal.userId, { ...passKillOptions(principal), service: options.service });
+        const [policy, kill] = await Promise.all([
+          readCurrentAgentPolicyAndShadow(db, principal.userId, principal.agentId), killRead,
+        ]);
+        const sender = await enforceSenderConstraint(req, credential.token, principal, policy, kill, db);
         if (sender.ok) return { kind: "agent", userId: principal.userId, agentId: principal.agentId };
       } catch {
         // Unavailable policy/proof state cannot authorize presenter attribution.
@@ -492,5 +556,5 @@ export async function authenticateGatewayRequest(
     route
   );
   if (decoyBeside) return { ok: false, response: decoyBeside };
-  return { ok: true, db, credentialToken: credential.token, principal };
+  return { ok: true, db, credentialToken: credential.token, principal, ...(killRead ? { kill: await killRead } : {}) };
 }

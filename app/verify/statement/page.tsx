@@ -22,7 +22,7 @@
 // copy on this page should read as though it exists.
 //
 // A static segment, so Next resolves it ahead of [passportId]. Safe: a passport
-// id is a 43-character base64url public key and can never be "statement".
+// id is a public passport key and can never be "statement".
 import { ChevronDown } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";

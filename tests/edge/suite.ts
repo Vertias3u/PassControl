@@ -1,3 +1,4 @@
+import { pqChallenge, testPass, testPassBinding } from "../support/pq-pass";
 import { resetIo, io, USER, AGENT, FOREIGN, OTHER_USER, KEY, DIRECT, PRIVATE_MARKER, PROVIDER_KEY } from './io';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { autoImplementMethods } from 'next/dist/server/route-modules/app-route/helpers/auto-implement-methods';
@@ -32,13 +33,15 @@ export function proof(fields: Record<string, unknown> = {}) {
   return { payload, signature: Buffer.from(ed25519.sign(Buffer.from(payload, 'base64url'), seed)).toString('base64url') };
 }
 export function params(route: Route, value = AGENT): Record<string, any> {
-  return { id: route.path.includes('passports/') ? PASSPORT : value, passportId: PASSPORT, seq: '1', attemptId: FOREIGN, provider: 'openai', service: 'github', path: route.path.includes('/svc/') ? ['repos', 'acme', 'web', 'issues'] : ['v1', 'chat', 'completions'] };
+  return { id: route.path.startsWith('/agents/') ? 'slh1.' + 'A'.repeat(43) : route.path.includes('passports/') ? PASSPORT : value,
+    pid: 'pass1.' + 'A'.repeat(43), passportId: PASSPORT, seq: '1', attemptId: FOREIGN, provider: 'openai', service: 'github', path: route.path.includes('/svc/') ? ['repos', 'acme', 'web', 'issues'] : ['v1', 'chat', 'completions'] };
 }
 export function urlFor(route: Route, p = params(route)) {
   return 'https://edge.example' + route.path.replace(/\[\.\.\.path\]/g, p.path.join('/')).replace(/\[([^\]]+)\]/g, (_, k: string) => encodeURIComponent(String(p[k])));
 }
 function baseBody(route: Route) {
-  if (route.path.endsWith('/challenge') || route.path.endsWith('/agent-token')) return proof();
+  if (route.path.endsWith('/challenge')) return pqChallenge();
+  if (route.path.endsWith('/agent-token')) return proof();
   if (route.path.endsWith('/delegated')) return { ...proof(), chain: [] };
   if (route.path.endsWith('/device/token')) return { device_code: 'd'.repeat(43) };
   if (route.path.endsWith('/device/start')) return { client_name: 'edge client' };
@@ -75,7 +78,7 @@ const scalarBodyFields = [
   'name', 'client_name', 'device_code', 'id', 'agent_id', 'origin', 'subject', 'model',
   'amount', 'tokens', 'microcents', 'budget_tokens', 'budget_cents', 'max_tokens', 'expected_revision',
   'outcome', 'passportPubkey', 'passportProof', 'graceSeconds', 'expiresAt', 'payload', 'signature',
-  'action', 'code', 'jti', 'mode', 'owner_key_id', 'provider', 'seen_action', 'status', 'strategy', 'timestamp', 'ts',
+  'certificate', 'pop', 'pid', 'action', 'code', 'jti', 'mode', 'owner_key_id', 'provider', 'seen_action', 'status', 'strategy', 'timestamp', 'ts',
 ];
 
 function hostileBody(route: Route, field: string) {
@@ -115,11 +118,15 @@ export function routeSuite(route: Route, extraCases?: () => void) {
       vi.stubEnv('SENTRY_DSN', '');
       vi.stubEnv('SYSTEM_HEALTH_OPERATORS', '');
       await resetIo();
-      io.rows.agents = [ownAgent()];
+      io.rows.agents = [/\/(?:challenge|agent-token)$/.test(route.path) ? { ...ownAgent(), passport_pubkey: testPass.passportId } : ownAgent()];
+      io.rows.agent_passes = [{ pid: testPass.pid, passport_pubkey: testPass.passportId,
+        agent_id: AGENT, user_id: USER, pub: testPass.jwk.pub, pass_revocations: [],
+        nbf: new Date(Date.now() - 3_600_000).toISOString(), exp: new Date(Date.now() + 3_600_000).toISOString() }];
+      io.cache.set(`killswitch:passes-loaded:${USER}`, 1);
       // The tenant's credential: since the whole-repo review (2026-11-25) a provider key is
       // read only for the credential the endpoint decision named, never unbound.
       io.rows.provider_credentials = [{ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', user_id: USER, provider: 'openai', endpoint_base_url: null, is_active: true }];
-      const input = { agentId: AGENT, userId: USER, passportId: PASSPORT, scope: [{ provider: 'openai', models: ['*'] }], budgetTokens: null, budgetCents: null, spentTokens: 0, spentMicrocents: 0, jti: crypto.randomUUID() };
+      const input = { agentId: AGENT, userId: USER, ...testPassBinding, scope: [{ provider: 'openai', models: ['*'] }], budgetTokens: null, budgetCents: null, spentTokens: 0, spentMicrocents: 0, jti: crypto.randomUUID() };
       visa = (await mintVisa(input)).token;
       otherVisa = (await mintVisa({ ...input, agentId: FOREIGN, userId: OTHER_USER })).token;
       const parts = visa.split('.');
@@ -170,9 +177,16 @@ export function routeSuite(route: Route, extraCases?: () => void) {
 
     if (route.path === '/api/auth/agent-token') {
       it('R2-F5 refuses a signed hostile-object ttl with 400', async () => {
-        const res = await invoke(route, 'POST', JSON.stringify(proof({ ttl: hostileObject })));
+        const res = await invoke(route, 'POST', JSON.stringify(pqChallenge({ purpose: 'agent-token', pid: testPass.pid, aud: 'https://shop.example', ttl: hostileObject })));
         expect(res.status).toBe(400);
         expect(await res.json()).toMatchObject({ error: 'invalid_payload' });
+      });
+      it('requires an upgrade for a signed Ed25519 passport proof', async () => {
+        io.rows.agents = [ownAgent()];
+        const res = await invoke(route, 'POST', JSON.stringify(proof({ purpose: 'agent-token' })));
+        expect(res.status).toBe(426);
+        expect(await res.json()).toMatchObject({ error: 'passport_algorithm_retired' });
+        expect([...io.cache.keys()].filter(key => key.startsWith('nonce:'))).toEqual([]);
       });
       // FINDING: EDGE-A02 JSON null dereferences a property and returns 500; malformed input must get 4xx. fixed.
       it('EDGE-A02 agent-token rejects JSON null without 500', async () => {
@@ -234,6 +248,10 @@ export function routeSuite(route: Route, extraCases?: () => void) {
     }
 
     if (['/api/auth/challenge', '/api/auth/agent-token', '/api/auth/delegated'].includes(route.path)) {
+      const doorProof = route.path.endsWith('/challenge') ? pqChallenge
+        : route.path.endsWith('/agent-token')
+          ? (fields: Record<string, unknown> = {}) => pqChallenge({ purpose: 'agent-token', pass_id: undefined, pid: testPass.pid, aud: 'https://shop.example', ...fields })
+          : proof;
       it.each([null, [], 42, true, 'text'])('refuses non-object envelope %j with 400', async value => {
         const res = await invoke(route, 'POST', JSON.stringify(value));
         expect(res.status).toBe(400);
@@ -241,7 +259,7 @@ export function routeSuite(route: Route, extraCases?: () => void) {
       });
       it.each(['payload', 'signature'])('refuses non-string %s before proof processing', async field => {
         for (const value of [null, 1, true, [], {}, hostileObject]) {
-          const res = await invoke(route, 'POST', JSON.stringify({ ...proof(), chain: ['unused'], [field]: value }));
+          const res = await invoke(route, 'POST', JSON.stringify({ ...doorProof(), chain: ['unused'], [field]: value }));
           expect(res.status).toBe(400);
           expect(await res.json()).toMatchObject({ error: 'missing_fields' });
         }
@@ -254,15 +272,16 @@ export function routeSuite(route: Route, extraCases?: () => void) {
       });
       it.each(['passport_id', 'nonce'])('refuses non-string signed %s', async field => {
         for (const value of [null, 1, true, [], {}, hostileObject]) {
-          const res = await invoke(route, 'POST', JSON.stringify({ ...proof({ [field]: value }), chain: ['unused'] }));
+          const res = await invoke(route, 'POST', JSON.stringify({ ...doorProof({ [field]: value }), chain: ['unused'] }));
           expect(res.status).toBe(400);
           expect(await res.json()).toMatchObject({ error: 'invalid_payload' });
         }
       });
       it('refuses an undecodable signature with the existing authentication error', async () => {
-        const res = await invoke(route, 'POST', JSON.stringify({ ...proof({ purpose: route.path.split('/').pop(), ...(route.path.endsWith('/agent-token') ? {} : { aud: undefined }) }), signature: '%', chain: ['unused'] }));
-        expect(res.status).toBe(401);
-        expect(await res.json()).toMatchObject({ error: route.path.endsWith('/delegated') ? 'invalid_delegation' : 'bad_signature' });
+        const res = await invoke(route, 'POST', JSON.stringify({ ...doorProof({ purpose: route.path.split('/').pop(), ...(route.path.endsWith('/agent-token') ? {} : { aud: undefined }) }), signature: '%', chain: ['unused'] }));
+        const retired = route.path.endsWith('/delegated');
+        expect(res.status).toBe(retired ? 426 : 401);
+        expect(await res.json()).toMatchObject({ error: retired ? 'passport_algorithm_retired' : 'bad_signature' });
       });
     }
 
@@ -273,7 +292,7 @@ export function routeSuite(route: Route, extraCases?: () => void) {
       });
     }
 
-    if (route.area === 'auth' && !route.path.includes('/device/')) {
+    if (route.area === 'auth' && !route.path.includes('/device/') && !route.path.endsWith('/passes')) {
       it.each(([
         ['payload-null', null], ['payload-array', []], ['payload-number', 1],
         ['timestamp-string', { ts: '100' }], ['timestamp-huge', { ts: 1e100 }], ['timestamp-negative', { ts: -1 }],
@@ -422,6 +441,22 @@ export function routeSuite(route: Route, extraCases?: () => void) {
           await responseContract(res, route.area);
         }
         expect(statuses).toEqual(statuses.map(() => 413));
+      });
+    }
+    if (['/api/auth/agent-token', '/api/auth/delegated'].includes(route.path)) {
+      it('refuses oversized malformed UTF-8 JSON before parsing or claiming a nonce', async () => {
+        const cap = route.cap!;
+        const malformed = '"' + 'é'.repeat(cap / 2);
+        expect(Buffer.byteLength(malformed)).toBe(cap + 1);
+        const res = await invoke(route, 'POST', malformed);
+        expect(res.status).toBe(413);
+        expect(await res.json()).toMatchObject({ error: 'payload_too_large' });
+        const atCap = malformed.slice(0, -1) + 'x';
+        expect(Buffer.byteLength(atCap)).toBe(cap);
+        const parsed = await invoke(route, 'POST', atCap);
+        expect(parsed.status).toBe(400);
+        expect(await parsed.json()).toMatchObject({ error: 'invalid_json' });
+        expect([...io.cache.keys()].filter(key => key.startsWith('nonce:'))).toEqual([]);
       });
     }
     for (const method of methods) {

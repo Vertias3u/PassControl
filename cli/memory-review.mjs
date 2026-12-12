@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from "./text-suffix.mjs";
+
 // `passcontrol memory review` (idea 13): the text of the memory entries waiting at customs,
 // shown on the owner's own machine, where it never left. The gateway holds only hashes;
 // the running sidecar matches them to this workspace's files (cli/memory-custody-sidecar.mjs).
@@ -53,7 +55,7 @@ export function formatReview(answer, { dashboard = "the agent's page on the dash
 }
 
 export async function memoryReviewCommand({ sidecarUrl, sidecarKey = null, cwd = process.cwd(), client = "claude-code", fetchImpl = fetch, print = console.log }) {
-  const url = `${sidecarUrl.replace(/\/+$/, "")}/_passcontrol/memory?cwd=${encodeURIComponent(cwd)}${client === "codex" ? "&client=codex" : ""}`;
+  const url = `${stripTrailingSlashes(sidecarUrl)}/_passcontrol/memory?cwd=${encodeURIComponent(cwd)}${client === "codex" ? "&client=codex" : ""}`;
   let answer;
   try {
     // The sidecar's own paths ask for its key (review C-03 follow-up).

@@ -1,4 +1,6 @@
 import { RELEASE_SERIES } from "@/lib/version";
+import { PROVIDERS } from "@/lib/providers";
+import { providerDisplayName } from "@/lib/model-display";
 
 
 // Served at /llms.txt — a concise, factual description for AI answer engines
@@ -15,6 +17,9 @@ const LINKS = `- Source code: https://github.com/Vertias3u/PassControl
 
 const BUILD_CONTEXT = `Early (${RELEASE_SERIES}), self-hostable, and not yet independently audited.`;
 const STATUS_CONTEXT = `${RELEASE_SERIES}, not independently audited — run it against a non-critical key first.`;
+const CLOUD_FEATURES = "";
+const CLOUD_LOCAL_CONTEXT = "";
+const CLOUD_STOP_CONTEXT = "";
 
 const BODY = `# PassControl
 
@@ -31,20 +36,42 @@ is trusted. Requests that bypass this gateway are outside its controls.
 
 ## Authentication
 - Direct Agent Keys are named, independently revocable bearer credentials for one agent.
-- Passports sign replay-protected challenges to mint visas (default five minutes,
-  configurable up to fifteen). Expiry and rotation grace are checked at mint.
+- Passports use an SLH-DSA-SHA2-128s root (slh1. ID, seed printed once as pc_slh1_...)
+  to certify short-lived 24-hour ML-DSA-44 boarding passes (pass1. ID) that renew silently.
+  Boarding passes sign replay-protected challenges to mint visas (default five minutes,
+  configurable up to fifteen). Ed25519 passports and delegations are retired (426
+  passport_algorithm_retired). Pass, passport and rotation grace deadlines cap minted
+  visa and Agent-Token lifetimes.
 - Sender-proof modes are off, observe and required. Only required mode enforces a fresh
-  request proof. The current sidecar attaches proofs; direct CLI calls, MCP chat and the
-  TypeScript SDK do not. Proofs bind method, origin/path, timestamp, nonce and visa hash,
-  not body/query or hardware custody.
+  request proof. The sidecar, direct CLI calls, MCP chat and TypeScript SDK all attach
+  pass-signed request proofs for post-quantum passports. Under LATTICE_SIGNATURES=refuse,
+  boarding passes and sender proofs pause and return lattice_signatures_refused. Proofs
+  bind method, origin/path, timestamp, nonce and visa hash, not body/query or hardware custody.
 - OS key storage is supported by the CLI. Gateway custody evidence is DECLARED, not
   verified storage. A signed revocation list needs freshness checks and excludes
   expiry, suspension and kill-switch state.
 
+## What it does
+${CLOUD_FEATURES}- Delegate to worker agents with narrower model scopes, spending caps and expiries; suspending the parent stops its workers.
+- Claude Code subscription mode uses sidecar hooks for stops and client-reported usage; model calls bypass the gateway and are not charged to gateway budgets.
+- Claude Code tool rules can refuse tools or use "Ask me first" for approval of the exact input once; these session guardrails depend on the client hooks.
+- Injection guard checks tool results for injected instructions; monitor records findings, and hold mode asks before risky actions after a strong finding. Findings are hints, not proof.
+- Signed receipts (v6, ML-DSA-44 under a root-certified instance key, with hourly
+  SLH-DSA checkpoints and an archive seal for historical Ed25519 receipts) record gateway
+  decisions; public verifiers check signatures, pinned roots, finality (with optional
+  checkpointCache next to jwksCache, keeping pending if a slow-seal wake-up fails) and
+  worker delegation chains, failing closed with archive_unavailable when a pinned-root
+  legacy check cannot authenticate the cutover seal, subject to issuer-key reachability.
+- Kill switch and suspension stop subsequent calls for an agent or workspace, including delegated workers; they cannot recall a dispatched call.
+
 ## Capabilities and limits
-- Providers: OpenAI, Anthropic, Groq, Mistral, Together, DeepSeek, Gemini, xAI, Azure OpenAI.
-- OpenAI POST Responses and Chat Completions; Anthropic Messages; xAI POST Responses only;
-  other providers use OpenAI-compatible chat. Gemini native generateContent is not supported.
+- Providers: ${PROVIDERS.map(providerDisplayName).join(", ")}.
+- Local model means OpenAI-compatible local servers such as Ollama / LM Studio, available in self-hosting with operator opt-in${CLOUD_LOCAL_CONTEXT}.
+- OpenAI and Azure OpenAI support POST Responses, Chat Completions and Embeddings;
+  Mistral supports Chat Completions and POST Embeddings; Anthropic supports Messages;
+  xAI supports POST Responses only. Local servers support OpenAI-compatible chat and
+  Ollama’s native POST /api/chat and /api/generate. Other providers use OpenAI-compatible
+  chat. Gemini native generateContent is not supported.
 - Azure OpenAI uses its v1 API at the resource address stored with the key (Microsoft-owned
   hosts only, every deployment mode). Azure calls are unpriced; a dollar limit refuses them.
 - Custom endpoints require operator opt-in. Selfhost mode permits private HTTP services;
@@ -53,7 +80,7 @@ is trusted. Requests that bypass this gateway are outside its controls.
   do not expire. Lost established state blocks rather than granting fresh capacity.
   Custom endpoints are unpriced, not free; token accounting continues.
 - Stop controls block subsequent requests, not already-dispatched calls. Kill-state reads
-  default fail-open; an operator can choose fail-closed. Persistence/no-eviction matters.
+  default fail-open; an operator can choose fail-closed.${CLOUD_STOP_CONTEXT} Persistence/no-eviction matters.
 - Logs and signed receipts are best-effort. Signatures authenticate issuer assertions,
   not provider execution, invoice accuracy or complete traffic coverage.
 - Cloud spend statements commit to receipt sets with Merkle roots. They are not an

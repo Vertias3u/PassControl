@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "@/cli/text-suffix.mjs";
 import { requestShapeFamily, type ProviderId } from "@/lib/providers";
 import { servesResponsesOnly } from "@/lib/scope";
 import { RELEASE_VERSION } from "@/lib/version";
@@ -33,7 +34,7 @@ export function buildPassportConnectSetup(input: {
   passportSecret: string;
   model: string;
 }): PassportConnectSetup {
-  const origin = input.origin.replace(/\/+$/u, "");
+  const origin = stripTrailingSlashes(input.origin);
   const envBlock = [
     `export PASSCONTROL_GATEWAY=${shellQuote(origin)}`,
     `export PASSPORT_ID=${shellQuote(input.passportId)}`,
@@ -132,7 +133,7 @@ export function buildPassportServiceSetup(input: {
   passportId: string;
   passportSecret: string;
 }): PassportServiceSetup {
-  const origin = input.origin.replace(/\/+$/u, "");
+  const origin = stripTrailingSlashes(input.origin);
   return {
     installCommand: `npm install passcontrol@^${RELEASE_VERSION} octokit`,
     envBlock: [

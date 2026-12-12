@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ agent: null as any, logs: [] as any[], tasks: [] as Promise<unknown>[], writeBarrier: null as Promise<void> | null }));
+const h = vi.hoisted(() => ({ agent: null as any, pass: null as Record<string, unknown> | null, logs: [] as any[], tasks: [] as Promise<unknown>[], writeBarrier: null as Promise<void> | null }));
 // Idea 11: these tests are about other behaviour; the agent has no mission.
 vi.mock("@/lib/mission/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/mission/store")>()),
@@ -11,7 +11,7 @@ vi.mock("@/lib/mission/store", async (importOriginal) => ({
 vi.mock('server-only', () => ({}));
 vi.mock('@vercel/functions', () => ({ waitUntil: (p: Promise<unknown>) => { h.tasks.push(p); } }));
 vi.mock('@/lib/control/auth', () => ({ authenticateApiKey: async () => ({ok:true,userId:'test-tenant',keyId:'test-key',scope:'write'}) }));
-vi.mock('@/lib/ratelimit', () => ({ rateLimit: async () => ({success:true,remaining:99}), peekRateLimit: async () => ({success:true}) }));
+vi.mock('@/lib/ratelimit', () => ({ rateLimit: async () => ({success:true,remaining:99}), rateLimitFailClosed: async () => ({success:true,remaining:99}), peekRateLimit: async () => ({success:true}) }));
 vi.mock('@/lib/audit', () => ({ recordAdminAction: async () => {} }));
 vi.mock('@/lib/observability', () => ({ captureError: async () => {}, captureSecurityEvent: async () => {}, logFailOpen: () => {} }));
 vi.mock('@/lib/owner/current', () => ({ readCurrentOwner: async () => null }));
@@ -33,10 +33,19 @@ vi.mock('@/lib/state/holds', () => ({
 }));
 vi.mock('@/lib/log', () => ({ writeLog: async (row:any) => { if (h.writeBarrier) await h.writeBarrier; h.logs.push({...row, user_id:row.userId, agent_id:row.agentId}); }, mirrorSpend: async () => {} }));
 vi.mock('@/lib/supabase', () => ({ serviceClient: () => ({
+ rpc: async (name: string, args: Record<string, unknown>) => {
+  if (name !== "register_agent_pass") throw new Error("unexpected rpc " + name);
+  h.pass = {
+   pid: args.p_pid, agent_id: args.p_agent_id, user_id: args.p_user_id, passport_pubkey: args.p_passport,
+   pub: args.p_pub, nbf: args.p_nbf, exp: args.p_exp, certificate: args.p_certificate, pass_revocations: [],
+  };
+  return { data: "created", error: null };
+ },
  from: (table:string) => {
+  if (table === "admin_audit") return { insert: async () => ({ error: null }) };
   const filters: [string,unknown][]=[];
-  const result = () => ({data: (table==='agents' ? [h.agent] : table==='agent_logs' ? h.logs : []).filter(Boolean).find(r=>filters.every(([k,v])=>r[k]===v)) ?? null,error:null});
-  const b:any={select:()=>b,eq:(k:string,v:unknown)=>{filters.push([k,v]);return b;},
+  const result = () => ({data: (table==='agents' ? [h.agent] : table==='agent_logs' ? h.logs : table==='agent_passes' ? [h.pass] : []).filter(Boolean).find(r=>filters.every(([k,v])=>r[k]===v)) ?? null,error:null});
+  const b:any={select:()=>b,limit:()=>b,eq:(k:string,v:unknown)=>{filters.push([k,v]);return b;},
    maybeSingle:async()=>result(),single:async()=>result(),
    insert:(r:any)=>{h.agent={...r,id:'11111111-2222-4333-8444-555555555555',status:'active',created_at:new Date().toISOString(),expires_at:null};return b;},
    then:(resolve:any)=>Promise.resolve(result()).then(resolve)};
@@ -45,12 +54,13 @@ vi.mock('@/lib/supabase', () => ({ serviceClient: () => ({
 }) }));
 import { POST as create } from '@/app/api/control/v1/agents/route';
 import { POST as challenge } from '@/app/api/auth/challenge/route';
+import { POST as register } from '@/app/api/auth/passes/route';
 import { POST as proxy } from '@/app/api/v1/[provider]/[...path]/route';
 import { GET as receipt } from '@/app/api/control/v1/receipts/[id]/route';
 import { GET as jwks } from '@/app/.well-known/jwks.json/route';
 
 it.each([false, true])('login verifies its receipt after real creation (receipt write delayed: %s)', async (delayed) => {
- h.agent=null; h.logs=[]; h.tasks=[];
+ h.agent=null; h.pass=null; h.logs=[]; h.tasks=[];
  let finishWrite: () => void = () => {};
  h.writeBarrier=delayed ? new Promise<void>(resolve => {finishWrite=resolve;}) : null;
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pc-login-sequence-'));
@@ -70,6 +80,7 @@ it.each([false, true])('login verifies its receipt after real creation (receipt 
   if(p==='/api/control/v1/keys/self/downgrade') return Response.json({data:{scope:'read',prefix:'pc_kkkkkkkk'}});
   const req=new Request(url,init);
   if(p==='/api/control/v1/agents') return create(req);
+  if(p==='/api/auth/passes') return register(req);
   if(p==='/api/auth/challenge') return challenge(req);
   if(p==='/api/v1/demo/chat/completions') return proxy(req,{params:Promise.resolve({provider:'demo',path:['chat','completions']})});
   if(p.startsWith('/api/control/v1/receipts/')) {
@@ -85,7 +96,19 @@ it.each([false, true])('login verifies its receipt after real creation (receipt 
  try {
   const url=new URL('../cli/login.mjs',import.meta.url).href;
   const {loginCommand}=await import(/* @vite-ignore */ url);
-  const result=await loginCommand({gateway:origin,name:'sequence-test',new:true},{fetch:fetcher,openUrl:()=>{},sleep:async()=>{}});
+  // Exercise real login custody without the host's credential helper.
+  vi.stubEnv('PASSCONTROL_KEY_STORAGE','os');
+  let storedId=''; let storedSecret='';
+  const credentialStore={name:'fake OS store',
+   write:(id:string,secret:string)=>{storedId=id;storedSecret=secret;return {ok:true};},
+   read:(id:string)=>({ok:id===storedId,secret:storedSecret}),
+  };
+  const result=await loginCommand({gateway:origin,name:'sequence-test',new:true},{fetch:fetcher,openUrl:()=>{},sleep:async()=>{},credentialStore});
+  const written=fs.readFileSync(path.join(dir,'passcontrol','config'),'utf8');
+  expect(written).toContain('PASSPORT_KEY_STORAGE=os');
+  expect(written).toMatch(/^PASSPORT_SECRET=$/m);
+  expect(written).not.toContain(storedSecret);
+  expect(storedSecret.length).toBe(64);
   await Promise.allSettled(h.tasks);
   expect(h.logs).toHaveLength(1);
   expect(h.logs[0].receipt).toEqual(expect.any(String));

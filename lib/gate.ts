@@ -215,6 +215,8 @@ export function evaluateGate(input: GateInput): GateEvaluation {
       fail("kill", "The platform kill switch is armed.", "kill:platform", 403);
     } else if (state.userKill) {
       fail("kill", "The tenant kill switch is armed.", "kill:tenant", 403);
+    } else if (state.passRevoked === true) {
+      fail("kill", "The boarding pass has been revoked.", "kill:pass_revoked", 403);
     } else if (state.denylist.includes(input.agentId)) {
       fail("kill", "The agent is on the emergency denylist.", "kill:denylist", 403);
     } else {

@@ -1,11 +1,11 @@
 "use client";
-// Passport issuance: the Ed25519 keypair is generated IN THE BROWSER. Only the
+// Passport issuance: the SLH-DSA root is generated IN THE BROWSER. Only the
 // public key is sent to the server. The private key is shown exactly once.
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { passportProofMessage, proofAudience } from "@/lib/auth/passport-proof";
-import { ed25519 } from "@noble/curves/ed25519";
-import { bytesToBase64url } from "@/lib/encoding";
+import { proofAudience } from "@/lib/auth/passport-proof";
+import { generatePassport } from "@/cli/pass-manager.mjs";
+import { signPassportProof } from "@/cli/passport-proof.mjs";
 import { parseTokenBudgetInput, parseUsdBudgetToCents } from "@/lib/budget-input";
 import { clientModelIsUsable, DEFAULT_ALLOWED_MODELS, DEFAULT_CLIENT_MODELS } from "@/lib/agent-connect";
 import { PROVIDERS, type ProviderId, offeredProviders } from "@/lib/providers";
@@ -92,7 +92,6 @@ export function PassportIssuanceModal({
   const issue = async () => {
     setBusy(true);
     setError(null);
-    const priv = ed25519.utils.randomPrivateKey();
     try {
       const budget_tokens = parseTokenBudgetInput(tokenBudget);
       const budget_cents = parseUsdBudgetToCents(costBudgetUsd);
@@ -103,12 +102,11 @@ export function PassportIssuanceModal({
       }
       const scopes = servicesOnly ? [] : [{ provider, models: allowedModels }];
       const limit = spendLimit.choice(scopes);
-      const pub = ed25519.getPublicKey(priv);
-      const passportId = bytesToBase64url(pub);
+      const { passportId, passportSecret } = generatePassport();
       const created = await createAgent({
         name,
         passportPubkey: passportId,
-        passportProof: bytesToBase64url(ed25519.sign(passportProofMessage(userId, passportId, proofAudience() ?? ""), priv)),
+        passportProof: signPassportProof(userId, passportId, passportSecret, proofAudience() ?? ""),
         scopes,
         budget_tokens: servicesOnly ? null : budget_tokens,
         budget_cents: servicesOnly ? null : budget_cents,
@@ -117,11 +115,10 @@ export function PassportIssuanceModal({
       setPubkey(passportId);
       setAgentId(created.agentId);
       setIssuedAt(created.createdAt);
-      setSecret(bytesToBase64url(priv)); // shown once, never sent
+      setSecret(`pc_slh1_${passportSecret}`);
     } catch (e) {
       setError((e as Error).message || "The passport could not be issued.");
     } finally {
-      priv.fill(0);
       setBusy(false);
     }
   };
@@ -145,7 +142,7 @@ export function PassportIssuanceModal({
         open={open}
         onOpenChange={(next) => {
           if (!next) {
-            if (secret && !stored) return;
+            if (busy || (secret && !stored)) return;
             if (secret) acknowledgeStored();
             else reset();
             return;
@@ -158,7 +155,7 @@ export function PassportIssuanceModal({
             ? "This secret exists only in this browser and cannot be retrieved later."
             : "Define the first capability and budget. The signing key is generated locally in your browser."
         }
-        preventClose={Boolean(secret && !stored)}
+        preventClose={busy || Boolean(secret && !stored)}
         showClose={!secret}
       >
       <div className="pc-issuance-dialog">
@@ -172,7 +169,7 @@ export function PassportIssuanceModal({
             </div>
             <div className="pc-boundary-note">
               <ShieldCheck aria-hidden="true" />
-              <span><strong>The private key never crosses the boundary.</strong> Only the public passport ID is sent to PassControl.</span>
+              <span><strong>The private key never crosses the boundary.</strong> PassControl receives the public passport ID and an ownership signature.</span>
             </div>
             <label className={labelCls}>
               <span className={labelText}>Agent name</span>
@@ -254,8 +251,8 @@ export function PassportIssuanceModal({
               {!servicesOnly ? (
               <label className="rounded-md border border-border bg-secondary/30 p-3 text-sm">
                 <input type="radio" className="mr-2 w-auto" checked={runtime === "mcp"} onChange={() => setRuntime("mcp")} />
-                <strong>MCP client · Passport visa</strong>
-                <span className="mt-1 block text-muted-foreground">Import into the CLI, then configure the MCP client. Current MCP uses a bearer visa and does not satisfy required sender-proof mode.</span>
+                <strong>MCP client · Passport</strong>
+                <span className="mt-1 block text-muted-foreground">Import the root into the CLI, then configure the MCP client. The CLI uses a boarding pass for per-request sender proof.</span>
               </label>
               ) : null}
             </fieldset>
@@ -291,6 +288,7 @@ export function PassportIssuanceModal({
             {error ? <p role="alert" className="pc-inline-error">{error}</p> : null}
             <div className="flex justify-end gap-3">
               <button
+                disabled={busy}
                 onClick={reset}
                 className="rounded-md border border-border bg-secondary px-3 py-1.5 text-sm font-semibold text-foreground hover:bg-secondary/80"
               >

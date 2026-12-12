@@ -9,7 +9,7 @@ import {
   MAX_FALLBACK_MODEL_LEN,
   type FallbackEntry,
 } from "./providers/fallbacks";
-import { passportIdToPublicKey } from "./crypto/ed25519";
+import { parsePassportId } from "./crypto/registry";
 import { modelPatternIsUsable, policyIsWellFormed } from "./scope";
 
 export const LIMITS = {
@@ -72,8 +72,8 @@ export function validateAgentInput(input: {
 } {
   const profile = validateAgentProfileInput(input);
   const passportPubkey = str(input.passportPubkey).trim();
-  // Must decode to a raw 32-byte Ed25519 public key.
-  if (!passportPubkey || !passportIdToPublicKey(passportPubkey)) {
+  // Both passport formats must canonically encode a public key.
+  if (!passportPubkey || !parsePassportId(passportPubkey)) {
     throw new Error("Invalid passport public key.");
   }
   return { ...profile, passportPubkey };

@@ -76,6 +76,11 @@ function scratchStack() {
 
 function run(env: Record<string, string>) {
   const { root, sumA } = scratchStack();
+  // Quiet updates with an already configured hierarchy do not run the ceremony.
+  writeFileSync(path.join(root, ".env.docker"), [
+    "INSTANCE_PQ_SIGNING_KEY=op-fixture", "CHECKPOINT_SIGNING_KEY=checkpoint-fixture",
+    "INSTANCE_ROOT_THUMBPRINT=pin-fixture", "",
+  ].join("\n"));
   const result = spawnSync("bash", [path.join(root, "scripts", "dev-stack.sh")], {
     cwd: root,
     encoding: "utf8",

@@ -100,7 +100,7 @@ describe("the failure copy on the statement page", () => {
 describe("reading a pasted artifact before any network call", () => {
   const jws = (typ: string, claims: Record<string, unknown> = {}) => {
     const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-    return `${b64({ alg: "EdDSA", typ })}.${b64({ iss: "https://gw.example.com", ...claims })}.sig`;
+    return `${b64({ alg: "EdDSA", typ })}.${b64({ iss: "https://gw.example.com", v: 1, ...claims })}.sig`;
   };
 
   it("tells a statement from a receipt from something else", () => {
@@ -200,4 +200,8 @@ describe("the dollar figure on a statement", () => {
     expect(describeCoverage(CLAIMS({ cost: 15_000 })).headline).toContain("$0.00015");
   });
 
+});
+
+it("explains an algorithm mismatch in a spend statement", () => {
+  expect(describeStatementFailure("malformed", "algorithm")).toEqual(describeFailure("malformed", "algorithm"));
 });

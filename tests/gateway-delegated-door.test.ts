@@ -1,11 +1,10 @@
+import { pqPass, pqSenderProof, testPass, testPassBinding } from "./support/pq-pass";
 // Bet D slice 3 (plans/delegation-design.md §13): a delegated visa is refused at every
 // door that has not opted in. /api/v1/self would report the PARENT's budget as the
 // worker's own, and service scopes are not part of a delegation; only the provider
 // route opts in, once its caps and revocation read exist. And on a delegated visa the
 // sender proof must be made by the WORKER's key, never the parent's.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
-import { sha256 } from "@noble/hashes/sha256";
 
 vi.mock("@vercel/functions", () => ({ waitUntil: () => undefined }));
 vi.mock("@/lib/supabase", () => ({ serviceClient: () => ({}) }));
@@ -20,15 +19,13 @@ vi.mock("@/lib/state/redis", () => ({
 import { authenticateGatewayRequest, evaluateSenderProof, type PassportPrincipal } from "@/lib/gateway/authenticate";
 import { mintDelegatedVisa, mintVisa, SENDER_PROOF_HEADER } from "@/lib/auth/visa";
 
-const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64url");
-const rootPriv = new Uint8Array(32).fill(7);
-const workerPriv = new Uint8Array(32).fill(9);
-const ROOT = b64(ed25519.getPublicKey(rootPriv));
-const WORKER = b64(ed25519.getPublicKey(workerPriv));
+const workerPass = pqPass(9);
+const ROOT = testPass.passportId;
+const WORKER = workerPass.passportId;
 const NOW = Math.floor(Date.now() / 1000);
 const URL_ = "https://gw.example/api/v1/anthropic/v1/messages";
 const base = {
-  passportId: ROOT,
+  ...testPassBinding,
   agentId: "aid",
   userId: "uid",
   jti: "visa-1",
@@ -38,16 +35,10 @@ const base = {
   spentTokens: 0,
   spentMicrocents: 0,
 };
-const LINKS = [{ dlg: "jti-0000000000000001", cap: 5_000_000, iat: NOW - 5, exp: NOW + 600 }];
+const LINKS = [{ sub: ROOT, pid: testPass.pid, dlg: "jti-0000000000000001", cap: 5_000_000, iat: NOW - 5, exp: NOW + 600 }];
 const delegatedVisa = () =>
-  mintDelegatedVisa({ ...base, actor: WORKER, delegationJti: LINKS[0]!.dlg, depth: 1, chainHash: "c".repeat(43), links: LINKS });
+  mintDelegatedVisa({ ...base, actor: WORKER, pid: workerPass.pid, delegationJti: LINKS[0]!.dlg, depth: 1, chainHash: "c".repeat(43), links: LINKS });
 
-function proof(priv: Uint8Array, visa: string) {
-  const payload = new TextEncoder().encode(
-    JSON.stringify({ htm: "POST", htu: URL_, iat: Math.floor(Date.now() / 1000), jti: crypto.randomUUID(), vh: b64(sha256(new TextEncoder().encode(visa))) })
-  );
-  return `${b64(payload)}.${b64(ed25519.sign(payload, priv))}`;
-}
 const request = (visa: string, extra: Record<string, string> = {}) =>
   new Request(URL_, { method: "POST", headers: { authorization: `Bearer ${visa}`, ...extra } });
 
@@ -103,11 +94,36 @@ describe("the sender proof on a delegated visa", () => {
   it("passes when the worker signs it", async () => {
     const { token } = await delegatedVisa();
     const p = await principalFor(token);
-    expect(await evaluateSenderProof(request(token, { [SENDER_PROOF_HEADER]: proof(workerPriv, token) }), token, p)).toEqual({ verdict: "pass" });
+    expect(await evaluateSenderProof(request(token, { [SENDER_PROOF_HEADER]: pqSenderProof(token, "POST", URL_, workerPass) }), token, p, workerPass.jwk.pub)).toEqual({ verdict: "pass" });
   });
+  it("reads a cross-account worker's pass on a sender key cache miss", async () => {
+    const { token } = await delegatedVisa();
+    const p = await principalFor(token);
+    const from = (table: string) => {
+      const filters = new Map<string, unknown>();
+      const query = {
+        select: () => query,
+        eq: (name: string, value: unknown) => { filters.set(name, value); return query; },
+        maybeSingle: async () => {
+          if (table === "agents") {
+            return { data: filters.get("passport_pubkey") === WORKER
+              ? { id: "worker-id", user_id: "worker-tenant", status: "active" } : null, error: null };
+          }
+          return { data: filters.get("user_id") === "worker-tenant" &&
+            filters.get("agent_id") === "worker-id" && filters.get("pid") === workerPass.pid &&
+            filters.get("passport_pubkey") === WORKER ? { pub: workerPass.jwk.pub } : null, error: null };
+        },
+      };
+      return query;
+    };
+    const proof = pqSenderProof(token, "POST", URL_, workerPass);
+    expect(await evaluateSenderProof(request(token, { [SENDER_PROOF_HEADER]: proof }), token, p, undefined, { from } as never))
+      .toEqual({ verdict: "pass" });
+  });
+
   it("is invalid when the PARENT signs it", async () => {
     const { token } = await delegatedVisa();
     const p = await principalFor(token);
-    expect(await evaluateSenderProof(request(token, { [SENDER_PROOF_HEADER]: proof(rootPriv, token) }), token, p)).toEqual({ verdict: "invalid" });
+    expect(await evaluateSenderProof(request(token, { [SENDER_PROOF_HEADER]: pqSenderProof(token, "POST", URL_, testPass) }), token, p, workerPass.jwk.pub)).toEqual({ verdict: "invalid" });
   });
 });

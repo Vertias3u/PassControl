@@ -49,7 +49,7 @@ export const metadata: Metadata = {
     "kill switch for AI agents",
     "per-agent spend limits",
     "OpenAI Anthropic proxy",
-    "Ed25519 passport",
+    "post-quantum passport",
   ],
   robots: {
     index: true,

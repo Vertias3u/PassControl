@@ -1,24 +1,29 @@
-// Flow B — challenge-response: an agent signs a canonical payload with its
-// passport private key and receives a short-lived work visa.
+import { acceptSignature } from "@/lib/crypto/registry";
+import { authenticatePass } from "@/lib/auth/boarding-pass";
+// Flow B — exchange a challenge signed by a registered boarding pass for a work visa.
 //
 // POST /api/auth/challenge
-// body: { payload: base64url(JSON{passport_id, ts, nonce, purpose?: "challenge"}), signature: base64url }
+// body: { payload: base64url(JSON{passport_id, pass_id, ts, nonce, purpose?: "challenge"}), signature: base64url }
 
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { clientIp } from "@/lib/http/client-ip";
 import { waitUntil } from "@vercel/functions";
 import { NextResponse } from "next/server";
-import { canonicalBase64urlToBytes, base64urlToBytes, bytesToUtf8 } from "@/lib/encoding";
-import { verifySignature, passportIdToPublicKey } from "@/lib/crypto/ed25519";
+import { decodeAgentWireBase64 } from "@/cli/ed25519-verification.mjs";
+import { bytesToUtf8 } from "@/lib/encoding";
+import { activeSignatureBudget, ROOT_ALG, parsePassId, parsePassportId } from "@/lib/crypto/pq";
+import { passPublicKeyCacheKey } from "@/lib/state/pass-revocation";
 import { proofNoncePurpose, wrongProofPurpose } from "@/lib/auth/proof-purpose";
 import { claimNonce, redis, touchLastSeen } from "@/lib/state/redis";
 import { serviceClient } from "@/lib/supabase";
 import { mintVisa, scopeIsMintable, type ScopeEntry } from "@/lib/auth/visa";
 import { missionInForce, readActiveMissionForAgent } from "@/lib/mission/store";
+import { recordAdminAction } from "@/lib/audit";
 import { findAuthenticatablePassport } from "@/lib/auth/passport";
 import { readLiveGrant, unionScopes } from "@/lib/break-glass";
 import { rateLimit } from "@/lib/ratelimit";
 import { captureError, captureSecurityEvent, logFailOpen } from "@/lib/observability";
+import { RELEASE_VERSION } from "@/lib/version";
 import { PASSPORT_EXPIRY_WARNING_DAYS } from "@/lib/passport-limits";
 import {
   AUTH_HMAC_LABELS,
@@ -35,9 +40,7 @@ import {
 
 const SKEW_MS = 90_000;
 const NONCE_TTL_S = 180;
-// The challenge payload (passport_id + ts + nonce + a signature) is tiny; cap the
-// body hard so a giant request can't waste CPU/memory before validation.
-const MAX_BODY_BYTES = 8 * 1024;
+const PASS_ALG = "ML-DSA-44";
 // Per-IP throttle on this unauthenticated endpoint (brute-force / cost-DoS guard).
 // Generous for legit agents (visas last 5 min, so a fleet re-mints rarely); tune as needed.
 const CHALLENGE_LIMIT = 20;
@@ -58,6 +61,7 @@ function passportSourceHmacKey() {
 
 interface ChallengePayload {
   passport_id: string;
+  pass_id?: string;
   ts: number;
   nonce: string;
   /**
@@ -135,25 +139,8 @@ function securityFail(
   return fail(status, error);
 }
 
-function presentedSignatureStatus(
-  encodedSignature: string,
-  encodedPayload: string,
-  passportId: string
-): "valid" | "bad_passport_id" | "bad_signature" {
-  const publicKey = passportIdToPublicKey(passportId);
-  if (!publicKey) return "bad_passport_id";
-  try {
-    return verifySignature(
-      canonicalBase64urlToBytes(encodedSignature),
-      base64urlToBytes(encodedPayload),
-      publicKey
-    ) ? "valid" : "bad_signature";
-  } catch {
-    return "bad_signature";
-  }
-}
-
 async function handlePost(req: Request) {
+  const maxBodyBytes = activeSignatureBudget("challengeBody")!;
   // 0. Rate limit by client IP before any work — cheapest possible rejection.
   const ip = clientIp(req);
   // The limiter is Redis-backed too, so its key must not undo the detector's
@@ -194,12 +181,12 @@ async function handlePost(req: Request) {
   }
   // Enforce a body-size cap (Content-Length, then the actual bytes — a client can
   // lie about Content-Length).
-  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+  if (Number(req.headers.get("content-length") ?? 0) > maxBodyBytes) {
     return securityFail(413, "payload_too_large");
   }
   let body: { payload?: string; signature?: string };
   try {
-    const bounded = await readBoundedBody(req, MAX_BODY_BYTES);
+    const bounded = await readBoundedBody(req, maxBodyBytes);
     if (!bounded.ok) return securityFail(413, "payload_too_large");
     body = JSON.parse(bounded.text);
   } catch {
@@ -209,10 +196,12 @@ async function handlePost(req: Request) {
       typeof body.payload !== "string" || typeof body.signature !== "string" ||
       !body.payload || !body.signature) return fail(400, "missing_fields");
 
-  // 1. Decode + parse the canonical payload.
+  // 1. Decode the wire payload and parse its JSON.
   let payload: ChallengePayload;
+  const payloadBytes = decodeAgentWireBase64(body.payload);
+  if (!payloadBytes) return fail(400, "invalid_payload");
   try {
-    payload = JSON.parse(bytesToUtf8(base64urlToBytes(body.payload)));
+    payload = JSON.parse(bytesToUtf8(payloadBytes));
   } catch {
     return fail(400, "invalid_payload");
   }
@@ -227,6 +216,22 @@ async function handlePost(req: Request) {
     return securityFail(401, "wrong_purpose");
   }
 
+  const passport = parsePassportId(payload.passport_id);
+  if (!passport) return securityFail(400, "bad_passport_id");
+  const refusal = acceptSignature({
+    artifact: "passport_login",
+    alg: passport.alg === "Ed25519" ? "EdDSA" : payload.pass_id === undefined ? ROOT_ALG : PASS_ALG,
+  });
+  if (refusal === "passport_algorithm_retired") {
+    return NextResponse.json({
+      error: "passport_algorithm_retired",
+      message: `Ed25519 passports are retired. Upgrade to PassControl CLI ${RELEASE_VERSION} or later and run passcontrol login to issue a post-quantum passport.`,
+    }, { status: 426 });
+  }
+  if (refusal) return securityFail(403, refusal);
+  if (payload.pass_id !== undefined && !parsePassId(payload.pass_id)) return securityFail(401, "pass_unknown");
+  const pid = payload.pass_id ?? null;
+
   // 2. Clock-skew window.
   if (Math.abs(Date.now() - payload.ts) > SKEW_MS) return securityFail(401, "stale_timestamp");
 
@@ -239,9 +244,38 @@ async function handlePost(req: Request) {
   const found = await findAuthenticatablePassport(
     db,
     payload.passport_id,
-    "id, user_id, status, allowed_scopes, budget_tokens, budget_cents, spent_tokens, spent_microcents, passport_owned_at, previous_owned"
+    "id, user_id, status, allowed_scopes, budget_tokens, budget_cents, spent_tokens, spent_microcents",
+    Date.now(),
+    { suspensionProof: true, expiryProof: true }
   );
   if (!found.ok) {
+    // This is still a refused credential, never a principal allowed to mint.
+    // Preserve the generic status response unless fresh key possession is proved.
+    if (found.suspendedAgent && (await authenticatePass(db, found.suspendedAgent, payload.passport_id, pid, payloadBytes, body.signature)).ok) {
+      if (!(await claimNonce({ purpose: proofNoncePurpose(payload as unknown as Record<string, unknown>, "challenge"), principal: payload.passport_id, nonce: payload.nonce }, NONCE_TTL_S))) {
+        return securityFail(401, "replay_detected");
+      }
+      const agent = found.suspendedAgent;
+      // One row per agent per 5 minutes: a suspended agent retrying in a loop must not
+      // flood its owner's audit log. The 403 below is still returned on every retry.
+      // An unreadable store errs toward recording (the owner learns of the attempt).
+      let firstInWindow = true;
+      try {
+        firstInWindow = (await redis().set(`authrefused:${agent.id}`, "1", { nx: true, ex: 300 })) !== null;
+      } catch {
+        firstInWindow = true;
+      }
+      // Await the existing best-effort, failure-reported audit writer. No call
+      // row, receipt, budget reservation, visa or provider access is created.
+      if (firstInWindow) await recordAdminAction({
+        userId: agent.user_id as string,
+        action: "agent.authentication_refused",
+        targetType: "agent",
+        targetId: agent.id,
+        metadata: { stage: "authentication", code: "blocked_suspended", route: "/api/auth/challenge", pid, ...(pid === null ? { root: true } : {}) },
+      });
+      return NextResponse.json({ error: "blocked_suspended", recovery_path: `/dashboard/agents/${agent.id}` }, { status: 403 });
+    }
     if (found.code === "lookup_failed") {
       waitUntil(
         captureError(new Error("challenge lookup failed"), {
@@ -259,12 +293,10 @@ async function handlePost(req: Request) {
       // caller gets those details only after proving possession of the key it
       // presented; a scanner that merely knows a public passport ID gets the
       // stable bare error code.
-      const signature = presentedSignatureStatus(
-        body.signature,
-        body.payload,
-        payload.passport_id
+      const proof = found.expiredAgent && await authenticatePass(
+        db, found.expiredAgent, payload.passport_id, pid, payloadBytes, body.signature,
       );
-      return securityFail(found.status, found.code, signature === "valid"
+      return securityFail(found.status, found.code, proof && proof.ok
         ? {
             agentId: found.agentId,
             expiresAt: found.expiresAt,
@@ -276,16 +308,21 @@ async function handlePost(req: Request) {
   }
   const agent = found.agent;
 
-  // 4. Verify the Ed25519 signature over the raw payload bytes.
-  //
-  // Against the key the CALLER PRESENTED, which is the key the lookup matched
-  // on — never against a field of the row. After a rotation both the current
-  // and the retired key can match, and deriving from the row would accept the
-  // old key forever or reject the new one. The helper cannot return the stored
-  // key, so this stays true by construction.
-  const signature = presentedSignatureStatus(body.signature, body.payload, payload.passport_id);
-  if (signature === "bad_passport_id") return securityFail(400, signature);
-  if (signature === "bad_signature") return securityFail(401, signature, { agentId: agent.id });
+  // The stored pass must match the presented root, including during rotation grace.
+  const proof = await authenticatePass(db, agent, payload.passport_id, pid, payloadBytes, body.signature);
+  if (!proof.ok) {
+    return securityFail(proof.code === "authentication_unavailable" ? 503 : 401, proof.code, { agentId: agent.id });
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const passportDeadline = agent.expires_at != null
+    ? Math.floor(Date.parse(agent.expires_at) / 1000)
+    : Infinity;
+  const passDeadline = Math.min(proof.exp, passportDeadline, found.usedRetiredKey
+    ? Math.floor(Date.parse(agent.previous_valid_until!) / 1000)
+    : Infinity);
+  if (passDeadline <= nowSeconds) {
+    return securityFail(401, "pass_expired", { agentId: agent.id });
+  }
 
   // 5. Only a verified signature may spend this passport's nonce. Keep the
   // status/expiry gates above in their existing order. SET NX still chooses one
@@ -356,20 +393,22 @@ async function handlePost(req: Request) {
       })
     );
   }
-  // Idea 11: an agent on a mission gets a mission visa (ver 4) carrying the mission's
+  // Idea 11: an agent on a mission gets a mission visa carrying the mission's
   // CURRENT revision. Fails closed: if the mission cannot be read, minting an ordinary
   // visa would hand a mission-bound agent its standing authority, so nothing is minted.
   const missionRead = await readActiveMissionForAgent(db as never, agent.user_id as string, agent.id);
   if (missionRead.kind === "unavailable" || missionRead.kind === "invalid") {
     return fail(503, "mission_unavailable");
   }
-  const nowS = Math.floor(Date.now() / 1000);
   const mission =
-    missionRead.kind === "ok" && missionInForce(missionRead.record, nowS)
+    missionRead.kind === "ok" && missionInForce(missionRead.record, nowSeconds)
       ? { id: missionRead.record.id, hash: missionRead.record.currentHash }
       : undefined;
   const { token, expSeconds } = await mintVisa({
     ...(mission ? { mission } : {}),
+    pid,
+    expiresAt: passDeadline,
+    nowSeconds,
     // The key that actually authenticated, not the agent's current one. During
     // a grace window that may be the retired key, and the audit trail should
     // record which key was used — a retired key still in heavy use is exactly
@@ -385,20 +424,20 @@ async function handlePost(req: Request) {
     spentMicrocents: Number(agent.spent_microcents ?? 0),
   });
 
-  // Ownership follows the key that signed, including a still-valid grace key.
-  // The key/status predicates prevent a concurrent rotation or revoke from
-  // attributing this signature to a replacement. Already-owned rows do no write.
-  const retired = found.usedRetiredKey;
-  if (retired ? agent.previous_owned === false : agent.passport_owned_at === null) {
-    let ownership = db.from("agents")
-      .update(retired ? { previous_owned: true } : { passport_owned_at: new Date().toISOString() })
-      .eq("id", agent.id).eq("user_id", agent.user_id).eq("status", "active")
-      .eq(retired ? "previous_passport_pubkey" : "passport_pubkey", payload.passport_id);
-    ownership = retired ? ownership.eq("previous_owned", false) : ownership.is("passport_owned_at", null);
-    const { data: marked, error } = await ownership.select("id").maybeSingle();
-    if (error) return fail(500, "ownership_update_failed");
-    if (!marked) return fail(409, "passport_changed");
+  try {
+    if (pid && proof.pub && proof.exp > Math.floor(Date.now() / 1000)) {
+      await redis().set(passPublicKeyCacheKey(pid), proof.pub, { exat: proof.exp });
+    }
+  } catch {
+    logFailOpen("pass_key_cache_write");
   }
+  await recordAdminAction({
+    userId: agent.user_id as string,
+    action: "agent.pass_login",
+    targetType: "agent",
+    targetId: agent.id,
+    metadata: { pid, passport_id: payload.passport_id, jti, ...(pid === null ? { root: true } : {}) },
+  });
 
   // Coalesced last-seen (flushed to Postgres by the reconcile cron).
   waitUntil(Promise.resolve(touchLastSeen(agent.id)).catch(() => undefined));

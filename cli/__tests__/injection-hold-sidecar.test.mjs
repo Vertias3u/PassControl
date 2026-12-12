@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const fakes = vi.hoisted(() => ({ flush: vi.fn(), add: vi.fn(), warn: vi.fn() }));
-vi.mock("../visa-client.mjs", () => ({ createVisaClient: () => ({ fetchWithVisa: (fn) => fn("visa"), createProof: () => "proof" }) }));
+vi.mock("../visa-client.mjs", () => ({ createVisaClient: () => ({ getVisa: async () => "visa", fetchWithVisa: (fn) => fn("visa"), createProof: () => "proof" }) }));
 vi.mock("../client-events-upload.mjs", async (original) => ({ ...await original(), createCallUploader: () => ({ flush: fakes.flush, add: fakes.add, close() {} }) }));
 vi.mock("../config.mjs", async (original) => ({ ...await original(), warn: fakes.warn }));
 import { sidecarKey } from "../sidecar-token.mjs";

@@ -21,7 +21,7 @@ export type Severity = "info" | "warning" | "critical";
 const SEVERITY: Record<string, Severity> = {
   "auth.login.locked": "critical", // an account hit the lockout threshold — active guessing
   "auth.login.ratelimited": "warning", // throttle tripped — burst of attempts
-  "auth.mfa.failed": "warning", // a wrong TOTP / recovery code at login step-up
+  "auth.mfa.locked": "warning", // the MFA verification window refused its first attempt
   "killswitch.master": "critical", // platform-wide kill toggled (see fields.on)
   "killswitch.service": "warning", // one service stopped or resumed for a workspace (see fields.service, fields.on)
   "agent.suspend": "warning", // an agent was suspended
@@ -38,6 +38,7 @@ const SEVERITY: Record<string, Severity> = {
   // suspended (or the stop failed, which matters more). Seen: a decoy was in scanned text.
   "tripwire.used": "critical",
   "tripwire.seen": "warning",
+  "instance_key.row_rejected": "warning",
 };
 
 export function alertSeverity(event: string): Severity {

@@ -23,7 +23,7 @@ import {
   setActiveProviderKey,
   setProviderEndpoint,
 } from "@/app/dashboard/actions-client";
-import { PROVIDERS, isProvider, providerRequiresEndpoint, offeredProviders } from "@/lib/providers";
+import { PROVIDER_KEY_CONSOLES, PROVIDERS, isProvider, providerRequiresEndpoint, offeredProviders } from "@/lib/providers";
 import { useLocalModelsEnabled } from "@/components/dashboard/LocalModels";
 import {
   AlertTriangle,
@@ -414,6 +414,9 @@ export function ProviderKeysManager({
               </button>
             </span>
             <small>The key is encrypted in Supabase Vault and is never shown again.</small>
+            {isProvider(provider) && PROVIDER_KEY_CONSOLES[provider] ? (
+              <a href={PROVIDER_KEY_CONSOLES[provider]} target="_blank" rel="noopener noreferrer">Get a {provider} API key in its console</a>
+            ) : null}
           </label>
           {needsEndpoint && keyOptional ? (
             <label className="pc-field" data-field="local-endpoint">

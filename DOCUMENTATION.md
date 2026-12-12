@@ -1280,11 +1280,24 @@ The sidecar generates proofs. The direct CLI call, MCP chat, and TypeScript
 `PassControl` SDK paths only supply the visa: use off/observe or a correct proof-capable
 transport before requiring proofs. Plain `getVisa()` plus a provider SDK also lacks request proofs.
 
-CLI key custody: `passcontrol key status` reports storage; `passcontrol key migrate`
-moves a file key into macOS Keychain, Linux Secret Service (`secret-tool`), or Windows
-DPAPI-backed storage. `PASSPORT_KEY_STORAGE=os` marks that profile. Environment secrets
-win; an unavailable store can use an existing file fallback with a warning. OS-backed
-storage is still read into the signer process, not a non-exportable hardware key.
+CLI key custody: `passcontrol key status` reports storage and strict mode;
+`passcontrol key migrate --to os` moves a file key into macOS Keychain,
+Linux Secret Service (`secret-tool`), or Windows DPAPI-backed storage.
+`PASSPORT_KEY_STORAGE=os` marks that profile. OS-backed storage is still read into
+the signer process, not a non-exportable hardware key.
+
+New Passport keys saved by login, agent create --write, dedicated tool profiles, or
+init with a new secret use the OS credential store first, with verified readback.
+If the store is unavailable, the CLI saves the key in the private configuration file
+and prints how to move it later: `passcontrol key migrate --to os`.
+Set `PASSCONTROL_KEY_STORAGE=file` to choose file storage for CI or containers.
+Set `PASSCONTROL_KEY_STRICT=1` to require OS storage: file keys, environment secret
+overrides, file fallback on read failure, and file writes on creation are refused.
+Strict mode takes precedence over the file opt-out. `passcontrol key status` shows
+whether strict mode is on. Existing file keys keep working with strict mode off;
+upgrading never migrates them silently. Explicit environment secrets still take
+precedence when strict mode is off.
+
 A signed challenge can declare `key_storage`; attribution to the key holder proves
 only that it made the declaration. The gateway's custody evidence is DECLARED, not
 verified, and a custody expectation is advisory rather than a storage enforcement gate.

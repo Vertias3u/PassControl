@@ -2,6 +2,20 @@
 export const PROVIDERS = ["openai", "anthropic", "groq", "mistral", "together", "deepseek", "gemini", "xai", "openrouter", "azure", "local"] as const;
 export type ProviderId = (typeof PROVIDERS)[number];
 
+/** Official consoles where hosted providers issue API keys; local servers have no console. */
+export const PROVIDER_KEY_CONSOLES: Partial<Record<ProviderId, string>> = {
+  openai: "https://platform.openai.com/api-keys",
+  anthropic: "https://platform.claude.com/keys/api-keys",
+  groq: "https://console.groq.com/keys",
+  mistral: "https://console.mistral.ai/api-keys",
+  together: "https://api.together.ai/settings/api-keys",
+  deepseek: "https://platform.deepseek.com/api_keys",
+  gemini: "https://aistudio.google.com/apikey",
+  xai: "https://console.x.ai/",
+  openrouter: "https://openrouter.ai/settings/keys",
+  azure: "https://portal.azure.com/",
+};
+
 /**
  * What a `local` credential stores when its server takes no key (Ollama, LM
  * Studio). Vault holds a value for every credential, and this one means "send

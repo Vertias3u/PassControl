@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import { AUDIT_ACTIONS } from "@/lib/audit";
 import {
   REVOCATION_LIST_FORMAT,
-  REVOCATION_LIST_VERSION,
+  LEGACY_REVOCATION_LIST_VERSION,
   REVOCATION_SOURCE_ACTIONS,
   DELEGATION_REVOCATION_ACTION,
   buildDelegationRevocations,
@@ -176,7 +176,7 @@ describe("the document a verifier reads", () => {
     expect(c.iss).toBe("https://passcontrol.vertias.eu");
     expect(c.iat).toBe(Math.floor(Date.parse("2026-09-02T00:00:00.000Z") / 1000));
     expect(c.fmt).toBe(REVOCATION_LIST_FORMAT);
-    expect(c.v).toBe(REVOCATION_LIST_VERSION);
+    expect(c.v).toBe(LEGACY_REVOCATION_LIST_VERSION);
   });
 
   // THE MOST IMPORTANT FIELD IN THE DOCUMENT. A verifier that reads "not in the

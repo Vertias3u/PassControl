@@ -37,9 +37,19 @@ const IP_LIMIT = Number(process.env.CONTROL_IP_LIMIT ?? "1000");
 
 type RouteCtx = { params?: Promise<Record<string, string>> };
 
+export interface ControlOptions {
+  /**
+   * false: ignore any Idempotency-Key. For a read sent as POST (the decision
+   * trace), where a replay record would be a cached answer to a question whose
+   * answer changes. The header is ignored, not refused, as it always was there.
+   */
+  idempotency?: boolean;
+}
+
 export function control(
   required: Scope,
-  fn: (ctx: ControlCtx) => Promise<Response>
+  fn: (ctx: ControlCtx) => Promise<Response>,
+  options: ControlOptions = {}
 ): (req: Request, routeCtx?: RouteCtx) => Promise<Response> {
   return async (req, routeCtx) => {
     const requestId = newRequestId();
@@ -105,7 +115,8 @@ export function control(
 
       // Idempotency for writes: if the client sends an Idempotency-Key, a retry
       // of the same request replays the first response instead of re-applying.
-      const idemRaw = req.method !== "GET" ? req.headers.get("idempotency-key") : null;
+      const idemRaw =
+        req.method !== "GET" && options.idempotency !== false ? req.headers.get("idempotency-key") : null;
       if (idemRaw != null) {
         const idem = normalizeIdemKey(idemRaw);
         if (!idem) {

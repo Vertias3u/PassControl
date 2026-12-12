@@ -1,6 +1,6 @@
 {
   "name": "passcontrol",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Identity, scope and budget controls for AI agents while provider keys stay server-side.",
   "license": "BUSL-1.1",
   "homepage": "https://passcontrol.vertias.eu",
@@ -24,7 +24,7 @@
     "passport"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=26"
   },
   "publishConfig": {
     "access": "public"
@@ -34,6 +34,9 @@
     "cli",
     "cli/integration-defaults.d.mts",
     "!cli/**/__tests__",
+    "public/.well-known/passcontrol-pq-root.json",
+    "public/.well-known/passcontrol-archive-seal.json",
+    "public/.well-known/passcontrol-archive-leaves.csv",
     "LICENSE",
     "README.md"
   ],
@@ -54,7 +57,7 @@
   "scripts": {
     "cli": "node bin/passcontrol.mjs",
     "dev": "next dev",
-    "build": "next build",
+    "build": "node lib/crypto/generate-cbom.mjs --out public/.well-known/cbom.json && next build",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
@@ -86,6 +89,7 @@
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@noble/curves": "^1.6.0",
     "@noble/hashes": "^1.5.0",
+    "@noble/post-quantum": "0.7.1",
     "@sentry/nextjs": "^10.78.0",
     "@supabase/ssr": "^0.5.1",
     "@supabase/supabase-js": "^2.45.4",
@@ -95,7 +99,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "d3-force": "^3.0.0",
-    "jose": "^5.9.3",
+    "jose": "6.3.0",
     "lucide-react": "^1.20.0",
     "next": "^15.5.28",
     "react": "^18.3.1",
@@ -107,12 +111,16 @@
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.112.4",
+    "@electric-sql/pglite": "^0.5.17",
     "@opennextjs/cloudflare": "^1.20.2",
     "@tailwindcss/postcss": "^4.3.1",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "^16.3.2",
     "@types/d3-force": "^3.0.10",
     "@types/node": "^22.5.5",
     "@types/react": "^18.3.8",
     "@types/react-dom": "^18.3.0",
+    "jsdom": "^29.0.1",
     "openai": "^6.49.0",
     "postcss": "^8.5.24",
     "tailwindcss": "^4.3.1",

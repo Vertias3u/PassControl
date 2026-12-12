@@ -507,6 +507,14 @@ describe("Agent Passport view model", () => {
 });
 
 describe("passport sigil and redaction", () => {
+  it("uses canonical SLH-DSA roots to make stable, distinct sigils", () => {
+    const a = createPassportSigil(`slh1.${KEY_A}`);
+    const b = createPassportSigil(`slh1.${KEY_B}`);
+    expect(a.isFallback).toBe(false);
+    expect(b.isFallback).toBe(false);
+    expect(a.cells).not.toEqual(b.cells);
+    expect(createPassportSigil(`slh1.${KEY_A.slice(0, -1)}B`).isFallback).toBe(true);
+  });
   it("is deterministic, bounded, and visibly key-dependent", () => {
     const first = createPassportSigil(KEY_A);
     expect(createPassportSigil(KEY_A)).toEqual(first);

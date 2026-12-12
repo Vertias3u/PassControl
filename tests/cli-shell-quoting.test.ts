@@ -78,7 +78,7 @@ describe("the validators that operators hit it through", () => {
     const cli = readFileSync(path.join(ROOT, "bin/passcontrol.mjs"), "utf8");
     const from = cli.indexOf("async function passportCommand");
     const body = cli.slice(from, cli.indexOf("\nasync function ", from + 1));
-    expect(body).toMatch(/--id must be a 32-byte Ed25519 public key/);
+    expect(body).toContain("requirePqPassportId(passportId)");
     expect(body, "the id rejection must carry the hint too").toContain("shellQuotingHint(");
   });
 });

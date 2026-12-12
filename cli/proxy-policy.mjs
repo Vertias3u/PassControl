@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from "./text-suffix.mjs";
+
 // Destination policy for the sidecar's forward-proxy front door.
 //
 // Everything else in the sidecar routes to a destination WE configured. This
@@ -199,7 +201,7 @@ function refuse(status, code, message, help) {
 }
 
 function governedPathHelp(route, localBaseUrl) {
-  const base = localBaseUrl ? String(localBaseUrl).replace(/\/+$/, "") : "";
+  const base = localBaseUrl ? stripTrailingSlashes(String(localBaseUrl)) : "";
   return `${base}/api/v1/${route}`;
 }
 

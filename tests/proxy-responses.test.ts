@@ -168,6 +168,7 @@ async function flushPending() {
 }
 
 beforeEach(() => {
+  vi.stubEnv("PASSCONTROL_ISSUER", "https://control.test");
   pending.length = 0;
   for (const mock of [
     verifyVisaMock,
@@ -374,7 +375,10 @@ describe("governed OpenAI Responses API", () => {
     await flushPending();
 
     expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({ error: "blocked_budget" });
+    const body = await res.json();
+    expect(JSON.stringify(body)).not.toContain("provider-key");
+    expect(Object.fromEntries(res.headers)).toEqual({ "content-type": "application/json", "x-passcontrol-receipt-id": expect.any(String) });
+    expect(body).toEqual({ error: "blocked_budget", message: "This call would exceed this agent's cumulative spending limit; the owner can raise it on the agent's page.", dashboard: "https://control.test/dashboard/agents/agent-id#agent-operate" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

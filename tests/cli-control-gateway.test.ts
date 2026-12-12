@@ -120,6 +120,7 @@ describe("passcontrol spend — the control key's destination", () => {
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
       NO_COLOR: "1",
       NODE_ENV: "test",
       // Without it the CLI resolves THIS repo as the local stack checkout.

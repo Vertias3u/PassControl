@@ -124,7 +124,7 @@ describe("verifying a genuine statement", () => {
 
 describe("statements and receipts are not interchangeable", () => {
   it("refuses a receipt presented as a statement", async () => {
-    const receipt = signReceipt({
+    const receipt = (await signReceipt({
       receiptId: "r-1",
       passportId: "cGFzc3BvcnQ",
       agentId: "agent-1",
@@ -141,7 +141,7 @@ describe("statements and receipts are not interchangeable", () => {
       httpStatus: 200,
       startedAt: 1,
       latencyMs: 1,
-    } as never)!;
+    } as never))!;
     const result = await verifyStatement(receipt, opts());
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -173,8 +173,8 @@ describe("the statement version gate", () => {
     expect(result.reason).toBe("unsupported_version");
   });
 
-  it("accepts the version it does understand", async () => {
-    const result = await verifyStatement(statementJws({ v: STATEMENT_SUPPORTED_VER }), opts());
+  it("accepts the legacy Ed25519 version", async () => {
+    const result = await verifyStatement(statementJws({ v: 1 }), opts());
     expect(result.ok).toBe(true);
   });
 

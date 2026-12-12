@@ -170,16 +170,9 @@ describe("first-call activation state", () => {
 
 // ── Authentication evidence: what the stored row actually proves ─────────────
 //
-// A passport-mode provider call carries NO fresh Ed25519 signature. It presents a
-// reusable, short-lived HS256 bearer visa, and `verifyVisa` is the whole of the
-// check. The private key signed a *challenge* earlier, at mint time. So the row
-// proves "a passport-derived visa authenticated this call" — it does not prove
-// that the private key signed this particular provider request, and a reused or
-// stolen still-valid visa is exactly the case that makes the difference visible.
-//
-// These assertions are about the vocabulary, not about one literal: the passport
-// branch must not reach for signature language at all, whatever phrasing a future
-// edit prefers.
+// The passport label reports acceptance of the short-lived HS256 visa. Minting
+// verifies a boarding pass signature. The gateway reports per-request sender
+// proof separately, based on the enforcement that actually ran.
 describe("first-call failure language", () => {
   it("distinguishes Passport, Direct Agent Key and legacy authentication evidence", () => {
     expect(authenticationProofLabel("passport")).toBe("Passport visa accepted");
@@ -193,8 +186,6 @@ describe("first-call failure language", () => {
   it("never attributes a per-call passport signature to a passport-mode call", () => {
     const passport = authenticationProofLabel("passport");
     expect(passport).toMatch(/visa/i);
-    // The claim this exists to prevent. `verifyVisa` checks an HS256 bearer token;
-    // nothing on the provider path verifies an Ed25519 signature.
     expect(passport).not.toMatch(/signature|signed|signing/i);
     expect(passport).not.toMatch(/private key|proof of possession/i);
   });
@@ -229,24 +220,23 @@ describe("first-call failure language", () => {
     // the provider route for the service route, 2026-09-29).
     const proxy = read("lib/gateway/authenticate.ts");
 
-    // The Ed25519 signature check lives at the challenge/mint boundary only.
-    expect(challenge).toContain("verifySignature(");
+    // Work-visa minting verifies possession of the registered boarding pass.
+    expect(challenge).toContain('import { authenticatePass } from "@/lib/auth/boarding-pass"');
+    expect(challenge).toContain("await authenticatePass(db, agent, payload.passport_id, pid, payloadBytes, body.signature)");
+    // One verification call; a pass login always selects the boarding-pass algorithm.
+    expect(read("lib/auth/boarding-pass.ts")).toContain("const alg = pid === null ? ROOT_ALG : PASS_ALG;");
+    expect(read("lib/auth/boarding-pass.ts")).toContain("verifySignature(alg, key, payloadBytes, signature)");
     expect(challenge).toContain("mintVisa(");
 
     // The provider path authenticates a passport principal with verifyVisa, and
     // never re-checks the passport signature that minted it.
     expect(route).toContain('from "@/lib/gateway/authenticate"');
     expect(route).toContain("await authenticateGatewayRequest(req, provider, \"api.proxy\", { acceptDelegated: true })");
-    expect(route).not.toMatch(/verifySignature\(/);
+    expect(route).not.toMatch(/(?:verifySignature|authenticatePass)\(/);
     expect(proxy).toContain("const claims = await verifyVisa(credential.token);");
-    expect(proxy).not.toMatch(/verifySignature\(/);
+    expect(proxy).not.toMatch(/(?:verifySignature|authenticatePass)\(/);
 
-    // Narrowed from a bare /ed25519/i ban, which had been passing for the wrong
-    // reason since sender-constrained visas shipped: the proxy DOES verify an
-    // Ed25519 signature now — the per-request sender proof — and the old guard
-    // stayed green only because that code never wrote the word. Two different
-    // signatures at two different boundaries. What this must keep catching is
-    // the PASSPORT signature moving here, which is `verifySignature(` above.
+    // Sender proof binds the visa to this request at the data plane.
     expect(proxy).toContain("verifySenderProof({");
   });
 
@@ -330,7 +320,7 @@ describe("first-call dashboard integration", () => {
     // state — no captured row or agent id can go stale while it is held.
     expect(guide).toMatch(/revealing \? \{ stage: revealing \}/);
     expect(guide.match(/onRevealChange=/g) ?? []).toHaveLength(2);
-    for (const child of ["components/KeyImportOnramp.tsx", "components/PassportIssuanceModal.tsx"]) {
+    for (const child of ["components/ProviderKeyOnramp.tsx", "components/PassportIssuanceModal.tsx"]) {
       const source = read(child);
       expect(source, child).toMatch(/onRevealChange\?:/);
       // Held through a ref so an inline arrow from the parent cannot re-fire the
@@ -487,4 +477,11 @@ describe("first-call refusal proof", () => {
     const order = guide.slice(guide.indexOf("const STEP_ORDER"));
     expect(order.slice(0, order.indexOf("]"))).toContain('"diagnose"');
   });
+});
+
+it("does not count the keyless demo toward real-provider progress", () => {
+  expect(deriveFirstCallActivation({ providerConfigured: true, refusalTest: null,
+    agents: [{ id: "demo-agent", name: "Demo", status: "active" }],
+    logs: [{ id: "demo-log", agent_id: "demo-agent", provider: "demo", model: "demo-1", status: "ok", receipt: "signed", created_at: "2026-12-02T00:00:00Z" }],
+  }).stage).toBe("call");
 });

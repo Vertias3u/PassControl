@@ -1,8 +1,10 @@
+import { acceptSignature } from "@/lib/crypto/registry";
+import type { ArtifactPolicy } from "@/cli/artifact-policy.mjs";
 // Signed delegation: the chain rules (Bet D; plans/delegation-design.md §3–4, approved by
 // the owner 2026-10-10 with P2's recommendations).
 //
 // An agent signs a short token handing a NARROWER slice of what it may do to a worker's
-// own Ed25519 key; the worker may hand a narrower slice again (depth 2 at most). This
+// own passport; the worker may hand a narrower slice again (depth 2 at most). This
 // module decides whether a chain of such tokens is valid against the root passport and
 // the agent's CURRENT scope. It is pure: no clock but the one passed in, no store. The
 // revocation half of rule 10 (a revoked jti, the agent's watermark) needs a store and is
@@ -10,11 +12,15 @@
 //
 // Every refusal names its reason. The reasons are for logs and tests; the exchange route
 // answers one code for all of them, so a caller learns nothing about which rule it broke.
+import { decodeEd25519Signature } from "@/cli/ed25519-verification.mjs";
 import { sha256 } from "@noble/hashes/sha256";
 import { base64urlToBytes, bytesToBase64url, bytesToUtf8, utf8ToBytes } from "@/lib/encoding";
 import { passportIdToPublicKey, verifySignature } from "@/lib/crypto/ed25519";
 import { modelPatternIsUsable, scopeRuleMatch } from "@/lib/scope";
 import type { ScopeEntry } from "@/lib/auth/visa";
+
+import { checkDelegationChain, MAX_LINK_CHARS, type DelegationPasses } from "@/cli/delegation.mjs";
+import { parsePassportId, ROOT_ALG } from "@/cli/pq-core.mjs";
 
 export const DELEGATION_TYP = "passcontrol-delegation+jws";
 /** Deepest chain the gateway accepts: the agent, a worker, a sub-worker. */
@@ -24,7 +30,7 @@ export const DELEGATION_MAX_LIFETIME_S = 24 * 3600;
 const IAT_SKEW_S = 30;
 // Input bounds, checked before any matching or signature work: the exchange route sits
 // in front of authentication, so a request must not be able to buy unbounded parsing.
-const MAX_LINK_CHARS = 8192;
+const LEGACY_MAX_LINK_CHARS = 8192;
 const MAX_SCOPE_ENTRIES = 16;
 const MAX_MODELS_PER_ENTRY = 32;
 const MAX_PROVIDER_CHARS = 32;
@@ -60,6 +66,7 @@ export interface DelegationRoot {
 }
 
 export interface DelegationLink {
+  pid?: string;
   jti: string;
   iss: string;
   sub: string;
@@ -125,8 +132,8 @@ function readLink(compact: string, position: number): (DelegationLink & { ph?: s
     if (position === 2 && (typeof p.ph !== "string" || p.ph.length !== 43)) return null;
     const scope = readScope(p.scope);
     if (!scope) return null;
-    const signature = base64urlToBytes(signaturePart);
-    if (signature.length !== 64) return null;
+    const signature = decodeEd25519Signature(signaturePart);
+    if (!signature) return null;
     return {
       jti: p.jti,
       iss: p.iss,
@@ -172,10 +179,18 @@ export function verifyDelegationChain(input: {
   /** This instance's issuer: the audience every link must name. */
   audience: string;
   nowSeconds: number;
+  passes?: DelegationPasses;
+  policy?: ArtifactPolicy;
 }): DelegationVerdict {
   const { chain, root, audience, nowSeconds: now } = input;
+  if (parsePassportId(root.passportId)?.alg === ROOT_ALG) {
+    return checkDelegationChain({
+      chain, rootPassportId: root.passportId, audience, nowSeconds: now, passes: input.passes, policy: input.policy,
+      rootScope: root.scope, rootExpiry: root.expiresAtSeconds ?? Infinity,
+    });
+  }
   if (!Array.isArray(chain) || chain.length < 1 || chain.length > DELEGATION_MAX_DEPTH) return { ok: false, reason: "malformed" };
-  if (!chain.every((c) => typeof c === "string" && c.length <= MAX_LINK_CHARS)) return { ok: false, reason: "malformed" };
+  if (!chain.every((c) => typeof c === "string" && c.length <= LEGACY_MAX_LINK_CHARS)) return { ok: false, reason: "malformed" };
   const compacts = chain as string[];
 
   // The predecessor of link 1 is the root passport as the agent stands now.
@@ -198,7 +213,8 @@ export function verifyDelegationChain(input: {
     // worker delegated.
     if (link.iss !== parent.key) return { ok: false, reason: "issuer" };
     const publicKey = passportIdToPublicKey(parent.key);
-    if (!publicKey || !verifySignature(link.signature, utf8ToBytes(link.signingInput), publicKey)) {
+    if (acceptSignature({ artifact: "delegation_link", alg: "EdDSA", iat: link.iat, policy: input.policy }) ||
+        !publicKey || !verifySignature(link.signature, utf8ToBytes(link.signingInput), publicKey)) {
       return { ok: false, reason: "signature" };
     }
     if (link.aud !== audience) return { ok: false, reason: "audience" };
@@ -249,7 +265,7 @@ export function delegationRootHint(chain: unknown): string | null {
   try {
     const payload = decodeJson(payloadPart);
     const iss = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>).iss : null;
-    return typeof iss === "string" && iss.length === 43 && passportIdToPublicKey(iss) ? iss : null;
+    return typeof iss === "string" && parsePassportId(iss) ? iss : null;
   } catch {
     return null;
   }

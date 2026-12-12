@@ -25,7 +25,8 @@ describe("AgentControlResult", () => {
   it("states a confirmed suspension, and that dispatched calls are not recalled", () => {
     const html = render({ phase: "observed", intent: "suspended", observation: obs({}), at: "2026-09-26T10:00:00Z" });
     expect(html).toContain('data-control-result="confirmed"');
-    expect(html).toMatch(/next request is refused/);
+    expect(html).toContain("gateway calls are refused at once");
+    expect(html).toContain("subscription sessions stop within about 15 seconds");
     expect(html).toMatch(/not recalled/);
   });
 

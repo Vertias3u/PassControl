@@ -26,6 +26,7 @@
 // those tools, in that mode, while that agent is tainted. An explicit deny still wins,
 // and rules this build cannot read still refuse. The unknowns are lib/injection-hold.ts's.
 
+import { issuerOrRequestOrigin } from "@/lib/issuer";
 import { evaluateGate } from "@/lib/gate";
 import { heldUnderTaint } from "@/cli/injection-hold.mjs";
 import { evaluateToolRules, parseToolRules } from "@/cli/tool-rules.mjs";
@@ -41,7 +42,8 @@ import { err, errMessage } from "@/lib/gateway/responses";
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { rateLimit } from "@/lib/ratelimit";
 import { APPROVAL_PREVIEW_MAX } from "@/lib/state/approvals";
-import { readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { isBlocked, readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { passKillOptions } from "@/lib/state/pass-revocation";
 import { readClientLineage } from "@/lib/client-lineage";
 import { readCurrentAgentPolicyAndShadow } from "@/lib/state/policy";
 import { isSuspended } from "@/lib/state/redis";
@@ -81,12 +83,16 @@ export async function POST(req: Request): Promise<Response> {
   const authentication = await authenticateGatewayRequest(req, "tool-approvals", ROUTE);
   if (!authentication.ok) return authentication.response;
   const { principal, db, credentialToken } = authentication;
+  const passportKill = principal.kind === "passport"
+    ? authentication.kill ?? await readKillState(principal.userId, passKillOptions(principal))
+    : undefined;
   const { agentId, userId } = principal;
+  if (passportKill && isBlocked(passportKill, agentId)) return err(403, "blocked_suspended");
 
   let policy: Awaited<ReturnType<typeof readCurrentAgentPolicyAndShadow>> | null = null;
   if (principal.kind === "passport") {
     policy = await readCurrentAgentPolicyAndShadow(db, userId, agentId);
-    const sender = await enforceSenderConstraint(req, credentialToken, principal, policy);
+    const sender = await enforceSenderConstraint(req, credentialToken, principal, policy, passportKill, db);
     if (!sender.ok) return sender.response;
   }
 
@@ -96,8 +102,8 @@ export async function POST(req: Request): Promise<Response> {
   // The session is read too, as /self and /svc read it: a session its owner stopped puts
   // no questions to them (whole-repo review 2026-11-25, Gemini b1).
   const headerSession = readClientLineage(req.headers)?.session ?? null;
-  const stopped = async (session: string | null): Promise<boolean> => {
-    const [kill, suspendRead] = await Promise.all([readKillState(userId), isSuspended(agentId, session)]);
+  const stopped = async (session: string | null, initialKill?: Awaited<ReturnType<typeof readKillState>>): Promise<boolean> => {
+    const [kill, suspendRead] = await Promise.all([initialKill ?? readKillState(userId, passKillOptions(principal)), isSuspended(agentId, session)]);
     const suspended = withRecordedSessionStop(suspendRead, kill, agentId, session);
     const revocation = evaluateGate({
       agentId,
@@ -110,7 +116,7 @@ export async function POST(req: Request): Promise<Response> {
     });
     return revocation.deniedBy === "kill" || revocation.deniedBy === "suspend";
   };
-  if (await stopped(headerSession)) return err(403, "blocked_suspended");
+  if (await stopped(headerSession, passportKill)) return err(403, "blocked_suspended");
 
   // ── 3. Its own rate limit.
   const limited = await rateLimit(`toolapv:${agentId}`, TOOL_APPROVAL_RATE_LIMIT, RATE_WINDOW_S);
@@ -220,7 +226,7 @@ export async function POST(req: Request): Promise<Response> {
       method: "TOOL",
       path: toolName,
       preview,
-      dashboardUrl: `${new URL(req.url).origin}/dashboard/approvals`,
+      dashboardUrl: `${issuerOrRequestOrigin(req.url)}/dashboard/approvals`,
       // The store holds a question 15 minutes, but the sidecar refuses the tool at
       // the agent's own wait: say that one.
       waitNote: `The tool waits up to ${rules.ok ? rules.approvalWaitS : 0} seconds for your answer, then is refused.`,

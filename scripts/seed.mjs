@@ -27,7 +27,7 @@ import { pathToFileURL } from "node:url";
 // provider enabled. These are public by design and are NOT account credentials.
 // Keep in sync with bin/passcontrol.mjs.
 // App-side source of truth: lib/demo/identity.ts (duplicated here to keep this plain-ESM seed script transpilation-free).
-const DEMO_PASSPORT_ID = "kZCFp7d2x4VDruiulJ21gogYbczBDAGZa-OuwR3qgh8";
+const DEMO_PASSPORT_ID = "slh1.ISIjJCUmJygpKissLS4vMGeLUEP-a0z76LjHtd8UdE4";
 const DEMO_API_KEY = "pc_demolocaltrydemolocaltrydemolocaltry0000";
 
 const DEFAULT_EMAIL = "admin@passcontrol.local";

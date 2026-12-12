@@ -110,7 +110,7 @@ export function AgentControlResult({
     return (
       <p className="m-0 text-xs text-muted-foreground" role="status" data-control-result="confirmed">
         {result.intent === "suspended"
-          ? `${name} is suspended — its next request is refused. Calls already sent to the provider are not recalled.`
+          ? `${name} is suspended — gateway calls are refused at once; subscription sessions stop within about 15 seconds. Calls already sent to the provider are not recalled.`
           : `${name} is active again — its next request is admitted if its access allows it.`}{" "}
         <span className="opacity-75">Checked <DashboardTimestamp value={result.at} kind="time" fallback="" />.</span>
       </p>

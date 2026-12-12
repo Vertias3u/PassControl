@@ -1,6 +1,6 @@
 // PassControl test agent — DATA PLANE.
 //
-// Exercises the full agent path end-to-end: signs a challenge with its passport,
+// Exercises the full agent path end-to-end: signs a challenge with its boarding pass,
 // mints a short-lived visa, then calls a model THROUGH the gateway (which injects
 // the real provider key and logs the call). Use this to generate real audit/spend
 // rows and confirm the proxy works.
@@ -12,8 +12,9 @@
 // Optional env: PROVIDER=anthropic|openai  MODEL=...  (sensible defaults below).
 // Get a PASSPORT_ID/SECRET from the dashboard "Issue passport" modal (the private
 // key is shown once), or mint one with fleet-admin.mjs `create`.
-import { ed25519 } from "@noble/curves/ed25519";
-import { config, fail, formatChallengeError, formatProxyError, ok, requirePassport, resolveModel, step } from "./_config.mjs";
+import { createFilePassStore } from "../cli/pass-store.mjs";
+import { createPqVisaClient } from "../cli/pq-visa-client.mjs";
+import { config, fail, formatProxyError, ok, requirePassport, resolveModel, step } from "./_config.mjs";
 
 const GATEWAY = config.gateway;
 const { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET } = requirePassport();
@@ -21,27 +22,9 @@ const PROVIDER = config.provider;
 const MODEL = resolveModel(PROVIDER);
 const PROMPT = process.argv.slice(2).join(" ") || process.env.PROMPT || "Say hello in exactly 3 words.";
 
-const b64url = (bytes) =>
-  Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (s) => new Uint8Array(Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64"));
-
-async function mintVisa() {
-  const payloadObj = { passport_id: PASSPORT_ID, ts: Date.now(), nonce: crypto.randomUUID(), purpose: "challenge" };
-  const payload = b64url(new TextEncoder().encode(JSON.stringify(payloadObj)));
-  const signature = b64url(ed25519.sign(fromB64url(payload), fromB64url(PASSPORT_SECRET)));
-  const res = await fetch(`${GATEWAY}/api/auth/challenge`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ payload, signature }),
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(formatChallengeError(res.status, body));
-  }
-  const { visa, expires_in } = await res.json();
-  ok(`minted visa (expires in ${expires_in}s)`);
-  return visa;
-}
+const visas = createPqVisaClient({
+  origin: GATEWAY, passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET, fetch, passStore: createFilePassStore(),
+});
 
 function buildRequest() {
   if (PROVIDER === "openai") {
@@ -68,14 +51,17 @@ function extractDelta(json) {
 async function main() {
   step(`${PROVIDER}/${MODEL} via ${GATEWAY}`);
   step(`prompt: ${PROMPT}\n`);
-  const visa = await mintVisa();
   const { path, body } = buildRequest();
 
-  const res = await fetch(`${GATEWAY}/api/v1/${PROVIDER}/${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${visa}` },
+  const url = `${GATEWAY}/api/v1/${PROVIDER}/${path}`;
+  const res = await visas.fetchWithVisa(visa => fetch(url, {
+    method: "POST", redirect: "error",
+    headers: {
+      "content-type": "application/json", authorization: `Bearer ${visa}`,
+      "x-passcontrol-proof": visas.createProof(visa, "POST", url),
+    },
     body: JSON.stringify(body),
-  });
+  }));
   if (!res.ok) {
     throw new Error(formatProxyError(res.status, await res.text()));
   }
@@ -84,6 +70,8 @@ async function main() {
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
+  let stopReason = null;
+  let wrote = 0;
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -94,13 +82,22 @@ async function main() {
       const m = line.match(/^data:\s*(.*)$/);
       if (!m || m[1] === "[DONE]") continue;
       try {
-        process.stdout.write(extractDelta(JSON.parse(m[1])));
+        const json = JSON.parse(m[1]);
+        if (json?.type === "message_delta" && json.delta?.stop_reason) stopReason = json.delta.stop_reason;
+        const delta = extractDelta(json);
+        wrote += delta.length;
+        process.stdout.write(delta);
       } catch {
         /* keep-alive / non-JSON line */
       }
     }
   }
   console.log("");
+  // Newer models can decline (stop_reason "refusal") and their thinking counts
+  // toward max_tokens, so a stream can end with no answer: say so, not "done".
+  if (stopReason === "refusal") throw new Error("refused: the model declined this request. Try a different prompt.");
+  if (stopReason === "max_tokens") throw new Error("truncated: the reply reached max_tokens before it finished (thinking counts toward it).");
+  if (wrote === 0) throw new Error("empty reply: the stream carried no text.");
   ok("done - check the dashboard audit log + spend for this call.");
 }
 

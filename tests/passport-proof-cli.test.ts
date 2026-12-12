@@ -19,7 +19,7 @@ it.each([
   try {
     const output = await run(process.execPath,['--import',preload,cli,...args],{cwd:dir,timeout:10_000,env:{
       PATH:process.env.PATH, XDG_CONFIG_HOME:dir, NO_COLOR:'1', NODE_ENV:'test',PASSCONTROL_FORCE_INSTALLED:'1',
-      PASSCONTROL_GATEWAY:'http://127.0.0.1:12345',PASSCONTROL_API_KEY:'pc_'+'k'.repeat(43),PC_PROOF_REQUEST_FILE:requestFile,
+      PASSCONTROL_KEY_STORAGE:'file',PASSCONTROL_NO_UPDATE_CHECK:'1',PASSCONTROL_GATEWAY:'http://127.0.0.1:12345',PASSCONTROL_API_KEY:'pc_'+'k'.repeat(43),PC_PROOF_REQUEST_FILE:requestFile,
     }});
     expect(output.stderr).toBe('');
     const {body} = JSON.parse(readFileSync(requestFile,'utf8'));

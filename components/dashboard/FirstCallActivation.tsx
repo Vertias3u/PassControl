@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 
 import { DirectAgentConnect } from "@/components/DirectAgentConnect";
-import { KeyImportOnramp } from "@/components/KeyImportOnramp";
+import { ProviderKeyOnramp } from "@/components/ProviderKeyOnramp";
 import { PassportIssuanceModal } from "@/components/PassportIssuanceModal";
 import { browserClient } from "@/lib/supabase/client";
 import type { ProviderId } from "@/lib/providers";
@@ -358,8 +358,27 @@ export function FirstCallActivation({
       data-stage={state.stage}
       data-live={live ? "connected" : "connecting"}
     >
+      {state.stage === "provider" ? (
+        <div className="pc-first-call__keyless" data-keyless-test>
+          <div>
+            <h3>Run a keyless test</h3>
+            <p>Demo call — no model and no provider. No provider key needed.</p>
+            <p>It proves passport authentication, the gateway checks and receipt verification.
+              It does not test a real provider or prove your worker is configured.</p>
+            <small>{logs.some((row) => row.provider === "demo" && row.status === "ok" && row.receipt)
+              ? "Demo receipt stored. The CLI verifies its signature on your machine."
+              : "Demo progress is separate from real-provider setup below."}</small>
+          </div>
+          <ol aria-label="Keyless demo steps">
+            <li>Install the CLI if needed: <code>npm install -g passcontrol</code></li>
+            <li>Run <code>passcontrol login</code>. Approve the device in the browser.</li>
+            <li>Return to the terminal. Look for <code>receipt verified</code>.</li>
+          </ol>
+        </div>
+      ) : null}
       <div className="pc-first-call__header">
         <div>
+          <p className="pc-first-call__eyebrow">Real-provider setup</p>
           <h2 id="first-call-heading">
             Get one agent through the boundary.
           </h2>
@@ -396,6 +415,14 @@ export function FirstCallActivation({
         })}
       </ol>
 
+      <p className="max-w-prose">
+        On Claude Pro/Max, no provider key is needed: run{" "}
+        <code>passcontrol configure claude-code --subscription --write</code> and keep{" "}
+        <code>passcontrol sidecar</code> running. Calls appear under &ldquo;Reported by Claude Code&rdquo;
+        on the agent&apos;s page; this checklist tracks API-key calls. See the{" "}
+        <a href="https://github.com/Vertias3u/PassControl/blob/main/docs/integrations/claude-code.md#on-a-claude-pro-or-max-subscription" rel="noreferrer noopener" target="_blank">Claude Code guide</a>.
+      </p>
+
       <details className="pc-first-call__more" open={!started || state.stage === "diagnose"}>
       <summary className="pc-first-call__more-summary">Show the next step</summary>
       <div className="pc-first-call__body" aria-live="polite">
@@ -404,7 +431,7 @@ export function FirstCallActivation({
             <div className="pc-first-call__message">
               <KeyRound aria-hidden="true" />
               <div>
-                <strong>Start with the provider credential.</strong>
+                <strong>Add a provider credential for a real model call.</strong>
                 <p className="max-w-prose">PassControl stores it in Vault and uses it only after an agent call clears the gate.</p>
                 <p className="max-w-prose" data-activation-services-note>
                   This guide walks through a model call. If your agents will only call services such as {serviceNames()}, add the
@@ -413,7 +440,7 @@ export function FirstCallActivation({
                 </p>
               </div>
             </div>
-            <KeyImportOnramp
+            <ProviderKeyOnramp
               userId={userId}
               integrations={integrations}
               onRevealChange={(on) => setRevealing(on ? "provider" : null)}

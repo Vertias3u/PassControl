@@ -1,6 +1,6 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { fakeGateway, nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 import { sha256 } from "@noble/hashes/sha256";
 
 import { sidecarKey } from "../sidecar-token.mjs";
@@ -19,7 +19,7 @@ const LEAK = "sk-a-real-users-provider-key";
 let gateway;
 let sidecar;
 let received;
-let passportId;
+let auth;
 let callerKey;
 
 async function listen(server) {
@@ -35,27 +35,23 @@ async function listen(server) {
 
 beforeEach(async () => {
   received = [];
+  const fake = fakeGateway({ visa: "fake.visa.token" });
+  auth = nodePqAuth(undefined, fake);
   gateway = http.createServer((req, res) => {
-    if (req.url === "/api/auth/challenge") {
-      req.resume();
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-      return;
-    }
+    if (auth(req, res)) return;
     req.resume();
-    received.push({ url: req.url, headers: req.headers });
+    received.push({ url: req.url, headers: req.headers, fake });
     res.writeHead(200, { "content-type": "application/json" });
     res.end("{}");
   });
   const gatewayPort = await listen(gateway);
 
-  const secret = ed25519.utils.randomPrivateKey();
-  callerKey = sidecarKey(b64url(secret));
-  passportId = b64url(ed25519.getPublicKey(secret));
+  const { passportId, passportSecret } = pqPassport();
+  callerKey = sidecarKey(passportSecret);
   sidecar = createSidecar({
     gateway: `http://127.0.0.1:${gatewayPort}`,
     passportId,
-    passportSecret: b64url(secret),
+    passportSecret,
   });
 });
 
@@ -94,7 +90,7 @@ describe("sidecar credential stripping", () => {
     const [payloadPart, signaturePart] = String(sent.headers["x-passcontrol-proof"]).split(".");
     const payloadBytes = new Uint8Array(Buffer.from(payloadPart, "base64url"));
     const payload = JSON.parse(Buffer.from(payloadBytes).toString("utf8"));
-    const signature = new Uint8Array(Buffer.from(signaturePart, "base64url"));
+    expect(signaturePart).toBeTruthy();
 
     expect(payload).toMatchObject({
       htm: "POST",
@@ -105,7 +101,10 @@ describe("sidecar credential stripping", () => {
     });
     expect(new URL(payload.htu).search).toBe("");
     expect(sent.url).toContain("?transport_hint=stream");
-    expect(ed25519.verify(signature, payloadBytes, Buffer.from(passportId, "base64url"))).toBe(true);
+    const verified = await sent.fake.transport(payload.htu, { method: "POST", headers: {
+      authorization: sent.headers.authorization, "x-passcontrol-proof": sent.headers["x-passcontrol-proof"],
+    } });
+    expect(verified.ok).toBe(true);
   });
 
   // Header names are the attack surface here, not header values. A client that
@@ -157,12 +156,8 @@ describe("service URLs in responses (any-API)", () => {
     const location = `http://127.0.0.1:${targetPort}/steal`;
     gateway.removeAllListeners("request");
     gateway.on("request", (req, res) => {
+      if (auth(req, res)) return;
       req.resume();
-      if (req.url === "/api/auth/challenge") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-        return;
-      }
       received.push({ url: req.url, headers: req.headers });
       res.writeHead(307, { location });
       res.end();
@@ -186,13 +181,9 @@ describe("service URLs in responses (any-API)", () => {
 
   it("rewrites a gateway Link and Location to the sidecar, and leaves other hosts alone", async () => {
     let gatewayOrigin = "";
+    const serviceAuth = nodePqAuth({ visa: "fake.visa.token" });
     const svcGateway = http.createServer((req, res) => {
-      if (req.url === "/api/auth/challenge") {
-        req.resume();
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-        return;
-      }
+      if (serviceAuth(req, res)) return;
       req.resume();
       res.writeHead(200, {
         "content-type": "application/json",
@@ -203,15 +194,15 @@ describe("service URLs in responses (any-API)", () => {
     });
     const gatewayPort = await listen(svcGateway);
     gatewayOrigin = `http://127.0.0.1:${gatewayPort}`;
-    const secret = ed25519.utils.randomPrivateKey();
+    const { passportId, passportSecret } = pqPassport();
     const svcSidecar = createSidecar({
       gateway: gatewayOrigin,
-      passportId: b64url(ed25519.getPublicKey(secret)),
-      passportSecret: b64url(secret),
+      passportId,
+      passportSecret,
     });
     try {
       const port = await listen(svcSidecar.server);
-      const res = await fetch(`http://127.0.0.1:${port}/api/v1/svc/github/repos/acme/web/issues`, { headers: { authorization: `Bearer ${sidecarKey(b64url(secret))}` } });
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/svc/github/repos/acme/web/issues`, { headers: { authorization: `Bearer ${sidecarKey(passportSecret)}` } });
       expect(res.headers.get("link")).toBe(
         `<http://127.0.0.1:${port}/api/v1/svc/github/repos/acme/web/issues?page=2>; rel="next"`
       );

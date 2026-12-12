@@ -1,3 +1,4 @@
+import { nodePqAuth, pqPassport } from "./support/pq-fake-gateway.mjs";
 // Review C: nobody gets authority they were not given.
 //
 // Each gap is one `it.fails` whose body asserts the CORRECT behaviour. What has
@@ -7,6 +8,7 @@
 //
 // Report: plans/fable-review-c.report.md. Product code is not changed.
 import fs from "node:fs";
+import { once } from "node:events";
 import http, { type IncomingMessage, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -51,14 +53,15 @@ vi.mock("@/lib/state/taint", () => ({ clearTaint: (...a: unknown[]) => h.clearTa
 const USER = "11111111-1111-4111-8111-111111111111";
 const AGENT = "22222222-2222-4222-8222-222222222222";
 const root = (...p: string[]) => path.join(process.cwd(), ...p);
-const listen = (s: Server) =>
-  new Promise<string>((resolve) =>
-    s.listen(0, "127.0.0.1", () => {
-      const a = s.address();
-      resolve(`http://127.0.0.1:${typeof a === "object" && a ? a.port : 0}`);
-    })
-  );
-const close = (s: Server) => new Promise<void>((resolve) => s.close(() => resolve()));
+const listen = async (server: Server) => {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  return `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+};
+const close = async (server: Server | undefined) => {
+  if (server?.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+};
 
 beforeEach(() => {
   for (const m of Object.values(h)) m.mockReset();
@@ -97,7 +100,9 @@ describe("C-01 what `passcontrol login` leaves in the project cannot lift a stop
 
     // A gateway that approves the device code at once. The key it hands back is
     // what `approveCliDevice` mints: a `pc_` key with write scope.
+    const auth = nodePqAuth({ visa: "visa-token" });
     const gateway = http.createServer((req, res) => {
+      if (auth(req, res)) return;
       req.resume();
       req.on("end", () => {
         const port = (gateway.address() as { port: number }).port;
@@ -111,7 +116,6 @@ describe("C-01 what `passcontrol login` leaves in the project cannot lift a stop
         if (req.url === "/api/auth/device/token") return send(200, { user_id: "00000000-0000-4000-8000-00000000000a", api_key: CONTROL_KEY, prefix: "pc_kkkkkkkk" });
         if (req.url === "/api/control/v1/agents" && req.method === "GET") return send(200, { data: [] });
         if (req.url === "/api/control/v1/agents" && req.method === "POST") return send(201, { data: { id: "agent-123", name: "test-host" } });
-        if (req.url === "/api/auth/challenge") return send(200, { visa: "visa-token", expires_in: 300 });
         if (req.url?.startsWith("/api/control/v1/")) controlCalls.push(`${req.method} ${req.url}`);
         if (req.url === "/api/control/v1/keys/self/downgrade" && req.method === "POST") {
           keyScope = "read";
@@ -152,7 +156,7 @@ describe("C-01 what `passcontrol login` leaves in the project cannot lift a stop
   });
 
   it("precondition: login wrote the passport and its control key into the working directory", () => {
-    expect(written).toMatch(/^PASSPORT_SECRET=[A-Za-z0-9_-]{43}$/mu);
+    expect(written).toMatch(/^PASSPORT_SECRET=(?:pc_slh1_)?[A-Za-z0-9_-]{64}$/mu);
     expect(keyOnDisk).toBe(CONTROL_KEY);
   });
 
@@ -336,7 +340,7 @@ describe("C-02 a password-only session cannot lift a hold on an account with a s
 // file, can spend through it inside the agent's scope and budget.
 // ═════════════════════════════════════════════════════════════════════════════
 describe("C-03 a local caller with no secret of its own cannot spend through the sidecar", () => {
-  const SEED = Buffer.alloc(32, 7).toString("base64url");
+  const { passportId, passportSecret: SEED } = pqPassport();
   let gateway: Server;
   let sidecar: Server;
   let sidecarOrigin = "";
@@ -344,13 +348,10 @@ describe("C-03 a local caller with no secret of its own cannot spend through the
 
   beforeEach(async () => {
     forwarded = [];
+    const auth = nodePqAuth({ visa: "fake.visa.token" });
     gateway = http.createServer((req, res) => {
+      if (auth(req, res)) return;
       req.resume();
-      if (req.url === "/api/auth/challenge") {
-        res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-        return;
-      }
       forwarded.push({ url: req.url ?? "", headers: req.headers });
       res.writeHead(200, { "content-type": "application/json" });
       res.end("{}");
@@ -359,7 +360,7 @@ describe("C-03 a local caller with no secret of its own cannot spend through the
     // @ts-expect-error plain ESM CLI module
     const { createSidecar } = await import("../cli/sidecar.mjs");
     sidecar = createSidecar({
-      gateway: gatewayOrigin, passportId: "pid", passportSecret: SEED, port: 0,
+      gateway: gatewayOrigin, passportId, passportSecret: SEED, port: 0,
       journal: null, reportCalls: false, onRefusal: () => undefined,
     }).server;
     sidecarOrigin = await listen(sidecar);

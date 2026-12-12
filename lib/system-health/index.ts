@@ -1,4 +1,6 @@
-import { loadInstanceSigner, instanceIssuer } from "@/lib/crypto/instanceKey";
+import { instanceIssuer } from "@/lib/crypto/instanceKey";
+import { loadInstanceArtifactSigner } from "@/lib/crypto/instance-artifact-signer";
+import { loadInstancePqKeys } from "@/lib/crypto/instanceKeysPq";
 import { normaliseVisaSecret } from "@/lib/auth/visa";
 import { redis } from "@/lib/state/redis";
 import { serviceClient } from "@/lib/supabase";
@@ -12,7 +14,7 @@ export type SystemHealthFunctionalityState = "full" | "partial" | "unavailable" 
 export type SystemHealthSecurityState = "nominal" | "protected" | "degraded" | "unknown";
 export type SystemHealthCheckId =
   | "database" | "migration_ledger" | "vault_wiring" | "redis" | "visa_signing"
-  | "cache_encryption" | "receipt_signing" | "build_identity" | "control_posture";
+  | "cache_encryption" | "receipt_signing" | "build_identity" | "control_posture" | "pq_runtime" | "pq_instance_keys";
 
 export interface SystemHealthSnapshot {
   format_version: 1;
@@ -152,7 +154,7 @@ export async function getSystemHealthSnapshot(options: {
   // `redisPing` is retained as the dependency-injection seam for tests and CLI
   // compatibility. Production uses representative read commands, not PING.
   const redisRead = boundedPing(options.redisPing ?? probeRedisControlReads);
-  const [internal, redisReady] = await Promise.all([dbRead, redisRead]);
+  const [internal, redisReady, pqKeys] = await Promise.all([dbRead, redisRead, loadInstancePqKeys()]);
 
   const migrations = classifyMigrations(internal?.ledger ?? null, expected);
   const migrationState: SystemHealthState = migrations.state === "current" ? "ready" : migrations.state === "unknown" ? "unknown" : "degraded";
@@ -160,8 +162,8 @@ export async function getSystemHealthSnapshot(options: {
   const cacheReady = validCacheKey();
   let signer = null;
   let issuer = null;
-  try { signer = loadInstanceSigner(); issuer = instanceIssuer(); } catch { /* malformed local signing config is degraded */ }
-  const receiptState: SystemHealthState = signer && issuer ? "ready" : !process.env.INSTANCE_SIGNING_KEY && !process.env.PASSCONTROL_ISSUER ? "disabled" : "degraded";
+  try { signer = await loadInstanceArtifactSigner(); issuer = instanceIssuer(); } catch { /* malformed local signing config is degraded */ }
+  const receiptState: SystemHealthState = signer && issuer ? "ready" : pqKeys.health.state === "disabled" && !process.env.INSTANCE_SIGNING_KEY && !process.env.PASSCONTROL_ISSUER ? "disabled" : "degraded";
   const build = options.buildIdentity ?? identity;
   const buildState: SystemHealthState = build.channel === "unknown" || !build.commit ? "attention" : "ready";
   const killSwitchFailClosed = process.env.KILL_SWITCH_FAIL_CLOSED === "true";
@@ -210,11 +212,16 @@ export async function getSystemHealthSnapshot(options: {
     check("visa_signing", "runtime", "Visa signing", visaReady ? "ready" : "degraded", visaReady ? "Visa signing configuration is valid." : "Visa signing configuration is invalid.", visaReady ? null : "Configure a valid visa signing secret."),
     check("cache_encryption", "runtime", "Cache encryption", cacheReady ? "ready" : "degraded", cacheReady ? "Cache encryption configuration is valid." : "Cache encryption configuration is invalid.", cacheReady ? null : "Configure a valid cache encryption key."),
     check("receipt_signing", "trust", "Receipt signing", receiptState, receiptState === "ready" ? "Receipt signing is configured." : receiptState === "disabled" ? "Receipt signing is disabled." : "Receipt signing configuration is incomplete.", receiptState === "ready" ? null : "Configure receipt signing and issuer together."),
+    check("pq_instance_keys", "trust", "Post-quantum instance keys", pqKeys.health.state, pqKeys.health.summary,
+      pqKeys.health.state === "degraded" ? "Check the configured instance seeds, root thumbprint and certificate rows." : null),
     check("build_identity", "application", "Build identity", buildState, buildState === "ready" ? "Build identity is available." : "Build identity requires attention.", buildState === "ready" ? null : "Provide a complete build identity."),
   ];
   const incompatible = ["behind", "ahead", "incompatible"].includes(migrations.state);
   const degraded = checks.some((item) => item.state === "degraded" || item.state === "unknown");
-  const attention = checks.some((item) => item.state === "attention" || item.state === "disabled");
+  // PQ is opt-in during rollout. Keep its disabled row visible without changing
+  // the overall health of an otherwise fully configured Ed25519 deployment.
+  const attention = checks.some((item) => item.state === "attention" ||
+    (item.state === "disabled" && item.id !== "pq_instance_keys"));
   return { format_version: 1, generated_at: new Date().toISOString(), overall: incompatible ? "incompatible" : degraded ? "degraded" : attention ? "attention" : "current", build: { version: build.version, commit: build.commit, channel: build.channel }, migrations, protocols: CLIENT_PROTOCOLS as unknown as SystemHealthSnapshot["protocols"], checks };
 }
 

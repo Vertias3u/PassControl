@@ -1,6 +1,6 @@
 import { PUBLIC_API_META, publicDocumentEtag } from "@/lib/public-api";
 import { loadInstanceVerifiers, publicJwk } from "@/lib/crypto/instanceKey";
-
+import { loadInstancePqKeys } from "@/lib/crypto/instanceKeysPq";
 
 // Served at /.well-known/jwks.json (RFC 8615 + RFC 7517).
 //
@@ -28,7 +28,9 @@ export async function GET(req?: Request): Promise<Response> {
   // An unconfigured deployment publishes an empty key set with 200. That is a
   // true and machine-readable statement; a 500 would read as an outage and
   // invite verifiers to retry against a deployment that is working as intended.
-  const keys = loadInstanceVerifiers().map((verifier) => publicJwk(verifier.publicKey));
+  const ed25519Keys = loadInstanceVerifiers().map((verifier) => publicJwk(verifier.publicKey));
+  const { entries } = await loadInstancePqKeys();
+  const keys = [...ed25519Keys, ...entries];
 
   const body = JSON.stringify({ keys, ...PUBLIC_API_META });
   const etag = publicDocumentEtag(body);

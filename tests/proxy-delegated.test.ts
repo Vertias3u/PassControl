@@ -264,7 +264,8 @@ describe("a worker's call (delegated visa)", () => {
   it("is admitted, with every link's cap on the hold and a cost estimate", async () => {
     const res = await delegatedCall();
     expect(res.status).toBe(200);
-    expect(readDelegationRevocationMock).toHaveBeenCalledWith("agent-id", LINKS);
+    // A link without its own signer inherits the visa subject (v6 links carry sub + pid).
+    expect(readDelegationRevocationMock).toHaveBeenCalledWith("agent-id", LINKS.map(link => ({ ...link, sub: "passport-id" })));
     const hold = openHoldMock.mock.calls[0]![0];
     expect(hold.delegation).toEqual({
       links: [

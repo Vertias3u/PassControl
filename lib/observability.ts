@@ -8,6 +8,8 @@ type FailOpenScope =
   | "kill_read"
   // The kill switches' durable record (0083), read when a tenant's Redis copy is missing.
   | "kill_record_read"
+  | "pass_revocation_mirror"
+  | "pass_key_cache_write"
   | "suspend_read"
   | "ratelimit"
   | "lockout"

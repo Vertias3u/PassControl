@@ -16,10 +16,12 @@ import { createPassportCredentialStore, migratePassportKey, runProcess } from ".
  * A fake runner cannot express that, so the whole tier 1 feature was green in CI and
  * broken on every Mac. This test is the only thing in the suite that can see it.
  *
+ * Set PASSCONTROL_TEST_NO_KEYCHAIN=1 for a run that must not access the OS store.
  * Skipped off-darwin: there is no Linux/Windows runner on this machine to test
  * against, and asserting a helper that is not installed proves nothing.
  */
-const onMac = process.platform === "darwin";
+// Preserve the macOS CI lane; allow isolated credential work to disable real-store tests.
+const onMac = process.platform === "darwin" && process.env.PASSCONTROL_TEST_NO_KEYCHAIN !== "1";
 
 describe.skipIf(!onMac)("macOS Keychain, against the real security(1) binary", () => {
   // Unique per run so a parallel or interrupted run cannot collide or leak state.

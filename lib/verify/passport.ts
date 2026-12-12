@@ -8,6 +8,7 @@
 // This is the app's first unauthenticated route that reads the agents table, so
 // the limiter lives in lookupPublicPassport() rather than at the call site: a
 // page cannot forget to throttle a lookup it does not perform itself.
+import { parsePassportId } from "@/cli/pq-core.mjs";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isBlocked, readKillState, type KillState } from "@/lib/state/killswitch";
 import { isSuspended } from "@/lib/state/redis";
@@ -58,7 +59,7 @@ export const PUBLIC_VERIFY_LIMIT = 30;
 export const PUBLIC_VERIFY_WINDOW_SECONDS = 60;
 
 /**
- * Ed25519 public keys are 32 bytes, so a base64url passport id is 43 characters.
+ * A passport ID carries a public key. Current roots use the slh1. prefix.
  * The bound is generous rather than exact — a future key type should fail on a
  * lookup miss, not on a length check — but it is still short enough that no
  * amount of query string reaches the database.
@@ -164,7 +165,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * A passport id is a base64url public key. The internal agent uuid is rejected
+ * A passport id represents a public key. The internal agent uuid is rejected
  * explicitly: it is the identifier in dashboard URLs and the control API, and
  * accepting it here would let anyone turn a leaked dashboard link into a public
  * identity lookup. It cannot match BASE64URL_RE anyway (hyphens aside, the
@@ -175,7 +176,9 @@ export function isPassportIdShape(value: unknown): boolean {
   const candidate = value.trim();
   if (candidate.length < PASSPORT_ID_MIN || candidate.length > PASSPORT_ID_MAX) return false;
   if (UUID_RE.test(candidate)) return false;
-  return BASE64URL_RE.test(candidate);
+  return candidate.startsWith("slh1.")
+    ? parsePassportId(candidate) !== null
+    : BASE64URL_RE.test(candidate);
 }
 
 /** `Zm9vYmFy…YmFyc28` — enough to eyeball against a key, too little to retype wrongly. */

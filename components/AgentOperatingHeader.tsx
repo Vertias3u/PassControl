@@ -67,7 +67,7 @@ export function AgentOperatingHeader({
 }) {
   const state =
     status === "suspended"
-      ? "Suspended — its next request is refused."
+      ? "Suspended — gateway calls are refused at once; subscription sessions stop within about 15 seconds."
       : status === "revoked"
         ? "Revoked — its credentials no longer authenticate."
         : "Active — requests within its access are admitted.";

@@ -252,7 +252,7 @@ describe("a call under an ask rule", () => {
         method: "POST",
         path: "/repos/acme/web/issues",
         preview: ISSUE,
-        dashboardUrl: `${ORIGIN}/dashboard/approvals`,
+        dashboardUrl: `${process.env.PASSCONTROL_ISSUER}/dashboard/approvals`,
       })
     );
     expect(lastLog()).toMatchObject({ status: "blocked_policy" });
@@ -423,7 +423,7 @@ describe("a call no rule admits", () => {
     expect(res.status).toBe(403);
     const body = await res.json();
     expect(body.error).toBe("service_call_not_allowed");
-    expect(body.message).toContain(`${ORIGIN}/dashboard/agents/${AGENT}#agent-services`);
+    expect(body.message).toContain(`${process.env.PASSCONTROL_ISSUER}/dashboard/agents/${AGENT}#agent-services`);
   });
 });
 

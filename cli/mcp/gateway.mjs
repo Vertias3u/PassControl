@@ -108,11 +108,15 @@ export function createGatewayClient({
   now = () => Date.now(),
   randomUUID = () => globalThis.crypto.randomUUID(),
   refreshSkewSeconds = 30,
+  passStore,
 }) {
   // `trimSlash` tidied a string; it never judged the destination. Every proxied
   // call below carries a bearer visa, so the base is the validated origin.
   const baseUrl = bareGatewayOrigin(gateway);
-  const visas = createVisaClient({
+  // The MCP door can still use its Ed25519 credential without a visa. Create
+  // the direct visa client only when a model or budget tool needs it.
+  let visas;
+  const visaClient = () => visas ??= createVisaClient({
     gateway: baseUrl,
     passportId,
     passportSecret,
@@ -121,24 +125,34 @@ export function createGatewayClient({
     now,
     randomUUID,
     refreshSkewSeconds,
+    passStore,
     missingVisaMessage: "Challenge returned no visa.",
   });
 
-  async function proxyChat(input, visa) {
-    const { path, body } = requestFor(input);
-    return fetchImpl(`${baseUrl}/api/v1/${input.provider}/${path}`, {
-      method: "POST",
+  function gatewayRequest(path, visa, method, init = {}) {
+    return fetchImpl(`${baseUrl}${path}`, {
+      ...init,
+      method,
+      redirect: "manual",
       headers: {
-        "content-type": "application/json",
+        ...init.headers,
         authorization: `Bearer ${visa}`,
+        "x-passcontrol-proof": visaClient().createProof(visa, method, new URL(path, baseUrl)),
       },
+    });
+  }
+
+  function proxyChat(input, visa) {
+    const { path, body } = requestFor(input);
+    return gatewayRequest(`/api/v1/${input.provider}/${path}`, visa, "POST", {
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
   }
 
   return {
     async chat(input) {
-      const response = await visas.fetchWithVisa((visa) => proxyChat(input, visa));
+      const response = await visaClient().fetchWithVisa((visa) => proxyChat(input, visa));
       if (!response.ok) throw new Error(proxyError(response.status, await response.text()));
 
       let data;
@@ -154,13 +168,13 @@ export function createGatewayClient({
     },
 
     async listModels() {
-      return modelsFromVisa(await visas.getVisa());
+      return modelsFromVisa(await visaClient().getVisa());
     },
 
     /** The agent's own scope and limits (GET /api/v1/self). Reads; spends nothing. */
     async self() {
-      const response = await visas.fetchWithVisa((visa) =>
-        fetchImpl(`${baseUrl}/api/v1/self`, { method: "GET", headers: { authorization: `Bearer ${visa}` } })
+      const response = await visaClient().fetchWithVisa((visa) =>
+        gatewayRequest("/api/v1/self", visa, "GET")
       );
       if (!response.ok) throw new Error(proxyError(response.status, await response.text()));
       try {

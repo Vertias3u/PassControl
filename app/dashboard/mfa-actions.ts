@@ -20,9 +20,32 @@ import { userClient } from "@/lib/supabase/server";
 import { serviceClient } from "@/lib/supabase";
 import { mfaAuthorizedUser } from "@/lib/mfa";
 import { generateRecoveryCodes, consumeRecoveryCode, type GeneratedRecoveryCode } from "@/lib/recoveryCodes";
+import { ensureProfileRow } from "@/lib/profile/manage";
 import { recordAdminAction } from "@/lib/audit";
 import { logSecurityEvent } from "@/lib/seclog";
 import { dispatchSecurityAlert } from "@/lib/alert";
+import { rateLimitFailClosed } from "@/lib/ratelimit";
+import { redis } from "@/lib/state/redis";
+
+const MFA_VERIFY_LIMIT = 5;
+const MFA_VERIFY_WINDOW_S = 15 * 60;
+const MFA_LIMIT_ERROR = "Too many wrong codes. Wait 15 minutes and try again.";
+
+async function mfaVerificationAllowed(userId: string): Promise<boolean> {
+  const result = await rateLimitFailClosed(`mfa-verify:${userId}`, MFA_VERIFY_LIMIT, MFA_VERIFY_WINDOW_S);
+  // Redis increments atomically, so only the first refused request can alert.
+  if (result.firstRejection) {
+    logSecurityEvent("auth.mfa.locked", { user: userId });
+    await dispatchSecurityAlert("auth.mfa.locked", { user: userId });
+  }
+  return result.success;
+}
+
+/** A correct code clears the wrong-code count, so a user who signs in often is
+ *  never locked out. Best effort: if Redis is down, the next attempt fails closed. */
+async function clearMfaVerificationCount(userId: string): Promise<void> {
+  await redis().del(`ratelimit:mfa-verify:${userId}`).catch(() => undefined);
+}
 
 async function requireUser() {
   const supabase = await userClient();
@@ -109,6 +132,17 @@ export async function getMfaStatus(): Promise<MfaStatus> {
   return { enrolled, recoveryRemaining: count ?? 0 };
 }
 
+/** True once the account's public.users row exists (created if missing). The
+ *  recovery-code foreign key needs it, and a brand-new account may not have one. */
+async function profileRowReady(user: Parameters<typeof ensureProfileRow>[1]): Promise<boolean> {
+  try {
+    await ensureProfileRow(serviceClient(), user);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Replace a tenant's recovery-code set in ONE transaction.
  *
  *  The old shape was DELETE then INSERT as two round trips, which cannot be
@@ -162,8 +196,17 @@ export async function verifyMfaEnrollment(
   const clean = String(code).replace(/\s/g, "");
   if (!/^\d{6}$/.test(clean)) return { error: "Enter the 6-digit code from your authenticator app." };
 
+  if (!(await mfaVerificationAllowed(user.id))) return { error: MFA_LIMIT_ERROR };
+
+  // The recovery-code table's foreign key points at public.users, and a new
+  // account has no row there until something creates it (ensureProfileRow is lazy
+  // on purpose). Create it BEFORE the factor is verified: failing after
+  // challengeAndVerify would leave the authenticator live with no backup codes.
+  if (!(await profileRowReady(user))) return { error: "Could not set up two-factor login. Nothing changed; please try again." };
+
   const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code: clean });
   if (error) return { error: "That code didn't match. Check your app's clock and try again." };
+  await clearMfaVerificationCount(user.id);
 
   // Note challengeAndVerify is NOT the gate: it proves possession of whichever
   // factor this call is verifying, which the caller may have just enrolled. The
@@ -187,6 +230,9 @@ export async function regenerateRecoveryCodes(): Promise<{ recoveryCodes: string
   // about an attacker who simply asks for a valid code instead of planting one.
   const blocked = await mfaBlockedReason(supabase);
   if (blocked) return { error: blocked };
+  // An account enrolled before the profile-row fix can have a live factor and no
+  // public.users row, which the recovery-code foreign key needs.
+  if (!(await profileRowReady(user))) return { error: "Could not regenerate recovery codes. Your existing codes still work." };
   const codes = await generateRecoveryCodes();
   // Atomic: on failure the previous set is still valid and still the user's, so
   // the honest thing to report is that nothing changed.
@@ -202,6 +248,7 @@ type LoginMfaState = { error?: string } | undefined;
  *  aal1, re-enroll prompted). Used by the /login/verify form. */
 export async function submitLoginMfa(_prev: LoginMfaState, formData: FormData): Promise<LoginMfaState> {
   const { supabase, user } = await requireUser();
+  if (!(await mfaVerificationAllowed(user.id))) return { error: MFA_LIMIT_ERROR };
   const raw = String(formData.get("code") ?? "").trim();
   const totp = raw.replace(/\s/g, "");
 
@@ -212,10 +259,10 @@ export async function submitLoginMfa(_prev: LoginMfaState, formData: FormData): 
     const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: factor.id, code: totp });
     if (error) {
       logSecurityEvent("auth.mfa.failed", { user: user.id });
-      await dispatchSecurityAlert("auth.mfa.failed", { user: user.id });
       return { error: "That code didn't match. Check your app's clock and try again." };
     }
     logSecurityEvent("auth.mfa.verified", { user: user.id });
+    await clearMfaVerificationCount(user.id);
     redirect("/dashboard");
   }
 
@@ -228,9 +275,9 @@ export async function submitLoginMfa(_prev: LoginMfaState, formData: FormData): 
   const ok = await consumeRecoveryCode(serviceClient(), user.id, raw);
   if (!ok) {
     logSecurityEvent("auth.mfa.failed", { user: user.id, recovery: true });
-    await dispatchSecurityAlert("auth.mfa.failed", { user: user.id });
     return { error: "Invalid or already-used recovery code." };
   }
+  await clearMfaVerificationCount(user.id);
   // Recovery codes can't elevate Supabase's assurance level, so this is a reset:
   // remove the factor + remaining codes; the (aal1) session is then allowed in.
   const { data: factors } = await supabase.auth.mfa.listFactors();

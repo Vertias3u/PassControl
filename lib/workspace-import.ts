@@ -9,7 +9,9 @@
 // The governing rule is that an import may never leave a workspace holding an
 // agent with MORE reach than the file described. Everything that looks like a
 // lenient default below is that rule applied.
-import { validateAgentInput, validateAgentUpdate, validateFallbacks, validatePeriodBudget } from "@/lib/validate";
+import { decodePassportIdForWorkspaceRestore } from "@/cli/ed25519-verification.mjs";
+import { parsePassportId } from "@/cli/pq-core.mjs";
+import { validateAgentProfileInput, validateAgentUpdate, validateFallbacks, validatePeriodBudget } from "@/lib/validate";
 import { policyIsWellFormed } from "@/lib/scope";
 import { isServiceId } from "@/lib/services/catalog";
 import { parseServiceRules } from "@/lib/services/rules";
@@ -143,22 +145,24 @@ export function planAgentImports(agents: unknown, existingPubkeys: Iterable<stri
       }
     }
 
-    // Identity, scopes and budgets go through the same validator the dashboard
-    // and the control API use, so an imported agent cannot be shaped in a way a
-    // directly-created one could not.
     let base;
     try {
-      base = validateAgentInput({
+      const profile = validateAgentProfileInput({
         name: entry.name,
-        // An agent restored keyless (0107) exports its key as a note; read it back so an
-        // export/import round trip still knows which passport the agent had.
-        passportPubkey: entry.passport_pubkey == null && typeof entry.restored_passport_pubkey === "string"
-          ? entry.restored_passport_pubkey
-          : entry.passport_pubkey,
         scopes: entry.allowed_scopes,
         budget_tokens: entry.budget_tokens,
         budget_cents: entry.budget_cents,
       });
+      // Older exports can contain a non-point in either column. Import only stores
+      // the ID as a note or uses it to find a row the workspace already holds.
+      const exportedId = entry.passport_pubkey == null && typeof entry.restored_passport_pubkey === "string"
+        ? entry.restored_passport_pubkey
+        : entry.passport_pubkey;
+      const passportPubkey = typeof exportedId === "string" ? exportedId.trim() : "";
+      if (!parsePassportId(passportPubkey) && !decodePassportIdForWorkspaceRestore(passportPubkey)) {
+        throw new Error("Invalid passport public key.");
+      }
+      base = { ...profile, passportPubkey };
     } catch (e) {
       return { action: "reject", name, reason: (e as Error).message };
     }

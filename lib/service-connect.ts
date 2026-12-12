@@ -6,6 +6,7 @@
 // The agent holds only its PassControl key. The GitHub token and the bot token
 // stay in the gateway, which is why the Telegram example names a method and
 // carries no `bot<token>` segment.
+import { stripTrailingSlashes } from "@/cli/text-suffix.mjs";
 import { DISPLAYED_SERVICES, SERVICE_DISPLAY } from "@/lib/services/display";
 
 export interface ServiceConnectSetup {
@@ -17,7 +18,7 @@ export interface ServiceConnectSetup {
 const KEY_PLACEHOLDER = "<this agent's Direct Agent Key>";
 
 export function buildServiceConnectSetup({ origin, key }: { origin: string; key: string | null }): ServiceConnectSetup {
-  const base = `${origin.replace(/\/+$/u, "")}/api/v1/svc`;
+  const base = `${stripTrailingSlashes(origin)}/api/v1/svc`;
   return {
     envBlock: [
       `PASSCONTROL_AGENT_KEY=${key ?? KEY_PLACEHOLDER}`,

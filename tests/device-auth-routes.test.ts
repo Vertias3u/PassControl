@@ -98,9 +98,19 @@ describe("POST /api/auth/device/start", () => {
   it("advertises an approval URL with no fragment and no query", async () => {
     const res = await startRoute(post("https://gw.example/api/auth/device/start", {}));
     const { verification_uri: uri } = await res.json();
-    expect(uri).toBe("https://gw.example/dashboard/cli");
+    expect(uri).toBe(`${process.env.PASSCONTROL_ISSUER}/dashboard/cli`);
     expect(uri).not.toContain("#");
     expect(uri).not.toContain("?");
+  });
+
+  it("keeps the self-host approval URL when the issuer is unset", async () => {
+    vi.stubEnv("PASSCONTROL_ISSUER", undefined);
+    try {
+      const res = await startRoute(post("https://gw.example/api/auth/device/start", {}));
+      expect(await res.json()).toMatchObject({ verification_uri: "https://gw.example/dashboard/cli" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("never returns the device code in the browser-facing URL", async () => {

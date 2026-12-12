@@ -1,10 +1,13 @@
 import { PUBLIC_API_META, publicDocumentEtag } from "@/lib/public-api";
 import { clientIp } from "@/lib/http/client-ip";
-import { loadInstanceSigner, instanceIssuer } from "@/lib/crypto/instanceKey";
-import { signCompactJws } from "@/lib/crypto/jws";
+import { instanceIssuer } from "@/lib/crypto/instanceKey";
+import { loadInstanceArtifactSigner, signInstanceArtifact } from "@/lib/crypto/instance-artifact-signer";
 import { serviceClient } from "@/lib/supabase";
 import {
   REVOCATION_LIST_TYP,
+  REVOCATION_LIST_MAX_BYTES,
+  REVOCATION_LIST_VERSION,
+  LEGACY_REVOCATION_LIST_VERSION,
   buildRevocationListClaims,
   loadRevocationEntries,
 } from "@/lib/revocation-list";
@@ -61,7 +64,7 @@ function errorResponse(status: number, code: string, extra: Record<string, strin
 const unavailable = (code: string) => errorResponse(503, code);
 
 export async function GET(req: Request): Promise<Response> {
-  const signer = loadInstanceSigner();
+  const signer = await loadInstanceArtifactSigner();
   const issuer = instanceIssuer();
   // An unsigned revocation list is worthless — anyone could serve one omitting
   // the entry that matters — so an instance that cannot sign says so rather
@@ -69,7 +72,8 @@ export async function GET(req: Request): Promise<Response> {
   // an instance that can never answer costs the database nothing.
   if (!signer || !issuer) return unavailable("signing_not_configured");
 
-  const list = await loadRevocationEntries(serviceClient(), clientIp(req));
+  const db = serviceClient();
+  const list = await loadRevocationEntries(db, clientIp(req));
   // 429 rather than 503: "ask again in a minute" and "this instance cannot
   // answer" are different instructions to a machine, and neither is an empty
   // list. The limiter lives inside the loader, so this route cannot skip it.
@@ -80,13 +84,18 @@ export async function GET(req: Request): Promise<Response> {
   }
   const { entries, delegations, delegationWatermarks } = list;
 
-  const jws = signCompactJws({
-    typ: REVOCATION_LIST_TYP,
-    kid: signer.kid,
-    // Delegations ride beside the passport entries (P2.4), additive, same signature.
-    claims: buildRevocationListClaims({ issuer, entries, delegations, delegationWatermarks }),
-    seed: signer.seed,
-  });
+  let jws: string;
+  try {
+    jws = signInstanceArtifact(signer, REVOCATION_LIST_TYP, buildRevocationListClaims({
+      issuer, entries, delegations, delegationWatermarks,
+      version: signer.alg === "EdDSA" ? LEGACY_REVOCATION_LIST_VERSION : REVOCATION_LIST_VERSION,
+    }));
+  } catch {
+    return unavailable("signing_not_configured");
+  }
+  if (jws.length > REVOCATION_LIST_MAX_BYTES) {
+    return unavailable("revocation_list_unavailable");
+  }
 
   const etag = publicDocumentEtag(jws);
   const unchanged = req.headers.get("if-none-match") === etag;

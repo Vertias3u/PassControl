@@ -32,6 +32,7 @@ export async function issuePasswordRecoveryTicket(userId: string): Promise<strin
   return new SignJWT({ purpose: PURPOSE })
     .setProtectedHeader({ alg: "HS256", typ: "passcontrol-password-recovery+jwt" })
     .setSubject(userId)
+    .setJti(crypto.randomUUID())
     .setAudience(AUDIENCE)
     .setIssuedAt()
     .setExpirationTime(`${PASSWORD_RECOVERY_MAX_AGE_S}s`)
@@ -42,17 +43,32 @@ export async function verifyPasswordRecoveryTicket(
   ticket: string | undefined,
   userId: string
 ): Promise<boolean> {
-  if (!ticket || !userId) return false;
+  return (await verifiedPasswordRecoveryTicketId(ticket, userId)) !== null;
+}
+
+export async function verifiedPasswordRecoveryTicketId(
+  ticket: string | undefined,
+  userId: string
+): Promise<string | null> {
+  if (!ticket || !userId) return null;
   for (const secret of verificationSecrets()) {
     try {
       const { payload } = await jwtVerify(ticket, secret, {
         algorithms: ["HS256"],
         audience: AUDIENCE,
+        requiredClaims: ["sub", "iat", "exp"],
       });
-      if (payload.sub === userId && payload.purpose === PURPOSE) return true;
+      if (payload.sub !== userId || payload.purpose !== PURPOSE) return null;
+      if (typeof payload.jti === "string" && payload.jti) return payload.jti;
+      // Pre-deploy tickets had no ID and were minted deterministically for
+      // each user and issuance second. Their signed claims identify them.
+      if (payload.jti === undefined && Number.isSafeInteger(payload.iat)) {
+        return `legacy:${userId}:${payload.iat}`;
+      }
+      return null;
     } catch {
       // Try the previous visa secret during a zero-downtime secret rotation.
     }
   }
-  return false;
+  return null;
 }

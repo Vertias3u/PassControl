@@ -1,7 +1,7 @@
 // PassControl client SDK — the thin layer that hides visa minting.
 //
-// A PassControl-issued passport holds an Ed25519 private key. To call a provider
-// the agent must sign a challenge, mint a short-lived (5 min) work-visa, and send
+// A PassControl-issued passport lets an agent sign a challenge, mint a
+// short-lived (5 min) work visa, and send
 // it instead of the real provider key. This SDK does that — and refreshes the visa
 // transparently — so integration is *re-pointing* an existing OpenAI/Anthropic SDK,
 // not rewriting the agent:
@@ -10,12 +10,16 @@
 //   pc.clientOptions("openai") to the existing OpenAI client constructor.
 //   // …use `openai` normally. Visas mint/refresh under the hood.
 //
-// Dependencies: only @noble/curves (Ed25519) + the platform `fetch`/`crypto`.
-// Runs on Node 18+ and edge/server runtimes. Do not place a passport secret in
+// Uses the platform `fetch`/`crypto` without a filesystem dependency.
+// Do not place a passport secret in
 // an end-user browser bundle even though the underlying Web APIs are portable.
-import { ed25519 } from "@noble/curves/ed25519";
+import { deriveEd25519PublicKey, signPassportChallenge } from "../cli/ed25519-signing.mjs";
 import { requireGatewayOrigin } from "./gateway.js";
+import { PASSPORT_RETIRED_MESSAGE } from "../cli/challenge-errors.mjs";
 import { createDelegationLink } from "../cli/delegation.mjs";
+import { decodeCanonical, deriveKeyPair, formatPassportId, ROOT_ALG } from "../cli/pq-core.mjs";
+import { createPqVisaClient, type PassStore, type StoredPass } from "../cli/pq-visa-client.mjs";
+export type { PassStore, StoredPass } from "../cli/pq-visa-client.mjs";
 
 export type ProviderId =
   | "openai"
@@ -38,10 +42,17 @@ export interface PassControlOptions {
    * ./gateway.
    */
   gateway: string;
-  /** base64url Ed25519 public key (the passport id). */
+  /** Passport ID, including the `slh1.` prefix for post-quantum passports. */
   passportId: string;
-  /** base64url Ed25519 private key (32-byte seed). Stays on the agent; only signs. */
+  /** Local base64url passport seed. Post-quantum seeds also accept the pc_slh1_ prefix. */
   passportSecret: string;
+  /**
+   * Optional private storage for a boarding pass. On Node, defaults to the CLI's
+   * private file store (`~/.config/passcontrol/passes/<hash>.json`, 0600/0700)
+   * with silent fallback to memory if unavailable; where no Node filesystem
+   * exists, keeps the pass in memory.
+   */
+  passStore?: PassStore;
   /** Re-mint when fewer than this many seconds remain on the visa. Default 30. */
   refreshSkewSeconds?: number;
   /** Override the transport (tests / custom fetch). Defaults to global fetch. */
@@ -53,8 +64,9 @@ export interface PassControlDelegationOptions {
   gateway: string;
   /** The chain the worker was handed, root first. */
   chain: string[];
-  /** The worker's own private key. Its public half is the chain's last `sub`. */
+  /** The worker's passport secret. Its passport ID is the chain's last `sub`. */
   workerPrivateKey: string;
+  passStore?: PassStore;
   refreshSkewSeconds?: number;
   fetch?: typeof fetch;
 }
@@ -132,11 +144,80 @@ function isReplayableBody(body: unknown): boolean {
   return false;
 }
 
+const DEFAULT_PASS_STORE_MODULE: string = "../cli/pass-store.mjs";
+
+function isNodeRuntime(): boolean {
+  return typeof process !== "undefined" && typeof process?.versions?.node === "string";
+}
+
+/**
+ * Default boarding-pass store for the SDK.
+ *
+ * On Node, lazily imports `cli/pass-store.mjs` on first pass use so the SDK
+ * shares the CLI's private file cache without introducing a top-level `node:`
+ * import. In runtimes without Node filesystem access — or if the import or
+ * first save fails — it falls back silently to memory.
+ */
+function createDefaultPassStore(): PassStore {
+  let disabled = false;
+  let storePromise: Promise<PassStore | null> | null = null;
+
+  async function resolveStore(): Promise<PassStore | null> {
+    if (disabled) return null;
+    if (!isNodeRuntime()) {
+      disabled = true;
+      return null;
+    }
+    if (!storePromise) {
+      storePromise = (async () => {
+        try {
+          const mod = (await import(DEFAULT_PASS_STORE_MODULE)) as {
+            createFilePassStore?: () => PassStore;
+          };
+          if (typeof mod?.createFilePassStore !== "function") {
+            disabled = true;
+            return null;
+          }
+          return mod.createFilePassStore();
+        } catch {
+          disabled = true;
+          return null;
+        }
+      })();
+    }
+    return storePromise;
+  }
+
+  return {
+    async load(key: string): Promise<StoredPass | null> {
+      const store = await resolveStore();
+      if (!store) return null;
+      try {
+        return await store.load(key);
+      } catch {
+        // ENOENT on first run or an unreadable cache file is a cache miss;
+        // keep the store enabled so the subsequent save can create it.
+        return null;
+      }
+    },
+    async save(key: string, entry: StoredPass): Promise<void> {
+      const store = await resolveStore();
+      if (!store) return;
+      try {
+        await store.save(key, entry);
+      } catch {
+        disabled = true;
+      }
+    },
+  };
+}
+
 export class PassControl {
   private readonly gateway: string;
   private readonly gatewayOrigin: string;
   private readonly passportId: string;
   private readonly secret: Uint8Array;
+  private readonly pqVisas?: ReturnType<typeof createPqVisaClient>;
   private readonly skewMs: number;
   private readonly transport: typeof fetch;
 
@@ -157,41 +238,50 @@ export class PassControl {
     this.gateway = origin;
     this.gatewayOrigin = origin;
     this.passportId = opts.passportId;
-    this.secret = b64urlToBytes(opts.passportSecret);
-    if (b64urlToBytes(opts.passportId).length !== 32 || this.secret.length !== 32) {
-      throw new Error("PassControl: passportId and passportSecret must each encode 32 bytes.");
-    }
     this.skewMs = Math.max(0, (opts.refreshSkewSeconds ?? 30) * 1000);
     // Bind so the global fetch keeps its expected `this`.
     const f = opts.fetch ?? globalThis.fetch;
     if (!f) throw new Error("PassControl: no fetch available; pass options.fetch.");
     this.transport = (...args: Parameters<typeof fetch>) => f(...args);
+    if (opts.passportId.startsWith("slh1.")) {
+      this.pqVisas = createPqVisaClient({
+        origin, passportId: opts.passportId, passportSecret: opts.passportSecret,
+        fetch: this.transport, passStore: opts.passStore ?? createDefaultPassStore(), refreshSkewSeconds: opts.refreshSkewSeconds,
+        missingVisaMessage: "PassControl: challenge returned no visa.",
+      });
+      this.secret = new Uint8Array();
+    } else {
+      // Ed25519 keys remain available for the offline delegation API and workers.
+      this.secret = b64urlToBytes(opts.passportSecret);
+      if (b64urlToBytes(opts.passportId).length !== 32 || this.secret.length !== 32) {
+        throw new Error("PassControl: passportId and passportSecret must each encode 32 bytes.");
+      }
+    }
   }
 
-  /** Sign a fresh challenge and exchange it for a visa. */
-  private async mint(): Promise<{ token: string; expiresAt: number }> {
+  /** Exchange the worker's Ed25519 delegation for a visa. */
+  private async mintDelegated(chain: string[]): Promise<{ token: string; expiresAt: number }> {
     // `purpose` is signed, so this proof is good at one passport door only (cloud
     // review CP5). An older gateway ignores the field.
     const payloadObj = {
       passport_id: this.passportId,
       ts: Date.now(),
       nonce: crypto.randomUUID(),
-      purpose: this.delegationChain ? "delegated" : "challenge",
+      purpose: "delegated",
     };
     const payloadBytes = new TextEncoder().encode(JSON.stringify(payloadObj));
     const payload = bytesToB64url(payloadBytes);
-    const signature = bytesToB64url(ed25519.sign(payloadBytes, this.secret));
+    const signature = bytesToB64url(signPassportChallenge(payloadBytes, this.secret));
 
     // A worker exchanges its chain, signing the challenge with its OWN key: the
     // delegation token alone does nothing at the gateway.
     const res = await this.transport(
-      `${this.gateway}/api/auth/${this.delegationChain ? "delegated" : "challenge"}`,
+      `${this.gateway}/api/auth/delegated`,
       {
         method: "POST",
+        redirect: "manual",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          this.delegationChain ? { payload, signature, chain: this.delegationChain } : { payload, signature }
-        ),
+        body: JSON.stringify({ payload, signature, chain }),
       }
     );
     if (!res.ok) {
@@ -206,11 +296,16 @@ export class PassControl {
   /** Return a valid visa, minting or refreshing as needed. Concurrent callers
    *  share a single in-flight mint (no thundering herd of challenges). */
   async getVisa(): Promise<string> {
+    if (this.pqVisas) return this.pqVisas.getVisa();
+    // Existing Ed25519 agents can still sign delegation links offline.
+    if (!this.delegationChain) {
+      throw new Error(PASSPORT_RETIRED_MESSAGE);
+    }
     if (this.cached && Date.now() < this.cached.expiresAt - this.skewMs) {
       return this.cached.token;
     }
     if (this.inflight) return this.inflight;
-    this.inflight = this.mint()
+    this.inflight = this.mintDelegated(this.delegationChain)
       .then((v) => {
         this.cached = v;
         return v.token;
@@ -223,6 +318,7 @@ export class PassControl {
 
   /** Drop the cached visa so the next getVisa() re-mints. */
   invalidate(): void {
+    this.pqVisas?.invalidate();
     this.cached = null;
   }
 
@@ -235,36 +331,62 @@ export class PassControl {
     if (!Array.isArray(opts.chain) || opts.chain.length < 1) {
       throw new Error("PassControl: fromDelegation needs the chain the worker was handed.");
     }
-    const priv = b64urlToBytes(opts.workerPrivateKey);
-    if (priv.length !== 32) throw new Error("PassControl: workerPrivateKey must encode 32 bytes.");
+    const encoded = opts.workerPrivateKey.replace(/^pc_slh1_/, "");
+    const pqSeed = decodeCanonical(encoded, 48);
+    let workerId: string;
+    if (pqSeed) {
+      const key = deriveKeyPair(ROOT_ALG, pqSeed);
+      try {
+        workerId = formatPassportId(ROOT_ALG, key.publicKey);
+      } finally {
+        pqSeed.fill(0);
+        key.secretKey.fill(0);
+      }
+    } else {
+      const priv = decodeCanonical(opts.workerPrivateKey, 32);
+      if (!priv) throw new Error("PassControl: workerPrivateKey must encode a passport seed.");
+      try {
+        workerId = bytesToB64url(deriveEd25519PublicKey(priv));
+      } finally {
+        priv.fill(0);
+      }
+    }
     const client = new PassControl({
       gateway: opts.gateway,
-      passportId: bytesToB64url(ed25519.getPublicKey(priv)),
+      passportId: workerId,
+      ...(opts.passStore ? { passStore: opts.passStore } : {}),
       passportSecret: opts.workerPrivateKey,
       ...(opts.refreshSkewSeconds !== undefined ? { refreshSkewSeconds: opts.refreshSkewSeconds } : {}),
       ...(opts.fetch ? { fetch: opts.fetch } : {}),
     });
     client.delegationChain = [...opts.chain];
+    client.pqVisas?.setDelegation(opts.chain);
     return client;
   }
 
   /**
-   * Hand a worker a narrower slice of this client's authority: signed here, offline,
-   * by this client's key (the agent's passport, or a worker's own key one level down).
-   * Returns the chain to give the worker, root first.
+   * Hand a worker a narrower slice of this client's authority.
+   * For post-quantum passports, wait for the current boarding pass before signing.
+   * The returned chain lists the root link first.
    */
-  delegate(opts: DelegateOptions): { token: string; chain: string[] } {
-    const token = createDelegationLink({
-      signerPrivateKey: bytesToB64url(this.secret),
-      audience: opts.audience ?? this.gatewayOrigin,
-      workerPublicKey: opts.workerPublicKey,
-      scope: opts.scope,
-      capMicrocents: opts.capMicrocents,
-      ttlSeconds: opts.ttlSeconds,
-      ...(opts.allowFurtherDelegation !== undefined ? { allowFurtherDelegation: opts.allowFurtherDelegation } : {}),
-      ...(this.delegationChain ? { parentChain: this.delegationChain } : {}),
-    });
-    return { token, chain: [...(this.delegationChain ?? []), token] };
+  delegate(opts: DelegateOptions): { token: string; chain: string[] } | Promise<{ token: string; chain: string[] }> {
+    const parentChain = this.delegationChain ?? [];
+    const signLink = (signer: Pick<Parameters<typeof createDelegationLink>[0], "pass" | "signerPrivateKey">) => {
+      const token = createDelegationLink({
+        ...signer,
+        signerKeyId: this.passportId,
+        audience: opts.audience ?? this.gatewayOrigin,
+        workerPublicKey: opts.workerPublicKey,
+        scope: opts.scope,
+        capMicrocents: opts.capMicrocents,
+        ttlSeconds: opts.ttlSeconds,
+        allowFurtherDelegation: opts.allowFurtherDelegation,
+        parentChain,
+      });
+      return { token, chain: [...parentChain, token] };
+    };
+    if (this.pqVisas) return this.pqVisas.withPass(pass => signLink({ pass }));
+    return signLink({ signerPrivateKey: bytesToB64url(this.secret) });
   }
 
   /** A `fetch` that injects the visa and refreshes it transparently. Pass this as
@@ -299,8 +421,15 @@ export class PassControl {
       // Bearer) and strip any x-api-key the SDK added so only the visa travels.
       headers.set("authorization", `Bearer ${visa}`);
       headers.delete("x-api-key");
-      return this.transport(requestTemplate?.clone() ?? target.toString(), { ...init, headers });
+      if (this.pqVisas) {
+        headers.set("x-passcontrol-proof", this.pqVisas.createProof(visa, init.method ?? inputRequest?.method ?? "GET", target));
+      }
+      return this.transport(requestTemplate?.clone() ?? target.toString(), {
+        ...init, headers, ...(this.pqVisas ? { redirect: "manual" } : {}),
+      });
     };
+
+    if (this.pqVisas) return this.pqVisas.fetchWithVisa(send, { retry: canReplay });
 
     let res = await send(await this.getVisa());
     if (res.status === 401) {

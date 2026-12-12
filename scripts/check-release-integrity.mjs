@@ -10,6 +10,10 @@ const CANONICAL_SITE = "https://passcontrol.vertias.eu";
 
 export function checkReleaseIntegrity(root = repoRoot) {
   const problems = [];
+  const { thumbprint } = JSON.parse(fs.readFileSync(path.join(root, "cli/cloud-root.json"), "utf8"));
+  if (typeof thumbprint !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(thumbprint) || thumbprint.length !== 43) {
+    problems.push("The owner must run the Cloud root ceremony and publish the anchor (T0.3), then set its root thumbprint in cli/cloud-root.json.");
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const docs = ["README.md", "PUBLIC_README.md", "DOCUMENTATION.md", "TUTORIAL.md"].filter(
     (file) => fs.existsSync(path.join(root, file))

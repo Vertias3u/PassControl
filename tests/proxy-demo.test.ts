@@ -457,3 +457,20 @@ describe("the demo and per-session caps (1.9.0)", () => {
   });
 });
 
+
+describe("demo admission kill and pass revocation before policy and sender proof", () => {
+  it.each([
+    ["revoked pass", { platformKill: false, userKill: false, denylist: [], passRevoked: true }],
+    ["tenant kill", { platformKill: false, userKill: true, denylist: [], passRevoked: false }],
+  ])("routes %s through blocked_killed with receipt header before policy read", async (_label, kill) => {
+    readKillStateMock.mockResolvedValueOnce(kill);
+    getCachedAgentPolicyMock.mockResolvedValue(JSON.stringify({ p: {}, s: null, sc: "required" }));
+    const res = await callDemo();
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+    const receiptId = res.headers.get("x-passcontrol-receipt-id");
+    expect(receiptId).toEqual(expect.any(String));
+    expect(getCachedAgentPolicyMock).not.toHaveBeenCalled();
+    expect(writeLogMock).toHaveBeenCalledWith(expect.objectContaining({ id: receiptId, status: "blocked_killed" }));
+  });
+});

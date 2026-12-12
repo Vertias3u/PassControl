@@ -18,6 +18,8 @@ export const AUDIT_ACTIONS = [
   "agent.direct_key.revoke",
   "agent.update",
   "agent.suspend",
+  // A proved passport stopped before visa minting; not a model call.
+  "agent.authentication_refused",
   // One declared session of an agent stopped or resumed (sprint T8). Its own
   // action: logged as agent.suspend, the history would say the whole agent was.
   "agent.session_stop",
@@ -26,9 +28,12 @@ export const AUDIT_ACTIONS = [
   "agent.tripwires",
   // A worker's delegation revoked: one link, or every delegation before now (Bet D).
   "agent.delegation_revoke",
+  "agent.pass_revoke",
+  "agent.pass_login",
   "agent.revoke",
   // Idea 11, mission-bound visas: the owner's signed approval, an owner change to an
   // active mission (narrowing, or a signed widening), and revocation.
+  "mission.draft",
   "mission.approve",
   "mission.narrow",
   "mission.widen",

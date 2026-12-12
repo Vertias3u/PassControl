@@ -14,8 +14,8 @@ function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : e.name === 'route.ts' ? [join(dir, e.name)] : []);
 }
 describe('edge inventory cannot silently lose a route or exported method', () => {
-  it('covers every route in the API directories present in this tree', () => {
-    const actual = ['public/v1', 'auth', 'control/v1', 'verify', 'v1'].flatMap(p => files(`app/api/${p}`)).map(p => p.slice(3, -9)).sort();
+  it('covers every route in the cataloged API and agent evidence directories', () => {
+    const actual = ['api/public/v1', 'api/auth', 'api/control/v1', 'api/verify', 'api/v1', 'agents'].flatMap(p => files(`app/${p}`)).map(p => p.slice(3, -9)).sort();
     expect(routes.map(r => r.path).sort()).toEqual(actual);
   });
   it.each(routes)('$path manifest matches runtime exports', async route => {

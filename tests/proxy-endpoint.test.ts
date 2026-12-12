@@ -2599,3 +2599,24 @@ describe("the secret guard", () => {
     expect(await (await POST(guardReq("hi"), params)).text()).toContain(key);
   });
 });
+
+it("forwards and records an unsigned audit row when PQ signing is configured but unavailable", async () => {
+  vi.stubEnv("INSTANCE_PQ_SIGNING_KEY", "configured");
+  vi.stubEnv("INSTANCE_ROOT_THUMBPRINT", undefined);
+  vi.stubEnv("INSTANCE_SIGNING_KEY", Buffer.alloc(32, 54).toString("base64url"));
+  vi.stubEnv("PASSCONTROL_ISSUER", "https://gateway.test");
+  try {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      model: "gpt-4o-mini", usage: { prompt_tokens: 3, completion_tokens: 5 },
+    }), { headers: { "content-type": "application/json" } }));
+    const response = await callProxy("openai", ["v1", "chat", "completions"], "gpt-4o-mini");
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(writeLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      id: response.headers.get("x-passcontrol-receipt-id"), status: "ok", receipt: null,
+    })));
+    expect(settleHoldMock).toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

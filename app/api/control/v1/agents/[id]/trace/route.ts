@@ -89,15 +89,22 @@ const handler = control("read", async ({ req, userId, db, params, requestId }) =
     return noStore(errorResponse(result.status, result.code, requestId));
   }
   return noStore(jsonResponse({ data: result.trace }, requestId));
-});
+}, { idempotency: false });
 
 export function POST(
   req: Request,
   ctx: { params: Promise<{ id: string }> }
 ): Promise<Response> {
-  // POST prevents bookmark/deep-link replay. Ignore Idempotency-Key so the
-  // generic control wrapper cannot create an idempotency record for a read.
-  const headers = new Headers(req.headers);
-  headers.delete("idempotency-key");
-  return handler(new Request(req, { headers }), ctx);
+  // POST prevents bookmark/deep-link replay. The wrapper is told to ignore
+  // Idempotency-Key, so it cannot create an idempotency record for a read.
+  // The request is passed through untouched. It used to be re-wrapped as
+  // `new Request(req, { headers })` to strip that header, and on Vercel's Node
+  // runtime that threw "Failed to parse URL from [object Request]": the
+  // incoming Request came from a different Request implementation than the
+  // constructor (undici accepts only its own). Which second implementation
+  // is not proven: locally on Next 15.5 / Node 22 the call works (research
+  // 2026-12-01; suspects are Node 26 on Vercel, Sentry's handler wrapping, the
+  // launcher). Every live trace was a 500 until the fix. Copying the body would read it
+  // before the wrapper's IP limit and key check, so the header is skipped there.
+  return handler(req, ctx);
 }

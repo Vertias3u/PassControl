@@ -1,22 +1,20 @@
-// Bet D slice 3 (plans/delegation-design.md §5, §13): the delegated visa, ver 3.
+import { pqPass, testPass, testPassBinding } from "./support/pq-pass";
+// Bet D slice 3 (plans/delegation-design.md §5, §13): the delegated visa, ver 6.
 // `sub` stays the ROOT passport, so every passport-keyed check (kill, suspend,
 // denylist, budget) applies to the whole tree; the worker's key goes in `act` and
 // `cnf`, so only the worker can make a sender proof. No v1/v2 rule is loosened.
 import { beforeEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
 import { SignJWT, decodeJwt } from "jose";
-import { bytesToBase64url } from "../lib/encoding";
-import { jwkThumbprint } from "../lib/crypto/ed25519";
 import { mintDelegatedVisa, mintVisa, verifyVisa, VISA_AUD, VISA_DELEGATED_VER, VISA_ISS } from "../lib/auth/visa";
 
 const SECRET = "test-secret-test-secret-test-secret-32";
-const keyId = (seed: number) => bytesToBase64url(ed25519.getPublicKey(new Uint8Array(32).fill(seed)));
-const ROOT = keyId(7);
-const WORKER = keyId(9);
+const ROOT = testPass.passportId;
+const workerPass = pqPass(9);
+const WORKER = workerPass.passportId;
 const NOW = Math.floor(Date.now() / 1000);
-const DC = [{ dlg: "jti-0000000000000001", cap: 50_000_000, iat: NOW - 10, exp: NOW + 3600 }];
+const DC = [{ sub: ROOT, pid: testPass.pid, dlg: "jti-0000000000000001", cap: 50_000_000, iat: NOW - 10, exp: NOW + 3600 }];
 const base = {
-  passportId: ROOT,
+  ...testPassBinding,
   agentId: "aid",
   userId: "uid",
   jti: "visa-1",
@@ -29,6 +27,7 @@ const base = {
 const delegated = {
   ...base,
   actor: WORKER,
+  pid: workerPass.pid,
   delegationJti: "jti-0000000000000001",
   depth: 1,
   chainHash: "c".repeat(43),
@@ -53,7 +52,7 @@ async function forge(claims: Record<string, unknown>) {
     .setExpirationTime("300s")
     .sign(new TextEncoder().encode(SECRET));
 }
-const body = { agid: "aid", uid: "uid", scope: [], bt: null, bc: null, st: 0, sc: 0 };
+const body = { pid: workerPass.pid, agid: "aid", uid: "uid", scope: [], bt: null, bc: null, st: 0, sc: 0 };
 const act = { sub: WORKER, dlg: "jti-0000000000000001", dep: 1, ch: "c".repeat(43) };
 
 describe("mintDelegatedVisa", () => {
@@ -64,9 +63,17 @@ describe("mintDelegatedVisa", () => {
       sub: ROOT,
       agid: "aid",
       ver: VISA_DELEGATED_VER,
-      cnf: { jkt: jwkThumbprint(WORKER) },
+      cnf: { jkt: workerPass.pid.slice(6) },
       act: { sub: WORKER, dlg: "jti-0000000000000001", dep: 1, ch: "c".repeat(43) },
       dc: DC,
+    });
+  });
+
+  it("uses the visa root as the first link's signing passport", async () => {
+    const { sub: _root, ...first } = DC[0]!;
+    const { token } = await mintDelegatedVisa({ ...delegated, links: [first] });
+    expect(await verifyVisa(token)).toMatchObject({
+      sub: ROOT, pid: workerPass.pid, dc: [first],
     });
   });
 
@@ -84,34 +91,34 @@ describe("mintDelegatedVisa", () => {
   });
 });
 
-describe("verifyVisa: the v3 branch", () => {
-  it("refuses a v3 whose cnf binds the ROOT key: only the worker may prove", async () => {
-    expect(await verifyVisa(await forge({ ...body, ver: 3, cnf: { jkt: jwkThumbprint(ROOT) }, act, dc: DC }))).toBeNull();
+describe("verifyVisa: the v6 branch", () => {
+  it("refuses a v6 whose cnf binds the ROOT key: only the worker may prove", async () => {
+    expect(await verifyVisa(await forge({ ...body, ver: 6, cnf: { jkt: testPass.pid.slice(6) }, act, dc: DC }))).toBeNull();
   });
-  it("refuses a v3 without act, or without dc", async () => {
-    expect(await verifyVisa(await forge({ ...body, ver: 3, cnf: { jkt: jwkThumbprint(WORKER) }, dc: DC }))).toBeNull();
-    expect(await verifyVisa(await forge({ ...body, ver: 3, cnf: { jkt: jwkThumbprint(WORKER) }, act }))).toBeNull();
+  it("refuses a v6 without act, or without dc", async () => {
+    expect(await verifyVisa(await forge({ ...body, ver: 6, cnf: { jkt: workerPass.pid.slice(6) }, dc: DC }))).toBeNull();
+    expect(await verifyVisa(await forge({ ...body, ver: 6, cnf: { jkt: workerPass.pid.slice(6) }, act }))).toBeNull();
   });
   it.each([
     ["a bad worker key", { act: { ...act, sub: "nope" } }],
     ["a depth that disagrees with dc", { act: { ...act, dep: 2 } }],
     ["a leaf that is not dc's last link", { act: { ...act, dlg: "jti-9999999999999999" } }],
     ["a non-integer cap", { dc: [{ ...DC[0]!, cap: 1.5 }] }],
-  ])("refuses a v3 with %s", async (_l, over) => {
-    expect(await verifyVisa(await forge({ ...body, ver: 3, cnf: { jkt: jwkThumbprint(WORKER) }, act, dc: DC, ...over }))).toBeNull();
+  ])("refuses a v6 with %s", async (_l, over) => {
+    expect(await verifyVisa(await forge({ ...body, ver: 6, cnf: { jkt: workerPass.pid.slice(6) }, act, dc: DC, ...over }))).toBeNull();
   });
-  it("loosens nothing for v2: a mismatched cnf is still refused, act or not", async () => {
-    expect(await verifyVisa(await forge({ ...body, ver: 2, cnf: { jkt: jwkThumbprint(WORKER) } }))).toBeNull();
-    expect(await verifyVisa(await forge({ ...body, ver: 2, cnf: { jkt: jwkThumbprint(WORKER) }, act, dc: DC }))).toBeNull();
+  it("refuses a standard visa bound to a different pass", async () => {
+    expect(await verifyVisa(await forge({ ...body, ver: 5, pid: testPass.pid, cnf: { jkt: workerPass.pid.slice(6) } }))).toBeNull();
+    expect(await verifyVisa(await forge({ ...body, ver: 5, pid: testPass.pid, cnf: { jkt: workerPass.pid.slice(6) }, act, dc: DC }))).toBeNull();
   });
-  it("refuses act or dc on a v1 or v2 visa, even with a correct cnf", async () => {
-    expect(await verifyVisa(await forge({ ...body, ver: 2, cnf: { jkt: jwkThumbprint(ROOT) }, act }))).toBeNull();
-    expect(await verifyVisa(await forge({ ...body, ver: 2, cnf: { jkt: jwkThumbprint(ROOT) }, dc: DC }))).toBeNull();
+  it("refuses act or dc on a standard visa with a correct cnf", async () => {
+    expect(await verifyVisa(await forge({ ...body, ver: 5, pid: testPass.pid, cnf: { jkt: testPass.pid.slice(6) }, act }))).toBeNull();
+    expect(await verifyVisa(await forge({ ...body, ver: 5, pid: testPass.pid, cnf: { jkt: testPass.pid.slice(6) }, dc: DC }))).toBeNull();
     expect(await verifyVisa(await forge({ ...body, ver: 1, act }))).toBeNull();
   });
   it("an ordinary visa still verifies, with no act", async () => {
     const claims = await verifyVisa((await mintVisa(base)).token);
-    expect(claims?.ver).toBe(2);
+    expect(claims?.ver).toBe(5);
     expect(claims?.act).toBeUndefined();
   });
 });

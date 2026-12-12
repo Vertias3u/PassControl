@@ -1,3 +1,4 @@
+import { fakeGateway, pqPassport } from "./support/pq-fake-gateway.mjs";
 import { describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error — plain .mjs CLI module, no types
@@ -6,18 +7,17 @@ import { createVisaClient } from "../cli/visa-client.mjs";
 import { keyStorageDeclaration, resolvePassportKey } from "../cli/passport-key-store.mjs";
 
 const GATEWAY = "https://gateway.test";
-const PASSPORT_ID = Buffer.alloc(32, 3).toString("base64url");
-const PASSPORT_SECRET = Buffer.alloc(32, 7).toString("base64url");
+const { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET } = pqPassport();
+const passStore = { load: () => null, save: () => {} };
 
-function visaResponse() {
-  return new Response(JSON.stringify({ visa: "visa-one", expires_in: 300 }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
+function gateway(onChallenge?: () => Response) {
+  const fake = fakeGateway({ passportId: PASSPORT_ID, liveClock: false, onChallenge });
+  fake.now = 1_000;
+  return vi.fn(fake.transport);
 }
 
 function signedPayload(fetchMock: ReturnType<typeof vi.fn>) {
-  const init = fetchMock.mock.calls[0]?.[1] as { body?: unknown };
+  const init = fetchMock.mock.calls[1]?.[1] as { body?: unknown };
   const body = JSON.parse(String(init.body));
   return JSON.parse(Buffer.from(body.payload, "base64url").toString("utf8"));
 }
@@ -82,21 +82,21 @@ describe("carrying the declaration to the gateway", () => {
   // Whole-repo review 2026-11-25 (Gemini b1, Low): a 307/308 keeps a POST body, so a
   // followed redirect would hand the signed challenge proof to another host.
   it("never follows a redirect with the signed proof", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 307, headers: { location: "https://elsewhere.invalid/x" } }));
-    const visas = createVisaClient({ gateway: GATEWAY, passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET, fetch: fetchMock, now: () => 1_000, randomUUID: () => "n" });
+    const fetchMock = gateway(() => new Response(null, { status: 307, headers: { location: "https://elsewhere.invalid/x" } }));
+    const visas = createVisaClient({ gateway: GATEWAY, passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET, fetch: fetchMock, passStore, now: () => 1_000, randomUUID: () => "n" });
     await expect(visas.getVisa()).rejects.toThrow();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect((fetchMock.mock.calls[0]![1] as RequestInit).redirect).toBe("manual");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
   });
 
   it("puts it inside the signed payload, where a network attacker cannot forge it", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(visaResponse());
+    const fetchMock = gateway();
     const visas = createVisaClient({
       gateway: GATEWAY,
       passportId: PASSPORT_ID,
       passportSecret: PASSPORT_SECRET,
       keyStorage: { store: "os" },
-      fetch: fetchMock,
+      fetch: fetchMock, passStore,
       now: () => 1_000,
       randomUUID: () => "nonce-for-test",
     });
@@ -112,12 +112,12 @@ describe("carrying the declaration to the gateway", () => {
   // Every older client, the SDK, and examples/*.mjs mint without one. The field
   // must be absent rather than guessed at, and the mint must not care.
   it("omits the field entirely when the caller declares nothing", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(visaResponse());
+    const fetchMock = gateway();
     const visas = createVisaClient({
       gateway: GATEWAY,
       passportId: PASSPORT_ID,
       passportSecret: PASSPORT_SECRET,
-      fetch: fetchMock,
+      fetch: fetchMock, passStore,
       now: () => 1_000,
       randomUUID: () => "nonce-for-test",
     });

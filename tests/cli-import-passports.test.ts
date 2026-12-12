@@ -6,38 +6,44 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ed25519 } from '@noble/curves/ed25519';
 import { expect, it } from 'vitest';
+import { pqPassport } from './support/pq-fake-gateway.mjs';
 import { verifyPassportProof } from '@/lib/auth/passport-proof';
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/passcontrol.mjs', import.meta.url));
 const preload = fileURLToPath(new URL('./fixtures/workspace-import-gateway.mjs', import.meta.url));
 const userId = '00000000-0000-4000-8000-00000000000a';
-const secrets = [1, 2, 3].map((n) => Buffer.alloc(32, n).toString('base64url'));
-const entries = secrets.map((key, i) => ({
+const credentials = [1, 2, 3].map((n) => pqPassport(new Uint8Array(48).fill(n)));
+const secrets = credentials.map(({ passportSecret }, i) => i === 2 ? 'pc_slh1_' + passportSecret : passportSecret);
+const entries = credentials.map(({ passportId }, i) => ({
   name: ['held', 'missing', 'refused'][i], id: `00000000-0000-4000-8000-00000000000${i + 1}`,
-  passport_pubkey: Buffer.from(ed25519.getPublicKey(Buffer.from(key, 'base64url'))).toString('base64url'),
+  passport_pubkey: passportId,
   ...(i === 2 ? { refused: 'passport_key_in_use' } : {}),
 }));
 const held = entries[0]!;
 const refused = entries[2]!;
 
-const foreignSecret = Buffer.alloc(32, 4).toString('base64url');
-const foreignKey = Buffer.from(ed25519.getPublicKey(Buffer.from(foreignSecret, 'base64url'))).toString('base64url');
+const { passportId: foreignKey, passportSecret: foreignSecret } = pqPassport(new Uint8Array(48).fill(4));
 type FixtureOptions = { dryRun?: boolean; olderServer?: boolean; accountRefused?: boolean; corruptKey?: boolean; fileKey?: boolean;
-  nothingToCreate?: boolean; accountNoUser?: boolean; hostile?: unknown[]; noteOnlyFile?: boolean; hostileNames?: boolean; linksOnly?: boolean; hostileCount?: boolean };
+  nothingToCreate?: boolean; accountNoUser?: boolean; hostile?: unknown[]; noteOnlyFile?: boolean; hostileNames?: boolean; linksOnly?: boolean; hostileCount?: boolean; retired?: boolean };
 
 async function importFixture(options: FixtureOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pc-import-passports-'));
   const fixtureFile = join(dir, 'key-store.json');
   const requestsFile = join(dir, 'requests.jsonl');
   const snapshot = join(dir, 'snapshot.json');
-  writeFileSync(fixtureFile, JSON.stringify({ userId, entries, keys: options.fileKey ? {} : {
+  const retiredSeed = new Uint8Array(32).fill(20);
+  const retiredId = Buffer.from(ed25519.getPublicKey(retiredSeed)).toString('base64url');
+  const snapshotEntries = options.retired
+    ? [...entries, { name: 'retired', id: '00000000-0000-4000-8000-000000000098', passport_pubkey: retiredId }]
+    : entries;
+  writeFileSync(fixtureFile, JSON.stringify({ userId, entries: snapshotEntries, keys: options.fileKey ? {} : {
     [held.passport_pubkey]: options.corruptKey ? secrets[2] : secrets[0],
     [refused.passport_pubkey]: secrets[2],
     [foreignKey]: foreignSecret,
   }, ...options }), { mode: 0o600 });
   writeFileSync(snapshot, JSON.stringify({ format: 'passcontrol-export', version: 1, workspace: {
-    agents: entries.map(({ name, passport_pubkey }) => options.noteOnlyFile
+    agents: snapshotEntries.map(({ name, passport_pubkey }) => options.noteOnlyFile
       ? { name, passport_pubkey: null, restored_passport_pubkey: passport_pubkey }
       : { name, passport_pubkey, ...(options.linksOnly ? { delegation_revocations: [{ jti: 'jti_0123456789abcdef', revoked_at: '2026-11-01T00:00:00.000Z' }] } : {}) }),
   } }));
@@ -178,4 +184,10 @@ it('applies a confirmed import whose only work is restoring revoked links', asyn
 it('prints a non-numeric create count from the server without control characters', async () => {
   const { text } = await importFixture({ hostileCount: true, dryRun: true });
   expect(text).not.toContain('\u001b');
+});
+
+it('reports a retired Ed25519 passport without looking up its key', async () => {
+  const { requests, text } = await importFixture({ retired: true });
+  expect(requests.filter((r) => r.storeRead)).toHaveLength(3);
+  expect(text).toMatch(/retired — Ed25519 passports are retired.*passcontrol login/i);
 });

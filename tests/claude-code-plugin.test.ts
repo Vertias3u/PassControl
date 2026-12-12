@@ -66,7 +66,7 @@ function hook(input: unknown, cli: string | null = 'printf "PassControl · agent
     input: JSON.stringify(input),
     encoding: "utf8",
     // Only the stand-in and the system's own tools: never a real install.
-    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: bin } as unknown as NodeJS.ProcessEnv,
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: bin, XDG_CONFIG_HOME: bin } as unknown as NodeJS.ProcessEnv,
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }

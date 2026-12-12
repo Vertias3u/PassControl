@@ -203,7 +203,7 @@ export function DirectAgentConnect({
         description={
           result
             ? "The raw credential is not stored by PassControl and cannot be retrieved later."
-            : "Create one scoped identity, then copy the provider-native configuration into its SDK or compatible client."
+            : "Create a separate agent for a client that accepts a base URL and key. Claude Code and Codex use the login passport by default."
         }
         preventClose={Boolean(result && !stored)}
         showClose={!result}
@@ -222,6 +222,9 @@ export function DirectAgentConnect({
                   </p>
                 </div>
               </div>
+              <p className="text-sm text-muted-foreground">
+                For Claude Code&apos;s own agent, use the <a href="https://github.com/Vertias3u/PassControl/blob/main/docs/integrations/claude-code.md#give-it-an-agent-of-its-own">--dedicated recipe</a>.
+              </p>
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="grid gap-1.5 text-sm">
                   <span className={label}>Agent name</span>

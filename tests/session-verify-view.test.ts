@@ -179,3 +179,11 @@ describe("the agent tree", () => {
     expect(v.tree.length).toBeLessThanOrEqual(2);
   });
 });
+
+it("explains rejected receipt claims in the session inspection", () => {
+  const view = describeSessionCheck({
+    ok: false, checks: { signature: true, bundle: true, receipts: false, journal: null },
+    mismatched: [], rejected: [{ index: 0, id: null, reason: "claims" }], missing: [], unjournaled: [], otherSessions: 0,
+  }, 1);
+  expect(view.rows.find(row => row.name === "receipts")?.detail[0]).toContain("missing or conflicting claims");
+});

@@ -1,3 +1,4 @@
+import { acceptSignature, LATTICE_REFUSAL } from "@/lib/crypto/registry";
 // Work-visa (Scoped Access JWT) mint + verify. HS256 via jose.
 //
 // The same gateway mints and verifies, so a symmetric secret is appropriate.
@@ -5,13 +6,13 @@
 // secret and accept either current or previous on verify.
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 import { sha256 } from "@noble/hashes/sha256";
+import { decodeAgentWireBase64 } from "@/cli/ed25519-verification.mjs";
 import {
-  base64urlToBytes,
   bytesToBase64url,
   bytesToUtf8,
   utf8ToBytes,
 } from "../encoding";
-import { jwkThumbprint, passportIdToPublicKey, verifySignature } from "../crypto/ed25519";
+import { ALGS, ROOT_ALG, budgetFor, parsePassId, parsePassportId, verifySignature } from "../crypto/pq";
 
 import { instanceIssuer } from "../crypto/instanceKey";
 import { validateScopes } from "../validate";
@@ -25,24 +26,13 @@ export function visaIdentity(): { issuer: string; audience: string } {
   return issuer ? { issuer, audience: `${issuer}/${VISA_AUD}` } : { issuer: VISA_ISS, audience: VISA_AUD };
 }
 
-export const VISA_VER = 2;
-export const VISA_PREVIOUS_VER = 1;
-/**
- * A WORKER's visa, minted from a signed delegation (Bet D, plans/delegation-design.md §5).
- * Its own version, never the default: `sub` stays the root passport, so every
- * passport-keyed check covers the whole tree, and `act`/`cnf` name the worker's key.
- * A v1/v2 visa carrying `act` or `dc` is refused, so this layout cannot be smuggled
- * into an older version.
- */
-export const VISA_DELEGATED_VER = 3;
-/**
- * A passport visa bound to an owner-approved MISSION (idea 11): the v2 layout plus
- * `mid` (the mission's id) and `mis` (the SHA-256 of its current revision). Its own
- * version so that a gateway that predates missions REFUSES it instead of accepting it
- * and enforcing nothing; and a v1/v2/v3 visa carrying `mis` or `mid` is refused, so a
- * mission can never ride on a version whose verifier ignores it.
- */
-export const VISA_MISSION_VER = 4;
+export const VISA_VER = 5;
+export const VISA_DELEGATED_VER = 6;
+export const VISA_MISSION_VER = 7;
+
+const PASS_ALG = "ML-DSA-44";
+export const SENDER_PROOF_MAX_CHARS = budgetFor("senderProof", PASS_ALG)!;
+const isPqPassport = (id: unknown) => parsePassportId(id)?.alg === "SLH-DSA-SHA2-128s";
 const MISSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MISSION_HASH_RE = /^[0-9a-f]{64}$/;
 export const SENDER_PROOF_HEADER = "x-passcontrol-proof";
@@ -54,7 +44,8 @@ export interface ScopeEntry {
 }
 
 export interface VisaClaims extends JWTPayload {
-  sub: string; // passport_id (base64url Ed25519 pubkey)
+  sub: string; // root passport id
+  pid: string | null; // null for an emergency root visa
   agid: string; // agent id
   uid: string; // owner user id (tenant-scoped kill + log scoping, no hot-path DB read)
   jti: string; // per-visa id
@@ -64,23 +55,25 @@ export interface VisaClaims extends JWTPayload {
   st: number; // spent_tokens snapshot at mint (seeds the Redis counter NX)
   sc: number; // spent_microcents snapshot at mint (seeds the Redis cost counter NX)
   ver: number;
-  cnf?: { jkt: string }; // v2: thumbprint of the passport key; v3: of the WORKER's key (act.sub)
-  act?: VisaActor; // v3 only: who actually acts
-  dc?: VisaDelegationLink[]; // v3 only: every link's cap, root first
-  mid?: string; // v4 only: the mission's id
-  mis?: string; // v4 only: the SHA-256 (hex) of the mission revision this visa was minted under
+  cnf?: { jkt: string }; // RFC 7638 thumbprint of the acting pass's AKP key
+  act?: VisaActor; // v6 only: who actually acts
+  dc?: VisaDelegationLink[]; // v6 only: every link's cap, root first
+  mid?: string; // v7 only: the mission's id
+  mis?: string; // v7 only: the SHA-256 (hex) of the mission revision this visa was minted under
 }
 
-/** v3: the worker acting under a delegation. */
+/** v6: the worker acting under a delegation. */
 export interface VisaActor {
-  sub: string; // the worker's Ed25519 public key (passport-id shape)
+  sub: string; // the worker's passport id
   dlg: string; // the leaf delegation's jti
   dep: number; // the leaf's depth, 1 or 2
   ch: string; // SHA-256 of the whole chain, base64url (lib/delegation/chain.ts)
 }
 
-/** v3: one link of the chain, as the budget gate enforces it. */
+/** v6: one link of the chain, as the budget gate enforces it. */
 export interface VisaDelegationLink {
+  sub?: string; // signing passport, implicit from the visa root on the first link
+  pid: string | null; // null for an emergency root link
   dlg: string;
   cap: number; // micro-cents, the most this link and everything under it may spend
   iat: number; // checked against the agent's delegation watermark
@@ -90,50 +83,55 @@ export interface VisaDelegationLink {
 const DELEGATION_JTI_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const isSafeInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
 
-/** The v3 claims well-formed and agreeing with each other. Pure; no signature here. */
-function delegationClaimsValid(act: unknown, dc: unknown): act is VisaActor {
+/** Check the delegated layout before minting or accepting it. */
+function delegationClaimsValid(root: string, act: unknown, dc: unknown, rootSigned: boolean): act is VisaActor {
   if (typeof act !== "object" || act === null || Array.isArray(act)) return false;
   const a = act as Record<string, unknown>;
   if (Object.keys(a).length !== 4) return false;
-  if (typeof a.sub !== "string" || a.sub.length !== 43 || !passportIdToPublicKey(a.sub)) return false;
+  if (!isPqPassport(a.sub)) return false;
   if (typeof a.dlg !== "string" || !DELEGATION_JTI_RE.test(a.dlg)) return false;
   if (a.dep !== 1 && a.dep !== 2) return false;
   if (typeof a.ch !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(a.ch)) return false;
   if (!Array.isArray(dc) || dc.length !== a.dep) return false;
-  for (const link of dc) {
+  for (const [index, link] of dc.entries()) {
     if (typeof link !== "object" || link === null || Array.isArray(link)) return false;
     const l = link as Record<string, unknown>;
-    if (Object.keys(l).length !== 4) return false;
+    const namesSigner = Object.hasOwn(l, "sub");
+    if (Object.keys(l).length !== (namesSigner ? 6 : 5) || (rootSigned ? l.pid !== null : !parsePassId(l.pid))) return false;
+    if (index === 0 && namesSigner && l.sub !== root) return false;
+    if (index > 0 && !isPqPassport(l.sub)) return false;
     if (typeof l.dlg !== "string" || !DELEGATION_JTI_RE.test(l.dlg)) return false;
     if (!isSafeInt(l.cap) || l.cap < 0 || !isSafeInt(l.iat) || l.iat < 0 || !isSafeInt(l.exp)) return false;
     if (l.exp <= Math.floor(Date.now() / 1000) || l.exp <= l.iat) return false;
   }
-  return (dc[dc.length - 1] as VisaDelegationLink).dlg === a.dlg;
+  return dc[dc.length - 1].dlg === a.dlg;
 }
 
 export type SenderProofResult =
   | { ok: true; jti: string }
-  | { ok: false; reason: "missing" | "invalid" | "clock_skew" };
+  | { ok: false; reason: "missing" | "invalid" | "clock_skew" | typeof LATTICE_REFUSAL };
 
-/** Verify the request-bound Ed25519 proof without mutating replay state.
+/** Verify the request-bound ML-DSA-44 proof without mutating replay state.
  *  The caller burns the returned jti only after every signed field passes. */
 export function verifySenderProof(input: {
   proof: string | null;
   method: string;
   url: string;
   visa: string;
-  passportId: string;
+  passPublicKey: Uint8Array;
   nowSeconds?: number;
 }): SenderProofResult {
+  const refusal = acceptSignature({ artifact: "sender_proof", alg: PASS_ALG });
+  if (refusal === LATTICE_REFUSAL) return { ok: false, reason: refusal };
   if (!input.proof) return { ok: false, reason: "missing" };
-  if (input.proof.length > 4096) return { ok: false, reason: "invalid" };
+  if (input.proof.length > SENDER_PROOF_MAX_CHARS) return { ok: false, reason: "invalid" };
   const parts = input.proof.split(".");
   if (parts.length !== 2 || !parts[0] || !parts[1]) return { ok: false, reason: "invalid" };
 
   try {
-    const payloadBytes = base64urlToBytes(parts[0]);
-    const signature = base64urlToBytes(parts[1]);
-    if (signature.length !== 64) return { ok: false, reason: "invalid" };
+    const payloadBytes = decodeAgentWireBase64(parts[0]);
+    const signature = decodeAgentWireBase64(parts[1], ALGS[PASS_ALG].signatureBytes);
+    if (!payloadBytes || !signature) return { ok: false, reason: "invalid" };
     const payload: unknown = JSON.parse(bytesToUtf8(payloadBytes));
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
       return { ok: false, reason: "invalid" };
@@ -165,8 +163,7 @@ export function verifySenderProof(input: {
     const expectedVisaHash = bytesToBase64url(sha256(utf8ToBytes(input.visa)));
     if (proof.vh !== expectedVisaHash) return { ok: false, reason: "invalid" };
 
-    const publicKey = passportIdToPublicKey(input.passportId);
-    if (!publicKey || !verifySignature(signature, payloadBytes, publicKey)) {
+    if (!verifySignature(PASS_ALG, { alg: PASS_ALG, publicKey: input.passPublicKey }, payloadBytes, signature)) {
       return { ok: false, reason: "invalid" };
     }
     return { ok: true, jti: proof.jti };
@@ -296,6 +293,11 @@ function acceptedSecrets(): Uint8Array[] {
 
 export interface MintVisaInput {
   passportId: string;
+  pid: string | null;
+  /** Absolute expiry in Unix seconds, bounded by the pass and any root grace. */
+  expiresAt: number;
+  /** Caller's Unix-second clock, so deadline checks and minting share one second. */
+  nowSeconds?: number;
   agentId: string;
   userId: string;
   jti: string;
@@ -304,7 +306,7 @@ export interface MintVisaInput {
   budgetCents: number | null;
   spentTokens: number;
   spentMicrocents: number;
-  /** An active mission this agent is bound to: mints ver 4. */
+  /** An active mission this agent is bound to. */
   mission?: { id: string; hash: string };
 }
 
@@ -326,9 +328,22 @@ export function scopeIsMintable(scope: unknown): boolean {
   }
 }
 
+function visaPassBinding(input: MintVisaInput, now: number): { jkt: string | null; ttl: number } {
+  const jkt = parsePassId(input.pid);
+  if (!isPqPassport(input.passportId) || (input.pid !== null && !jkt) ||
+      acceptSignature({ artifact: "passport_login", alg: input.pid === null ? ROOT_ALG : PASS_ALG }) ||
+      !Number.isSafeInteger(input.expiresAt)) {
+    throw new Error("malformed pass binding for a visa");
+  }
+  const ttl = Math.min(visaTtlSeconds(), input.expiresAt - now);
+  if (ttl <= 0) throw new Error("the pass binding has expired");
+  return { jkt, ttl };
+}
+
 export async function mintVisa(input: MintVisaInput): Promise<{ token: string; expSeconds: number }> {
   if (!scopeIsMintable(input.scope)) throw new Error("malformed scope for a visa");
-  const ttl = visaTtlSeconds();
+  const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
+  const { jkt, ttl } = visaPassBinding(input, now);
   if (input.mission && (!MISSION_ID_RE.test(input.mission.id) || !MISSION_HASH_RE.test(input.mission.hash))) {
     throw new Error("malformed mission for a visa");
   }
@@ -341,7 +356,8 @@ export async function mintVisa(input: MintVisaInput): Promise<{ token: string; e
     st: input.spentTokens,
     sc: input.spentMicrocents,
     ver: input.mission ? VISA_MISSION_VER : VISA_VER,
-    cnf: { jkt: jwkThumbprint(input.passportId) },
+    pid: input.pid,
+    ...(jkt === null ? {} : { cnf: { jkt } }),
     ...(input.mission ? { mid: input.mission.id, mis: input.mission.hash } : {}),
   })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
@@ -349,8 +365,8 @@ export async function mintVisa(input: MintVisaInput): Promise<{ token: string; e
     .setAudience(visaIdentity().audience)
     .setSubject(input.passportId)
     .setJti(input.jti)
-    .setIssuedAt()
-    .setExpirationTime(`${ttl}s`)
+    .setIssuedAt(now)
+    .setExpirationTime(now + ttl)
     .sign(currentSecret());
   return { token, expSeconds: ttl };
 }
@@ -365,18 +381,18 @@ export interface MintDelegatedVisaInput extends MintVisaInput {
 }
 
 /**
- * Mint a worker's visa (ver 3). Only the exchange route calls this, after the chain
- * verified, the revocations were read and the first-exchange record exists. Refuses
- * to sign anything `verifyVisa` would not accept, and never outlives the delegation.
+ * Mint a worker's visa after a pass-based exchange verifies the chain, revocations
+ * and first-exchange record. The expiry also covers every delegation deadline.
  */
 export async function mintDelegatedVisa(
   input: MintDelegatedVisaInput
 ): Promise<{ token: string; expSeconds: number }> {
   const act: VisaActor = { sub: input.actor, dlg: input.delegationJti, dep: input.depth, ch: input.chainHash };
-  if (!delegationClaimsValid(act, input.links)) throw new Error("malformed delegation for a visa");
+  if (!delegationClaimsValid(input.passportId, act, input.links, input.pid === null)) throw new Error("malformed delegation for a visa");
   if (!scopeIsMintable(input.scope)) throw new Error("malformed scope for a visa");
-  const now = Math.floor(Date.now() / 1000);
-  const ttl = Math.min(visaTtlSeconds(), ...input.links.map((l) => l.exp - now));
+  const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
+  const { jkt, ttl: passTtl } = visaPassBinding(input, now);
+  const ttl = Math.min(passTtl, ...input.links.map((l) => l.exp - now));
   if (ttl <= 0) throw new Error("the delegation has expired");
   const token = await new SignJWT({
     agid: input.agentId,
@@ -387,9 +403,13 @@ export async function mintDelegatedVisa(
     st: input.spentTokens,
     sc: input.spentMicrocents,
     ver: VISA_DELEGATED_VER,
-    cnf: { jkt: jwkThumbprint(input.actor) },
+    pid: input.pid,
+    ...(jkt === null ? {} : { cnf: { jkt } }),
     act,
-    dc: input.links.map((l) => ({ dlg: l.dlg, cap: l.cap, iat: l.iat, exp: l.exp })),
+    dc: input.links.map((l) => ({
+      ...(l.sub === undefined ? {} : { sub: l.sub }),
+      pid: l.pid, dlg: l.dlg, cap: l.cap, iat: l.iat, exp: l.exp,
+    })),
   })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setIssuer(visaIdentity().issuer)
@@ -418,7 +438,7 @@ export async function verifyVisa(token: string): Promise<VisaClaims | null> {
       // Identifiers are opaque safe strings (UUIDs in production; older callers
       // also mint short IDs). Never coerce arrays/objects into identity keys.
       const identifier = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v);
-      if (!identifier(claims.sub) ||
+      if (!isPqPassport(claims.sub) ||
           !identifier(claims.agid) || !identifier(claims.uid) || !identifier(claims.jti)) return null;
       // Reuse registration's provider/model validator. Its throws are caught here.
       validateScopes(claims.scope);
@@ -426,36 +446,26 @@ export async function verifyVisa(token: string): Promise<VisaClaims | null> {
       if (!accounting(claims.st) || !accounting(claims.sc)) return null;
       if (!(claims.bt === null || accounting(claims.bt))) return null;
       if (!(claims.bc === null || accounting(claims.bc))) return null;
-      // The mission claims ride on ver 4 alone, both or neither, well-formed.
+      const jkt = parsePassId(claims.pid);
+      if (acceptSignature({ artifact: "passport_login", alg: claims.pid === null ? ROOT_ALG : PASS_ALG }) ||
+          (claims.pid === null ? "cnf" in claims : !jkt || claims.cnf?.jkt !== jkt)) return null;
       const carriesMission = "mis" in claims || "mid" in claims;
-      if (claims.ver === VISA_MISSION_VER) {
-        if ("act" in claims || "dc" in claims) return null;
-        if (typeof claims.mid !== "string" || !MISSION_ID_RE.test(claims.mid)) return null;
-        if (typeof claims.mis !== "string" || !MISSION_HASH_RE.test(claims.mis)) return null;
-        if (typeof claims.cnf !== "object" || claims.cnf === null || claims.cnf.jkt !== jwkThumbprint(claims.sub)) {
+      const carriesDelegation = "act" in claims || "dc" in claims;
+      switch (claims.ver) {
+        case VISA_MISSION_VER:
+          if (carriesDelegation) return null;
+          if (typeof claims.mid !== "string" || !MISSION_ID_RE.test(claims.mid)) return null;
+          if (typeof claims.mis !== "string" || !MISSION_HASH_RE.test(claims.mis)) return null;
+          break;
+        case VISA_DELEGATED_VER:
+          if (carriesMission || !delegationClaimsValid(claims.sub, claims.act, claims.dc, claims.pid === null)) return null;
+          break;
+        case VISA_VER:
+          if (carriesMission || carriesDelegation) return null;
+          break;
+        default:
           return null;
-        }
-        return claims;
       }
-      if (carriesMission) return null;
-      if (claims.ver === VISA_DELEGATED_VER) {
-        // The worker's key, not the root's, is the one a sender proof must come from.
-        if (!delegationClaimsValid(claims.act, claims.dc)) return null;
-        if (typeof claims.cnf !== "object" || claims.cnf === null || claims.cnf.jkt !== jwkThumbprint(claims.act.sub)) {
-          return null;
-        }
-        return claims;
-      }
-      // No older version may carry the delegated layout.
-      if ("act" in claims || "dc" in claims) return null;
-      if (claims.ver !== VISA_VER && claims.ver !== VISA_PREVIOUS_VER) return null;
-      if (
-        claims.ver === VISA_VER &&
-        (typeof claims.cnf !== "object" ||
-          claims.cnf === null ||
-          claims.cnf.jkt !== jwkThumbprint(claims.sub))
-      )
-        return null;
       return claims;
     } catch {
       // try next secret

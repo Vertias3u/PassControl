@@ -98,9 +98,21 @@ function when(row: { occurred_at: string | null; received_at: string }): string 
 }
 
 export function ReportedCallsPanel({ read }: { read: ReportedCallsRead }) {
-  // Nothing to show on an agent that never ran on a subscription, or on a database
-  // before 0084: the section is an addition, not a gap to explain.
-  if (read.state !== "ok" || read.rows.length === 0) return null;
+  if (read.state !== "ok" || read.rows.length === 0) {
+    const unavailable = read.state !== "ok";
+    return (
+      <section id="agent-reported" data-state={unavailable ? "unavailable" : "empty"} className="pc-section scroll-mt-40">
+        <SectionHeader eyebrow="Subscription calls" title="Reported by Claude Code" />
+        <div className="pc-section__body text-sm text-muted-foreground">
+          {unavailable ? (
+            <p>Reported calls could not be read. Reload the page to try again.</p>
+          ) : (
+            <p>No reported calls yet. Only Claude Code on a Pro/Max subscription reports here; API-key calls are under Activity. To set it up, start <code>passcontrol sidecar</code> and configure Claude Code with <code>passcontrol configure claude-code --subscription --write</code>, then restart Claude Code. Check that the sidecar uses this agent&apos;s passport and reload after making a subscription call. <a href="https://github.com/Vertias3u/PassControl/blob/main/docs/integrations/claude-code.md#on-a-claude-pro-or-max-subscription">Subscription setup</a>.</p>
+          )}
+        </div>
+      </section>
+    );
+  }
   const rows = read.rows;
   const priced = rows.filter((r) => r.reported_cost_usd_micros !== null);
   const unpriced = rows.length - priced.length;

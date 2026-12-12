@@ -1,3 +1,4 @@
+import { passQuery, pqPass, testPass } from "./support/pq-pass";
 // Where the declared key-storage tier is allowed to be written.
 //
 // The declaration rides INSIDE the signed challenge payload, so it is
@@ -9,7 +10,6 @@
 // key custody. The route already draws this line for `expires_at`, which
 // `securityFail` withholds until the presented signature checks out.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
 
 import { bytesToBase64url, utf8ToBytes } from "@/lib/encoding";
 
@@ -43,7 +43,8 @@ vi.mock("@/lib/passport-key-storage", async (importOriginal) => ({
 }));
 vi.mock("@/lib/supabase", () => ({
   serviceClient: () => ({
-    from: () => {
+    from: (table: string) => {
+      if (table === "agent_passes") return passQuery(testPass);
       const applied: [string, unknown][] = [];
       const b = {
         select: () => b,
@@ -63,9 +64,8 @@ vi.mock("@/lib/supabase", () => ({
 
 import { POST as challenge } from "@/app/api/auth/challenge/route";
 
-const SEED = ed25519.utils.randomPrivateKey();
-const PASSPORT_ID = bytesToBase64url(ed25519.getPublicKey(SEED));
-const OTHER_SEED = ed25519.utils.randomPrivateKey();
+const PASSPORT_ID = testPass.passportId;
+const OTHER_PASS = pqPass(21);
 const AGENT_ID = "33333333-3333-3333-3333-333333333333";
 const USER_ID = "44444444-4444-4444-4444-444444444444";
 
@@ -87,9 +87,9 @@ function agentRow(over: Record<string, unknown> = {}) {
   };
 }
 
-function post(extra: Record<string, unknown>, seed: Uint8Array = SEED) {
+function post(extra: Record<string, unknown>, pass = testPass) {
   const bytes = utf8ToBytes(
-    JSON.stringify({ passport_id: PASSPORT_ID, ts: Date.now(), nonce: crypto.randomUUID(), ...extra })
+    JSON.stringify({ passport_id: PASSPORT_ID, pass_id: testPass.pid, ts: Date.now(), nonce: crypto.randomUUID(), ...extra })
   );
   return challenge(
     new Request("https://gw.example.com/api/auth/challenge", {
@@ -97,7 +97,7 @@ function post(extra: Record<string, unknown>, seed: Uint8Array = SEED) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         payload: bytesToBase64url(bytes),
-        signature: bytesToBase64url(ed25519.sign(bytes, seed)),
+        signature: pass.signBytes(bytes),
       }),
     })
   );
@@ -128,7 +128,7 @@ describe("recording what a passport declares about its own key storage", () => {
 
   // The whole point of putting it in the signed bytes. A passport id is public.
   it("records nothing when the signature does not verify", async () => {
-    const res = await post({ key_storage: { store: "os" } }, OTHER_SEED);
+    const res = await post({ key_storage: { store: "os" } }, OTHER_PASS);
     expect(res.status).toBe(401);
     expect(h.recordMock).not.toHaveBeenCalled();
   });

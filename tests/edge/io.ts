@@ -20,6 +20,7 @@ const io = vi.hoisted(() => ({
   revoked: false,
   rpc: vi.fn(),
   fetch: vi.fn(),
+  redisCommands: [] as { via: 'direct' | 'pipeline' | 'multi'; command: string; args: unknown[] }[],
   redis: {} as Record<string, any>,
   db: {} as Record<string, any>,
 }));
@@ -45,7 +46,7 @@ function query(table: string) {
     const rows = (io.rows[table] ?? []).filter(row => call.filters.every(([k, v]) => row[k] === v)).slice(0, limit);
     const selected = rows.map(row => {
       if (call.columns === '*') return { ...row };
-      return Object.fromEntries(call.columns.split(',').map(s => s.trim()).filter(k => k in row).map(k => [k, row[k]]));
+      return Object.fromEntries(call.columns.split(',').map(s => s.trim().split('(')[0]!).filter(k => k in row).map(k => [k, row[k]]));
     });
     // Auth lookup returns a real key record; revoked state is tested through
     // authenticateApiKey rather than replacing its verdict.
@@ -73,6 +74,7 @@ export async function resetIo() {
   io.rows = {};
   io.calls = [];
   io.cache.clear();
+  io.redisCommands.length = 0;
   io.dbError = null;
   io.redisError = false;
   io.revoked = false;
@@ -108,13 +110,23 @@ export async function resetIo() {
     expire: async () => 1,
     exists: async (key: string) => Number(io.cache.has(key)),
   };
-  r.pipeline = r.multi = () => {
-    const pending: Promise<unknown>[] = [];
-    const p: any = { exec: async () => Promise.all(pending) };
-    for (const k of Object.keys(r).filter(k => !['pipeline', 'multi'].includes(k))) p[k] = (...args: unknown[]) => { pending.push(r[k](...args)); return p; };
-    return p;
-  };
-  Object.assign(io.redis, r);
+  const commands = Object.keys(r);
+  function run(via: 'direct' | 'pipeline' | 'multi', command: string, args: unknown[]) {
+    io.redisCommands.push({ via, command, args });
+    return r[command](...args);
+  }
+  for (const command of commands) io.redis[command] = (...args: unknown[]) => run('direct', command, args);
+  for (const via of ['pipeline', 'multi'] as const) {
+    io.redis[via] = () => {
+      const pending: { command: string; args: unknown[] }[] = [];
+      const batch = { exec: async () => Promise.all(pending.map(({ command, args }) => run(via, command, args))) };
+      for (const command of commands) Object.assign(batch, { [command]: (...args: unknown[]) => {
+        pending.push({ command, args });
+        return batch;
+      } });
+      return batch;
+    };
+  }
   Object.assign(io.db, {
     from: query,
     rpc: (...args: unknown[]) => io.rpc(...args),

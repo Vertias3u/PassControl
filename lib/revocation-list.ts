@@ -81,7 +81,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { rateLimit } from "@/lib/ratelimit";
 
 export const REVOCATION_LIST_FORMAT = "passcontrol.revocations";
-export const REVOCATION_LIST_VERSION = 1;
+export const REVOCATION_LIST_VERSION = 2;
+export const LEGACY_REVOCATION_LIST_VERSION = 1;
+export const REVOCATION_LIST_MAX_BYTES = 1_048_576;
+
+export const PASS_REVOCATIONS_FORMAT = "passcontrol.pass-revocations";
+export const PASS_REVOCATIONS_TYP = "passcontrol-pass-revocations+jws";
+
 /** JWS `typ`, so a revocation list can never be verified as a receipt. */
 export const REVOCATION_LIST_TYP = "passcontrol-crl+jws";
 
@@ -163,11 +169,12 @@ export interface RevocationListClaims {
   /** Seconds. Signed, so an old list cannot be replayed to hide a later entry. */
   iat: number;
   fmt: typeof REVOCATION_LIST_FORMAT;
-  v: typeof REVOCATION_LIST_VERSION;
+  v: typeof LEGACY_REVOCATION_LIST_VERSION | typeof REVOCATION_LIST_VERSION;
   covers: RevocationListCoverage;
   entries: RevocationEntry[];
   delegations: DelegationRevocationEntry[];
   delegationWatermarks: DelegationWatermarkEntry[];
+  passRevocations?: string;
 }
 
 /** The audit shape this module reads. Deliberately narrow. */
@@ -337,23 +344,27 @@ export function buildRevocationListClaims(input: {
   delegations?: DelegationRevocationEntry[];
   delegationWatermarks?: DelegationWatermarkEntry[];
   generatedAt?: number;
+  version?: RevocationListClaims["v"];
 }): RevocationListClaims {
+  const v = input.version ?? LEGACY_REVOCATION_LIST_VERSION;
+  const pq = v === REVOCATION_LIST_VERSION;
   return {
     ...PUBLIC_API_META,
     iss: input.issuer,
     iat: Math.floor((input.generatedAt ?? Date.now()) / 1000),
     fmt: REVOCATION_LIST_FORMAT,
-    v: REVOCATION_LIST_VERSION,
+    v,
     covers: {
       includes: ["revoked", "rotated", "delegation_revoked", "delegation_watermark"],
       // Named individually rather than as prose. `expired` is the one a verifier
       // most needs: expiry is not a revocation, so an expired passport is absent
       // from this list and was not valid — check it on /verify.
-      excludes: ["expired", "suspended", "kill_switch"],
+      excludes: ["expired", "suspended", "kill_switch", ...(pq ? ["pass_revoked"] : [])],
     },
     entries: input.entries,
     delegations: input.delegations ?? [],
     delegationWatermarks: input.delegationWatermarks ?? [],
+    ...(pq ? { passRevocations: `${input.issuer}/agents/{passport}/revocations` } : {}),
   };
 }
 
@@ -361,8 +372,8 @@ const PAGE_SIZE = 1000;
 const OWNERSHIP_BATCH_SIZE = 200;
 
 type PagedQuery = {
-  gt(column: "id", value: string): PagedQuery;
-  order(column: "id", options: { ascending: true }): PagedQuery;
+  gt(column: string, value: string | number): PagedQuery;
+  order(column: string, options: { ascending: true }): PagedQuery;
   limit(count: number): PromiseLike<{ data: unknown; error: unknown }>;
 };
 
@@ -378,20 +389,26 @@ type PagedQuery = {
  * Order does not matter to either builder: earliest wins, and both sort.
  * A failed page fails the whole read. There is no partial answer.
  */
-async function readToEnd(query: () => unknown): Promise<{ data: unknown[]; error: unknown }> {
+async function readToEnd(
+  query: () => unknown,
+  cursorColumn = "id",
+  cursorType: "string" | "number" = "string",
+): Promise<{ data: unknown[]; error: unknown }> {
   const data: unknown[] = [];
-  let after: string | null = null;
+  let after: string | number | null = null;
   for (;;) {
     const base = query() as PagedQuery;
-    const scoped: PagedQuery = after === null ? base : base.gt("id", after);
-    const page: { data: unknown; error: unknown } = await scoped.order("id", { ascending: true }).limit(PAGE_SIZE);
+    const scoped: PagedQuery = after === null ? base : base.gt(cursorColumn, after);
+    const page: { data: unknown; error: unknown } = await scoped.order(cursorColumn, { ascending: true }).limit(PAGE_SIZE);
     if (page.error || !Array.isArray(page.data)) return { data: [], error: page.error ?? "unreadable_page" };
     if (page.data.length === 0) return { data, error: null };
-    const last: unknown = (page.data[page.data.length - 1] as { id?: unknown }).id;
+    const last: unknown = (page.data[page.data.length - 1] as Record<string, unknown>)[cursorColumn];
     // A cursor that does not advance would loop forever or repeat a page.
-    if (typeof last !== "string" || last === after) return { data: [], error: "cursor_stalled" };
+    const valid = cursorType === "string" ? typeof last === "string" && last.length > 0
+      : typeof last === "number" && Number.isSafeInteger(last);
+    if (!valid || last === after) return { data: [], error: "cursor_stalled" };
     for (const row of page.data) data.push(row);
-    after = last;
+    after = last as string | number;
   }
 }
 

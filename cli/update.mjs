@@ -13,6 +13,7 @@
 //     Fast-forward, never merge; refuse on local edits, a diverged branch, or a
 //     checkout that is not the public repo (a private or forked checkout is its
 //     owner's to update). Migrations only go forward, so the plan names them.
+import { stripTrailingSlashes } from "./text-suffix.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -61,7 +62,7 @@ function normalizeRepoUrl(url) {
   s = s.replace(/^git@([^:]+):/u, "$1/");
   s = s.replace(/^[a-z+]+:\/\//u, "");
   s = s.replace(/^[^@/]+@/u, "");
-  s = s.replace(/\/+$/u, "").replace(/\.git$/u, "");
+  s = stripTrailingSlashes(s).replace(/\.git$/u, "");
   return s;
 }
 

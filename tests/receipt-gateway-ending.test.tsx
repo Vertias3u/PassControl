@@ -57,7 +57,7 @@ describe("gateway ending issuance", () => {
       .toEqual({ ...expected, ver: 1, sub: "passport-1", vjti: "visa-1" });
   });
   it("signs a receipt the SDK actually accepts", async () => {
-    const token = receipts.signReceipt({ ...base, authMethod: "gateway_ending", ending });
+    const token = await receipts.signReceipt({ ...base, authMethod: "gateway_ending", ending });
     expect(token).toBeTruthy();
     const result = await verifyReceipt(token!, { trustedIssuers: [issuer], fetch: fetchJwks });
     expect(result).toEqual({ ok: true, claims: claims() });

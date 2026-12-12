@@ -19,6 +19,13 @@ REBASELINE="${PASSCONTROL_LEDGER_REBASELINE:-}"
 command -v psql >/dev/null 2>&1 || { echo "✗ psql not found — install the PostgreSQL client." >&2; exit 1; }
 command -v openssl >/dev/null 2>&1 || { echo "✗ openssl not found — needed to checksum migrations." >&2; exit 1; }
 
+# The password travels to psql in PGPASSWORD, never in its arguments: every local
+# process can read another's argv (ps), not its environment.
+DB_PASSWORD="$(node "$SRC/scripts/pg-url.mjs" password)" || exit 1
+DB="$(node "$SRC/scripts/pg-url.mjs" url)" || exit 1
+[ -n "$DB_PASSWORD" ] && export PGPASSWORD="$DB_PASSWORD"
+unset DB_PASSWORD
+
 checksum() { openssl dgst -sha256 "$1" | awk '{ print $NF }'; }
 
 # ── The ledger, created and locked in ONE transaction ─────────────────────────

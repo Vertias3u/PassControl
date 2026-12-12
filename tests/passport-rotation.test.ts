@@ -1,3 +1,4 @@
+import { passQuery, pqChallenge, pqPass } from "./support/pq-pass";
 // Passport expiry and rotation, at both doors.
 //
 // There are TWO routes that turn a signed challenge into a credential:
@@ -27,7 +28,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { bytesToBase64url, utf8ToBytes } from "@/lib/encoding";
+import { bytesToBase64url } from "@/lib/encoding";
 
 const h = vi.hoisted(() => ({
   rateLimitMock: vi.fn(),
@@ -68,7 +69,8 @@ vi.mock("@/lib/owner/current", () => ({
 }));
 vi.mock("@/lib/supabase", () => ({
   serviceClient: () => ({
-    from: () => {
+    from: (table: string) => {
+      if (table === "agent_passes") return passQuery(currentPass, retiredPass);
       const applied: [string, unknown][] = [];
       const b: {
         select: () => typeof b;
@@ -83,7 +85,7 @@ vi.mock("@/lib/supabase", () => ({
         maybeSingle: async () => {
           h.filters.push([...applied]);
           const match = h.rows.find((row) =>
-            applied.every(([column, value]) => row[column] === value)
+            applied.every(([column, value]) => row[column] === (typeof value === "string" && value.startsWith("slh1.") ? value.slice(5) : value))
           );
           return { data: match ?? null, error: null };
         },
@@ -100,6 +102,17 @@ const CURRENT_SEED = ed25519.utils.randomPrivateKey();
 const CURRENT_ID = bytesToBase64url(ed25519.getPublicKey(CURRENT_SEED));
 const RETIRED_SEED = ed25519.utils.randomPrivateKey();
 const RETIRED_ID = bytesToBase64url(ed25519.getPublicKey(RETIRED_SEED));
+
+const currentPass = { ...pqPass(33), passportId: `slh1.${CURRENT_ID}` };
+const retiredPass = { ...pqPass(34), passportId: `slh1.${RETIRED_ID}` };
+function signedPass(seed: Uint8Array, id: string, purpose = "challenge") {
+  const claimed = id === RETIRED_ID ? retiredPass : currentPass;
+  const signer = seed === RETIRED_SEED ? retiredPass : currentPass;
+  return pqChallenge({
+    passport_id: `slh1.${id}`, pass_id: claimed.pid,
+    ...(purpose === "agent-token" ? { pass_id: undefined, pid: claimed.pid, aud: "billing-service", purpose } : {}),
+  }, signer);
+}
 
 const AGENT_ID = "33333333-3333-3333-3333-333333333333";
 const USER_ID = "44444444-4444-4444-4444-444444444444";
@@ -126,20 +139,6 @@ function agentRow(over: Record<string, unknown> = {}) {
   };
 }
 
-function signed(seed: Uint8Array, passportId: string, extra: Record<string, unknown> = {}) {
-  const payload = {
-    passport_id: passportId,
-    ts: Date.now(),
-    nonce: crypto.randomUUID(),
-    ...extra,
-  };
-  const bytes = utf8ToBytes(JSON.stringify(payload));
-  return {
-    payload: bytesToBase64url(bytes),
-    signature: bytesToBase64url(ed25519.sign(bytes, seed)),
-  };
-}
-
 const request = (path: string, body: unknown, extraHeaders: Record<string, string> = {}) =>
   new Request(`https://gw.example.com${path}`, {
     method: "POST",
@@ -158,13 +157,13 @@ const DOORS = [
   {
     name: "challenge",
     call: (seed: Uint8Array, id: string) =>
-      challenge(request("/api/auth/challenge", signed(seed, id))),
+      challenge(request("/api/auth/challenge", signedPass(seed, id))),
   },
   {
     name: "agent-token",
     call: (seed: Uint8Array, id: string) =>
       agentToken(
-        request("/api/auth/agent-token", signed(seed, id, { aud: "billing-service" }))
+        request("/api/auth/agent-token", signedPass(seed, id, "agent-token"))
       ),
   },
 ] as const;
@@ -361,13 +360,13 @@ describe("challenge expiry diagnostics", () => {
     h.rows = [agentRow({ expires_at: expiresAt })];
 
     const bad = await challenge(
-      request("/api/auth/challenge", signed(RETIRED_SEED, CURRENT_ID))
+      request("/api/auth/challenge", signedPass(RETIRED_SEED, CURRENT_ID))
     );
     expect(bad.status).toBe(403);
     expect(await bad.json()).toEqual({ error: "passport_expired" });
 
     const good = await challenge(
-      request("/api/auth/challenge", signed(CURRENT_SEED, CURRENT_ID))
+      request("/api/auth/challenge", signedPass(CURRENT_SEED, CURRENT_ID))
     );
     expect(await good.json()).toEqual({
       error: "passport_expired",
@@ -380,7 +379,7 @@ describe("challenge expiry diagnostics", () => {
     const expiresAt = iso(-MINUTE);
     h.rows = [agentRow({ expires_at: expiresAt })];
 
-    const res = await challenge(request("/api/auth/challenge", signed(CURRENT_SEED, CURRENT_ID)));
+    const res = await challenge(request("/api/auth/challenge", signedPass(CURRENT_SEED, CURRENT_ID)));
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
       error: "passport_expired",
@@ -394,7 +393,7 @@ describe("challenge expiry diagnostics", () => {
     h.rows = [agentRow({ expires_at: expiresAt })];
 
     const body = await (
-      await challenge(request("/api/auth/challenge", signed(CURRENT_SEED, CURRENT_ID)))
+      await challenge(request("/api/auth/challenge", signedPass(CURRENT_SEED, CURRENT_ID)))
     ).json();
     expect(body.passport_expiry).toMatchObject({
       expires_at: expiresAt,
@@ -409,7 +408,7 @@ describe("challenge expiry diagnostics", () => {
     h.rows = [agentRow({ expires_at: iso(31 * 24 * 60 * MINUTE) })];
 
     const body = await (
-      await challenge(request("/api/auth/challenge", signed(CURRENT_SEED, CURRENT_ID)))
+      await challenge(request("/api/auth/challenge", signedPass(CURRENT_SEED, CURRENT_ID)))
     ).json();
     expect(body).not.toHaveProperty("passport_expiry");
   });
@@ -419,7 +418,7 @@ describe("challenge source observation posture", () => {
   it("does not hand the raw source address to the Redis-backed rate limiter", async () => {
     const rawIp = "198.51.100.42";
     const res = await challenge(
-      request("/api/auth/challenge", signed(CURRENT_SEED, CURRENT_ID), {
+      request("/api/auth/challenge", signedPass(CURRENT_SEED, CURRENT_ID), {
         "x-real-ip": rawIp,
         "x-vercel-ip-country": "DE",
       })
@@ -434,7 +433,7 @@ describe("challenge source observation posture", () => {
     h.observePassportSourceMock.mockRejectedValueOnce(new Error("redis unavailable"));
 
     const res = await challenge(
-      request("/api/auth/challenge", signed(CURRENT_SEED, CURRENT_ID), {
+      request("/api/auth/challenge", signedPass(CURRENT_SEED, CURRENT_ID), {
         "x-real-ip": "198.51.100.42",
         "x-vercel-ip-country": "DE",
       })
@@ -467,7 +466,7 @@ describe("how the lookup is built", () => {
 
   it.each(routes)("%s goes through the shared lookup rather than its own", (path) => {
     expect(read(path)).toMatch(/from "@\/lib\/auth\/passport"/);
-    expect(read(path)).not.toMatch(/\.eq\("passport_pubkey"/);
+    expect(read(path)).not.toMatch(/\.from\("agents"\)[\s\S]*?\.eq\("passport_pubkey"/);
   });
 
   /**

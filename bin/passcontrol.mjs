@@ -7,7 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { ed25519 } from "@noble/curves/ed25519";
+import { parseEnv } from "node:util";
+import { cachedPassRemaining, generatePassport, passCacheKey, requirePqPassportId, validatePassportRoot } from "../cli/pass-manager.mjs";
+import { createFilePassStore } from "../cli/pass-store.mjs";
+import { createVisaClient } from "../cli/visa-client.mjs";
 import { availableGroups, browse, printStatic, updateRecents } from "../cli/menu.mjs";
 import {
   agentStateArgv,
@@ -21,6 +24,7 @@ import {
   CLOUD_GATEWAY,
   CONFIG_FILE,
   OPENAI_SHAPE_PROVIDERS,
+  PACKAGE_VERSION as CLI_VERSION,
   PROVIDERS,
   WORKSPACE_IMPORT_MAX_VERSION,
   accent,
@@ -34,7 +38,6 @@ import {
   defaultModelForProvider,
   fail,
   formatLabel,
-  formatChallengeError,
   formatProxyError,
   globalConfigPath,
   mergeConfigFile,
@@ -138,30 +141,23 @@ import {
   retiredKeyEntry,
 } from "../cli/instance-key.mjs";
 import { describeGatewayEnding, FAILURE_REASONS, verifyAgentToken, verifyReceipt, verifySession, verifyStatement } from "../cli/verify.mjs";
+import { instanceRootOrigin, loopbackInstanceOrigin, JWKS_BYTES, JWKS_PATH } from "../cli/artifact-jwks.mjs";
 import { compareProtocolSets } from "../cli/protocols.mjs";
 import { memoryReviewCommand } from "../cli/memory-review.mjs";
 import { defaultAllowedModelForProvider } from "../cli/integration-defaults.mjs";
 import {
+  configHoldsPassport,
   PASSPORT_KEY_STORAGE_OS,
   createPassportCredentialStore,
   importPassportKey,
   keyStorageDeclaration,
   migratePassportKey,
+  saveNewPassportKey,
+  resolveConfiguredPassportKey,
 } from "../cli/passport-key-store.mjs";
 
-const b64url = (bytes) =>
-  Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (s) => new Uint8Array(Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64"));
 const CLI_ENTRY = fileURLToPath(import.meta.url);
 const PACKAGE_ROOT = path.resolve(path.dirname(CLI_ENTRY), "..");
-const CLI_VERSION = (() => {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")).version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-})();
-
 const DEMO_API_KEY = "pc_demolocaltrydemolocaltrydemolocaltry0000";
 const DASHBOARD_STATE_FILE = "local-dashboard.json";
 const APP_STATE_FILE = "app.json";
@@ -188,6 +184,14 @@ function parseArgv(argv) {
   const opts = {};
   const rest = [];
   const optKey = (key) => key.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+  function setOption(name, value) {
+    const key = optKey(name);
+    if ((key === "requirePostQuantum" || key === "trustOnFirstUse") && value !== true)
+      throw new Error(`--${name} takes no value.`);
+    if (key === "rootThumbprint" && (typeof value !== "string" || !value.trim()))
+      throw new Error("--root-thumbprint expects a thumbprint.");
+    opts[key] = value;
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg.startsWith("--") || arg === "--") {
@@ -197,17 +201,17 @@ function parseArgv(argv) {
 
     const eq = arg.indexOf("=");
     if (eq !== -1) {
-      opts[optKey(arg.slice(2, eq))] = arg.slice(eq + 1);
+      setOption(arg.slice(2, eq), arg.slice(eq + 1));
       continue;
     }
 
-    const key = optKey(arg.slice(2));
+    const name = arg.slice(2);
     const next = argv[i + 1];
-    if (next && !next.startsWith("--")) {
-      opts[key] = next;
+    if (next !== undefined && !next.startsWith("--")) {
+      setOption(name, next);
       i++;
     } else {
-      opts[key] = true;
+      setOption(name, true);
     }
   }
   return { opts, rest };
@@ -233,7 +237,7 @@ ${heading("Usage:")}
 
 ${heading("Quick start")}
   Cloud. No Docker, no database — this CLI is the only thing you install.
-  ${cmd} login [--project]        sign in through your browser and set this machine up
+  ${cmd} login [--project] [--reuse <id>]  sign in; optionally rotate an existing agent passport
   ${cmd} call "hi"                mint a visa and make a governed model call
   ${cmd} mcp                      passport identity for Claude Desktop, Cursor, Claude Code
   ${cmd} sidecar [--port 8788] [--allow-connect host[,host]] [--ollama-port 11435] [--no-journal] [--no-report-calls]
@@ -247,11 +251,12 @@ ${heading("Operate")}
   ${cmd} version [--json]         CLI, gateway and database schema versions
   ${cmd} update [--check] [--yes]  update this CLI and the local self-host app (code, dependencies, migrations)
   ${cmd} doctor [--deep] [--fix]  diagnose setup and repair a stopped dashboard
+  ${cmd} selftest                 prove the current passport with a governed demo call
   ${cmd} open                     open the Control Tower in a browser
   ${cmd} logout [--revoke-agent]  revoke this machine's key and clear its credentials
   ${cmd} init [--global]          configure by hand, without a browser
   ${cmd} passport import --global --gateway <origin> --id <passport-id> [--replace]
-                                 securely import a dashboard-issued passport
+                                 securely import a post-quantum passport
 
 ${heading("Manage")}
   ${cmd} agent list [--json]      list agents
@@ -305,16 +310,43 @@ ${heading("Integrate")}
   integrations: ${integrationChoices()}
 
 ${heading("Trust")}
-  ${cmd} key status               show the local passport key storage tier
-  ${cmd} key migrate              move a tier 0 file key into the OS credential store
+  ${cmd} key status               show passport key storage and strict mode
+  ${cmd} key migrate --to os      move a file key into the OS credential store
+  New keys use the OS store by default (file fallback with a warning).
+  PASSCONTROL_KEY_STORAGE=file   explicitly save new keys in a file (CI/containers)
+  PASSCONTROL_KEY_STRICT=1       require OS storage; refuse file keys and fallback
   ${cmd} keygen instance          create the receipt-signing key
   ${cmd} keygen instance --retire <seed>
                                  print the public entry that keeps a rotated-out
                                  key's receipts verifiable
+  ${cmd} keygen instance-pq --issuer <origin> [--existing-root <thumbprint>] [--write-env <path>] [--yes-print-secret]
+      create the self-hosted PQ hierarchy and print public installation SQL
+  ${cmd} keygen instance-root [--yes-print-secret]
+                                 create an offline post-quantum instance root
+  ${cmd} keygen instance-key --use instance|checkpoint [--emergency] [--yes-print-secret]
+                                 create an operational or checkpoint signing key
+  ${cmd} instance certify --issuer <url> --key <public-jwk-file>
+                                 --use instance|checkpoint [--emergency] [--nbf <unix-seconds>] [--out <file>]
+                                 sign an instance key certificate with the offline root
+  ${cmd} instance seal-archive --issuer <origin> --root <hash> --leaf-count <n>
+                                 --cutover <unix-seconds> --ed25519-kids <kid[,kid]> --out <file>
+                                 sign the frozen archive with the offline instance root
+  ${cmd} instance verify-cert <file> --root-thumbprint <thumbprint> --root-key <public-jwk-file>
+                                 [--issuer <url>] [--use instance|checkpoint] [--emergency] [--at <unix-seconds>]
+                                 verify a certificate against the pinned root
+  ${cmd} instance anchor --issuer <url> [--out <file>] [--check-issuer]
+                                 sign the instance root anchor with both keys
+  ${cmd} instance verify-anchor <file> [--jwks <url-or-file> | --offline]
+                                 verify an instance root anchor against the
+                                 keys its issuer publishes
+  ${cmd} checkpoints build --issuer <origin> [--json]
+                                 seal the latest completed hour on your instance
   ${cmd} verify receipt <jws> --issuer <origin>
                                  verify a signed call receipt
   ${cmd} verify token <jwt> --audience <aud> --issuer <origin>
                                  verify an agent-to-agent token
+    Verification options: --root-thumbprint <thumbprint> | --trust-on-first-use
+                          --require-post-quantum [--archive-proof <file>] [--cutover <unix-seconds>]
 
 ${heading("Self-host — run your own gateway")}
   Clones the app and runs Docker + Supabase + Redis here. You operate it, and
@@ -362,9 +394,10 @@ ${heading("Examples")}
   ${cmd} agent rotate <id> --grace 3600
   ${cmd} agent suspend <id>
 
-Create and rotate generate the Ed25519 private key on this machine. Only the
+Create and rotate generate the post-quantum passport root key on this machine. Only the
 public key crosses the control API. The private key is shown once; store it
-before leaving the command. During rotation grace, both old and new keys work.
+before leaving the command. Rotation can keep the earlier post-quantum
+passport active during the grace period.
 Revocation is permanent; suspension is reversible.
 `;
 }
@@ -731,11 +764,11 @@ function checkSupabaseInstalled() {
 function checkNodeVersion() {
   const version = process.versions.node;
   const major = Number(version.split(".")[0]);
-  return major >= 18
+  return major >= 26
     ? { ok: true, message: `Node.js: v${version} (supported).` }
     : {
         ok: false,
-        message: `Node.js: v${version} is unsupported. Fix: install Node.js 18 or newer from https://nodejs.org/.`,
+        message: `Node.js: v${version} is unsupported. Fix: install Node.js 26 or newer from https://nodejs.org/.`,
       };
 }
 
@@ -749,7 +782,7 @@ async function promptLine(question, fallback) {
   }
 }
 
-async function readHiddenLine(question) {
+async function readHiddenLine(question, { output = process.stdout, cancelled = "Passport import cancelled." } = {}) {
   if (!process.stdin.isTTY) {
     let value = "";
     for await (const chunk of process.stdin) value += chunk;
@@ -758,8 +791,8 @@ async function readHiddenLine(question) {
   if (typeof process.stdin.setRawMode !== "function") {
     throw new Error("This terminal cannot hide secret input. Redirect the secret on stdin from a private file or secret manager.");
   }
-  process.stdout.write(question);
   process.stdin.setRawMode(true);
+  output.write(question);
   process.stdin.resume();
   return await new Promise((resolve, reject) => {
     let value = "";
@@ -767,13 +800,13 @@ async function readHiddenLine(question) {
       process.stdin.off("data", onData);
       process.stdin.setRawMode(false);
       process.stdin.pause();
-      process.stdout.write("\n");
+      output.write("\n");
       if (error) reject(error);
       else resolve(value);
     };
     const onData = (chunk) => {
       for (const byte of Buffer.from(chunk)) {
-        if (byte === 3) return finish(new Error("Passport import cancelled."));
+        if (byte === 3) return finish(new Error(cancelled));
         if (byte === 10 || byte === 13) return finish();
         if (byte === 8 || byte === 127) value = value.slice(0, -1);
         else value += String.fromCharCode(byte);
@@ -884,7 +917,21 @@ function restoreFileAtomically(file, contents) {
   }
 }
 
-function commitLocalActivation(prepared) {
+async function forgetCachedPassport(gateway, passportId) {
+  try {
+    requirePqPassportId(passportId);
+  } catch (error) {
+    if (error.status === 426) warn(error.message);
+    return;
+  }
+  try {
+    await createFilePassStore().clear(passCacheKey(bareGatewayOrigin(gateway), passportId));
+  } catch {
+    warn("Could not remove the cached boarding pass.");
+  }
+}
+
+async function commitLocalActivation(prepared) {
   const patch = localActivationPatch({
     switching: prepared.switching,
     globalValues: prepared.globalValues,
@@ -912,6 +959,9 @@ function commitLocalActivation(prepared) {
     }
   }
 
+  if (prepared.passportId) {
+    await forgetCachedPassport(prepared.previousGateway, prepared.passportId);
+  }
   ok(`active gateway set to ${prepared.target.url}`);
   if (prepared.hasCredentials) {
     warn(`Credentials for ${prepared.previousGateway} were forgotten locally, not revoked remotely.`);
@@ -1341,12 +1391,12 @@ function installedStackOffset() {
   }
 }
 
-async function runLocalPrerequisiteChecks({ offset = 0, report = false, enforce = false } = {}) {
+async function runLocalPrerequisiteChecks({ offset = 0, report = false, enforce = false, includeNode = true } = {}) {
   const results = [
     checkDockerInstalled(),
     checkDockerDaemon(),
     checkSupabaseInstalled(),
-    checkNodeVersion(),
+    ...(includeNode ? [checkNodeVersion()] : []),
     await checkLocalStackPorts(offset),
   ];
 
@@ -1608,7 +1658,7 @@ async function startLocalCommand(opts = {}) {
   const target = managedDashboardTarget();
   const activation = await prepareLocalActivation(target, opts);
   const dashboard = await startDashboard({ ...opts, dashboardTarget: target });
-  commitLocalActivation(activation);
+  await commitLocalActivation(activation);
   return dashboard;
 }
 
@@ -1616,7 +1666,7 @@ async function restartLocalCommand(opts = {}) {
   const target = managedDashboardTarget();
   const activation = await prepareLocalActivation(target, opts);
   const dashboard = await restartDashboard({ ...opts, dashboardTarget: target });
-  commitLocalActivation(activation);
+  await commitLocalActivation(activation);
   return dashboard;
 }
 
@@ -1969,7 +2019,7 @@ async function setupLocal(opts = {}) {
   // non-zero if it hadn't), so skip start's own service pass rather than print
   // two "already running" lines under a banner that just said the stack is up.
   await startDashboard({ ...opts, dashboardOnly: true, dashboardTarget: dashboard });
-  commitLocalActivation(activation);
+  await commitLocalActivation(activation);
   if (!opts.noOpen) openUrl(dashboard.url);
   console.log(`\n${formatLabel("Local dashboard", dashboard.url, 19)}`);
   console.log(formatLabel("Login", "the account you created during setup", 19));
@@ -1982,7 +2032,7 @@ async function initCommand(opts) {
   }
 
   const target = opts.global ? globalConfigPath() : path.join(process.cwd(), CONFIG_FILE);
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  let rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     if (fs.existsSync(target)) {
       const overwrite = await rl.question(`${target} already exists. Overwrite? [y/N]: `);
@@ -2014,11 +2064,21 @@ async function initCommand(opts) {
     // inside square brackets, which would print a Keychain-retrieved key. A
     // blank answer preserves the current key silently. For Tier 1 that means
     // preserving only the non-secret marker; the key stays in the OS store.
-    const passportSecretInput = await ask(
-      "Passport Secret (input is visible; leave blank to keep current)"
+    if (passportIdInput) requirePqPassportId(passportIdInput);
+    rl.close();
+    const passportSecretInput = await readHiddenLine(
+      "Passport Secret (input hidden; leave blank to keep current): ",
+      { cancelled: "Init cancelled." },
     );
+    rl = createInterface({ input: process.stdin, output: process.stdout });
     const preserveOsStorage =
       !passportSecretInput && config.passportStorageMarker === PASSPORT_KEY_STORAGE_OS;
+    if (!passportSecretInput && config.passportKeyStrict && passportIdInput && !preserveOsStorage) {
+      throw new Error("Strict mode requires OS credential storage; the existing file was left untouched. Run passcontrol key migrate --to os first.");
+    }
+    if (passportIdInput || passportSecretInput) {
+      validatePassportRoot(passportIdInput, passportSecretInput || config.passportSecret);
+    }
     const values = {
       PASSCONTROL_GATEWAY: gatewayInput,
       PASSPORT_ID: passportIdInput,
@@ -2031,39 +2091,17 @@ async function initCommand(opts) {
       MODEL: await ask("Model", modelFallback),
     };
 
-    writeConfigFile(target, values);
+    if (passportSecretInput) {
+      saveNewPassportKey({ passportId: passportIdInput, secret: passportSecretInput, warn,
+        commitConfig: (key) => writeConfigFile(target, { ...values, ...key }),
+      });
+    } else {
+      writeConfigFile(target, values);
+    }
     ok(`saved ${target}`);
   } finally {
     rl.close();
   }
-}
-
-// Destination first, passport second. The signature this produces is the
-// passport proving itself and carries no audience, so handing it to the wrong
-// host is the whole compromise — see `requirePassportGateway`. Validating here
-// covers every minting caller, `doctor --deep` and `try` included.
-async function mintVisa(current = config) {
-  const origin = requirePassportGateway(current);
-  const { passportId, passportSecret, keyStorage } = requirePassport(current);
-  const payloadObj = {
-    passport_id: passportId,
-    ts: Date.now(),
-    nonce: crypto.randomUUID(),
-    // Declared, never checked: see lib/passport-key-storage.ts. Inside the
-    // signed bytes so the claim belongs to whoever holds the key.
-    ...(keyStorage ? { key_storage: keyStorage } : {}),
-  };
-  const payload = b64url(new TextEncoder().encode(JSON.stringify(payloadObj)));
-  const signature = b64url(ed25519.sign(fromB64url(payload), fromB64url(passportSecret)));
-  const res = await fetch(`${origin}/api/auth/challenge`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ payload, signature }),
-  });
-  if (!res.ok) throw new Error(formatChallengeError(res.status, await res.text()));
-  const data = await res.json();
-  if (!data.visa) throw new Error("Challenge returned no visa.");
-  return data;
 }
 
 function requestFor(provider, model, prompt) {
@@ -2120,23 +2158,25 @@ async function callCommand(rest, opts) {
   assertProvider(provider);
   const model = activeModel(provider, opts);
   const prompt = rest.join(" ") || process.env.PROMPT || "Say hello in exactly 3 words.";
-  // Before `requirePassport`, and before the banner: this line used to print
-  // `config.gateway` verbatim, so `https://admin:hunter2@host` put the password
-  // on the terminal and into any log scraping it.
+  // Validate the destination before loading credentials or printing it.
   const origin = requirePassportGateway(config);
-  requirePassport(config);
+  if (config.passportId) requirePqPassportId(config.passportId);
+  const visas = createVisaClient({ gateway: origin, ...requirePassport(config) });
   step(`${provider}/${model} via ${origin}`);
   step(`prompt: ${prompt}\n`);
 
-  const { visa, expires_in } = await mintVisa(config);
-  ok(`minted visa (expires in ${expires_in ?? 300}s)`);
-
   const { path: proxyPath, body } = requestFor(provider, model, prompt);
-  const res = await fetch(`${origin}/api/v1/${provider}/${proxyPath}`, {
+  const url = `${origin}/api/v1/${provider}/${proxyPath}`;
+  const res = await visas.fetchWithVisa((visa) => fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${visa}` },
+    redirect: "manual",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${visa}`,
+      "x-passcontrol-proof": visas.createProof(visa, "POST", url),
+    },
     body: JSON.stringify(body),
-  });
+  }));
   if (!res.ok) throw new Error(formatProxyError(res.status, await res.text()));
   await streamResponse(res);
   ok("done - check the dashboard audit log + spend for this call.");
@@ -2250,13 +2290,11 @@ async function agentCommand(rest, opts) {
       assertProvider(provider);
       const scopeModel = String(opts.scope || defaultAllowedModelForProvider(provider));
       const account = await api("GET", "/account");
-      const priv = ed25519.utils.randomPrivateKey();
-      const pub = ed25519.getPublicKey(priv);
-      const passportId = b64url(pub);
+      const { passportId, passportSecret } = generatePassport();
       const created = await api("POST", "/agents", {
         name,
         passportPubkey: passportId,
-        passportProof: signPassportProof(account.user_id, passportId, priv, requireControlGateway(config)),
+        passportProof: signPassportProof(account.user_id, passportId, passportSecret, requireControlGateway(config)),
         scopes: [{ provider, models: [scopeModel] }],
       });
       ok(`created agent ${created.id} (${created.name})`);
@@ -2272,16 +2310,14 @@ async function agentCommand(rest, opts) {
         // no copy of whatever is already in that file — an overwrite is not
         // undoable by us or by anyone.
         const existing = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";
-        if (/^PASSPORT_SECRET=(.+)$/mu.exec(existing)?.[1]?.trim() && !opts.force) {
+        if (configHoldsPassport(existing) && !opts.force) {
           throw new Error(
             `${target} already holds a passport secret, and PassControl has no copy of it.\n` +
               "  Re-run with --force to replace it, or without --write to print the new one instead."
           );
         }
-        mergeConfigFile(target, {
-          PASSPORT_ID: passportId,
-          PASSPORT_SECRET: b64url(priv),
-          PASSPORT_KEY_STORAGE: "",
+        saveNewPassportKey({ passportId, secret: passportSecret, warn,
+          commitConfig: (key) => mergeConfigFile(target, key),
         });
         ok(`wrote the passport to ${target} — it was not printed`);
         break;
@@ -2289,7 +2325,7 @@ async function agentCommand(rest, opts) {
 
       step("Store these - the secret is shown once and is the agent's passport:");
       console.log(`  PASSPORT_ID=${passportId}`);
-      console.log(`  PASSPORT_SECRET=${b64url(priv)}`);
+      console.log(`  PASSPORT_SECRET=pc_slh1_${passportSecret}`);
       // The paste is the fallback, not the lesson. Copying a private key between
       // a browser, a clipboard and a file is how a passport secret once ended up
       // in a Hermes `api_key` field — and for a second machine it is not even
@@ -2327,11 +2363,10 @@ async function agentCommand(rest, opts) {
         throw new Error("--grace must be a non-negative number of seconds.");
       }
       const account = await api("GET", "/account");
-      const priv = ed25519.utils.randomPrivateKey();
-      const passportId = b64url(ed25519.getPublicKey(priv));
+      const { passportId, passportSecret } = generatePassport();
       const result = await api("POST", `/agents/${encodeURIComponent(args[0])}/rotate`, {
         passportPubkey: passportId,
-        passportProof: signPassportProof(account.user_id, passportId, priv, requireControlGateway(config)),
+        passportProof: signPassportProof(account.user_id, passportId, passportSecret, requireControlGateway(config)),
         ...(grace === undefined ? {} : { graceSeconds: grace }),
       });
 
@@ -2342,11 +2377,11 @@ async function agentCommand(rest, opts) {
       // exists to prevent. The operator moves it deliberately.
       step("Store these - the secret is shown once and is the agent's new passport:");
       console.log(`  PASSPORT_ID=${passportId}`);
-      console.log(`  PASSPORT_SECRET=${b64url(priv)}`);
+      console.log(`  PASSPORT_SECRET=pc_slh1_${passportSecret}`);
       const until = result?.previous_valid_until;
       step(
         until
-          ? `The OLD key keeps working until ${until}. Both keys authenticate until then — deploy the new one before it passes.`
+          ? `The old passport's grace period ends at ${until}. Deploy the new passport before then.`
           : "The old key stops working immediately."
       );
       // No --write here, deliberately: see the note above the reveal. What this
@@ -2513,15 +2548,18 @@ async function sidecarCommand(rest, opts) {
     const names = String(opts.profiles).split(",").map((n) => n.trim()).filter(Boolean);
     for (const name of names) {
       const values = readProfile(name);
-      if (!values?.PASSPORT_ID || !values?.PASSPORT_SECRET) {
+      if (!values?.PASSPORT_ID) {
         throw new Error(`Profile ${name} has no passport. Create it with ${cliCommand(`configure ${name} --dedicated --write`)}.`);
       }
+      const resolved = resolveConfiguredPassportKey(values);
+      if (!resolved.secret) throw new Error(`Profile ${name}: ${resolved.storage.message}`);
+      if (resolved.storage.fallback) console.warn(`Key storage fallback: ${resolved.storage.message}.`);
       step(`Profile ${name}:`);
       startSidecar({
         gateway,
         passportId: values.PASSPORT_ID,
-        passportSecret: values.PASSPORT_SECRET,
-        keyStorage: null,
+        passportSecret: resolved.secret,
+        keyStorage: keyStorageDeclaration(resolved.storage),
         port: sidecarPort({ port: values.SIDECAR_PORT }),
         host: String(opts.host ?? process.env.SIDECAR_HOST ?? "127.0.0.1"),
         allowNonLoopback: Boolean(opts.allowNonLoopback),
@@ -2573,11 +2611,11 @@ async function sidecarCommand(rest, opts) {
   }
 }
 
-async function mcpCommand() {
+async function mcpCommand(opts) {
   const gateway = requirePassportGateway(config);
   const { passportId, passportSecret, keyStorage } = requirePassport(config);
   const { startMcpServer } = await import("../cli/mcp/server.mjs");
-  await startMcpServer({ gateway, passportId, passportSecret, keyStorage });
+  await startMcpServer({ gateway, passportId, passportSecret, keyStorage, rootThumbprint: opts.rootThumbprint });
 }
 
 function sidecarPort(opts = {}) {
@@ -2641,8 +2679,15 @@ const NO_SIDECAR_KEY = "run-passcontrol-login-first";
 function sidecarKeyForPort(port) {
   for (const profile of listProfiles()) {
     if (!profile.port || Number(profile.port) !== Number(port)) continue;
-    const secret = readProfile(profile.name)?.PASSPORT_SECRET;
-    if (secret) return sidecarKey(secret);
+    const values = readProfile(profile.name);
+    if (!values?.PASSPORT_ID) continue;
+    const resolved = resolveConfiguredPassportKey(values);
+    if (!resolved.secret) throw new Error(resolved.storage.message);
+    if (resolved.storage.fallback) console.warn(`Key storage fallback: ${resolved.storage.message}.`);
+    return sidecarKey(resolved.secret);
+  }
+  if (config.passportKeyStrict && !config.passportSecret && config.passportId) {
+    throw new Error(config.passportStorage.message);
   }
   return sidecarKey(config.passportSecret);
 }
@@ -2691,8 +2736,9 @@ function requireGlobalMcpPassport() {
   assertConfigLoaded();
   const globalSource = config.sources.find((source) => source.type === "global");
   const passportId = String(globalSource?.values?.PASSPORT_ID ?? "").trim();
-  const passportSecret = String(globalSource?.values?.PASSPORT_SECRET ?? "").trim();
-  if (!passportId || !passportSecret) {
+  const resolved = resolveConfiguredPassportKey(globalSource?.values);
+  if (passportId && !resolved.secret) throw new Error(resolved.storage.message);
+  if (!passportId) {
     throw new Error(
       "MCP client setup requires a passport in the global PassControl config. Run `passcontrol init --global` first."
     );
@@ -3017,7 +3063,12 @@ async function prepareDedicatedProfile(tool, opts) {
   const port = TOOL_PROFILE_PORTS[tool];
   opts.port = port;
   const existing = readProfile(tool);
-  if (existing?.PASSPORT_ID && existing?.PASSPORT_SECRET) {
+  if (existing?.PASSPORT_ID && (existing.PASSPORT_SECRET || existing.PASSPORT_KEY_STORAGE === PASSPORT_KEY_STORAGE_OS)) {
+    // Reuse the profile's OS marker too: a blank file secret does not mean a
+    // missing identity. Strict mode applies to this identity just as to the active one.
+    const resolved = resolveConfiguredPassportKey(existing);
+    if (!resolved.secret) throw new Error(resolved.storage.message);
+    validatePassportRoot(existing.PASSPORT_ID, resolved.secret);
     opts.port = Number(existing.SIDECAR_PORT || port);
     step(`Using the ${tool} profile's own agent (passport …${existing.PASSPORT_ID.slice(-8)}), sidecar port ${opts.port}.`);
     return;
@@ -3034,10 +3085,11 @@ async function prepareDedicatedProfile(tool, opts) {
   // The profile is written FIRST, so a created agent never exists without its key on
   // this machine; if creating it fails, the profile is removed again.
   const account = await api("GET", "/account");
-  const priv = ed25519.utils.randomPrivateKey();
-  const passportId = b64url(ed25519.getPublicKey(priv));
-  const passportProof = signPassportProof(account.user_id, passportId, priv, requireControlGateway(config));
-  writeProfile(tool, { PASSPORT_ID: passportId, PASSPORT_SECRET: b64url(priv), PASSPORT_KEY_STORAGE: "", SIDECAR_PORT: String(port) });
+  const { passportId, passportSecret } = generatePassport();
+  const passportProof = signPassportProof(account.user_id, passportId, passportSecret, requireControlGateway(config));
+  const savedKey = saveNewPassportKey({ passportId, secret: passportSecret, warn,
+    commitConfig: (key) => writeProfile(tool, { ...key, SIDECAR_PORT: String(port) }),
+  });
   let created;
   try {
     created = await api("POST", "/agents", {
@@ -3048,9 +3100,11 @@ async function prepareDedicatedProfile(tool, opts) {
     });
   } catch (error) {
     fs.rmSync(profilePath(tool), { force: true });
+    if (savedKey.storage === "os") createPassportCredentialStore().delete(passportId);
     throw error;
   }
   ok(`created agent ${created.id} (${created.name}); its passport is in the ${tool} profile and was not printed`);
+  opts.configuredAgent = created;
 }
 
 function dedicatedSidecarHint(tool) {
@@ -3107,7 +3161,7 @@ function configureCodexSubscription(opts = {}) {
   step(`Start the sidecar before Codex: ${cliCommand(port === 8788 ? "sidecar" : `sidecar --port ${port}`)}`);
   step("Your ChatGPT login stays between Codex and OpenAI. PassControl never sees it or sits in the path.");
   step("For the injection guard, the tool output Codex hands its PostToolUse hook is also checked on this machine; some built-in or hosted tools may not hand theirs over. That hook never blocks a tool or changes what it returned.");
-  step("What it does: a suspended agent, or the kill switch, blocks the next prompt and refuses tools. The agent's tool rules refuse what they deny; an \"ask the owner\" rule waits for the owner's answer.");
+  step("What it does: a suspended agent, or the kill switch, blocks prompts and refuses tools after the cached state refreshes (allow about 15 seconds with the sidecar and gateway reachable). The agent's tool rules refuse what they deny; an \"ask the owner\" rule waits for the owner's answer.");
   step("What it cannot do, plainly:");
   step("  Codex has no strict hook mode. If the sidecar is not running, or a hook fails, Codex goes ahead (with a warning when the sidecar is down).");
   step("  Tool rules on paths (Read, Write, Edit) and web domains (WebFetch) name Claude Code's tools, which Codex does not have, so they do not apply here. Command rules (Bash) and MCP tool rules do.");
@@ -3209,6 +3263,32 @@ async function tripwiresCommand(opts = {}) {
   step("Your own scanners may flag these files; that is expected. Do not copy them into a repository.");
 }
 
+async function printConfiguredAgent(integration, opts) {
+  if (!opts.write || opts.remove) return;
+  let agent = opts.configuredAgent;
+  try {
+    const origin = requireControlGateway(config);
+    if (!agent && config.apiKey) {
+      const passportId = opts.dedicated ? readProfile(integration)?.PASSPORT_ID : config.passportId;
+      if (!passportId) return;
+      const response = await fetch(`${origin}/api/control/v1/agents`, {
+        headers: { authorization: `Bearer ${config.apiKey}` },
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!response.ok) return;
+      const payload = await response.json();
+      const agents = payload?.data ?? payload;
+      agent = Array.isArray(agents) ? agents.find((row) => row?.passport_pubkey === passportId) : null;
+    }
+    if (agent?.id && agent?.name) {
+      step(`Configured agent: ${agent.name}`);
+      step(`Dashboard: ${origin}/dashboard/agents/${encodeURIComponent(agent.id)}`);
+    }
+  } catch {
+    // A best-effort identity hint must not turn a successful local write into failure.
+  }
+}
+
 async function configureCommand(rest, opts = {}) {
   const integration = String(rest[0] ?? "").toLowerCase();
   if (integration === "tripwires") return tripwiresCommand(opts);
@@ -3227,11 +3307,13 @@ async function configureCommand(rest, opts = {}) {
   }
   if (integration === "codex") {
     configureCodex(opts);
+    await printConfiguredAgent(integration, opts);
     if (opts.dedicated) dedicatedSidecarHint(integration);
     return;
   }
   if (isMcpIntegration(integration)) {
     configureMcpClient(integration, opts);
+    if (integration === "claude-code") await printConfiguredAgent(integration, opts);
     if (opts.dedicated && integration === "claude-code") dedicatedSidecarHint(integration);
     return;
   }
@@ -3381,13 +3463,51 @@ async function versionCommand({ json = false } = {}) {
   }
 }
 
+function proveConfiguredPassport() {
+  const origin = requirePassportGateway(config);
+  if (config.passportId) requirePqPassportId(config.passportId);
+  return proveItWorks({
+    origin,
+    ...requirePassport(config),
+    apiKey: config.apiKey,
+    fetchImpl: fetch,
+  });
+}
+
 async function doctorCommand(opts = {}) {
   const gateway = await gatewayStatus(false);
   console.log(`${heading("PassControl doctor")}\n`);
   (gateway.ok ? ok : fail)(`Gateway ${gateway.label}: ${config.gateway}`);
-  (config.passportId && config.passportSecret ? ok : fail)(
-    `Passport ${config.passportId && config.passportSecret ? "configured" : "missing"}`
-  );
+  const node = checkNodeVersion();
+  (node.ok ? ok : fail)(node.message);
+  let passportReady = false;
+  if (!config.passportId) {
+    fail("Passport missing");
+  } else {
+    try {
+      const { alg } = requirePqPassportId(config.passportId);
+      step(`Passport algorithm: ${alg}`);
+      if (config.passportSecret) {
+        validatePassportRoot(config.passportId, config.passportSecret);
+        passportReady = true;
+        ok("Passport configured");
+      } else {
+        fail("Passport root key unavailable");
+      }
+      const origin = probeGatewayOrigin();
+      if (origin) {
+        const remaining = await cachedPassRemaining({
+          origin, passportId: config.passportId, store: createFilePassStore(),
+        });
+        if (remaining === null) step("No usable boarding pass cached");
+        else if (remaining === 0) step("Cached boarding pass expired (0m remaining)");
+        else ok(`Boarding pass cached (${Math.floor(remaining / 3600)}h ${Math.floor(remaining / 60) % 60}m remaining)`);
+      }
+    } catch (error) {
+      fail(error.message);
+      if (opts.deep) process.exitCode = 1;
+    }
+  }
   (config.apiKey ? ok : step)(`Control API key ${config.apiKey ? "configured" : "missing (needed only for agent/kill commands)"}`);
   step(`Config source: ${configPathLabel(config.sources)}`);
   // The check that answers "why did this work yesterday". A database behind the
@@ -3415,8 +3535,10 @@ async function doctorCommand(opts = {}) {
         ok("Local dashboard is already healthy; no repair needed.");
       } else if (!root) {
         fail(`No PassControl app checkout found. Run \`${cliCommand("setup")}\` to clone and start the local stack.`);
+        process.exitCode = 1;
       } else if (!fs.existsSync(path.join(root, ".env.docker"))) {
         fail(`Local stack is not configured. Run \`${cliCommand("setup")}\` in ${root}.`);
+        process.exitCode = 1;
       } else {
         appRoot = root;
         await startDashboard();
@@ -3448,28 +3570,22 @@ async function doctorCommand(opts = {}) {
         "local stack are needed only to self-host on this machine."
     );
   } else {
-    await runLocalPrerequisiteChecks({ offset: installedStackOffset(), report: true });
+    await runLocalPrerequisiteChecks({ offset: installedStackOffset(), report: true, includeNode: false });
   }
-  if (config.passportId && config.passportSecret) {
+  if (passportReady && node.ok) {
     // The whole chain, not just the mint. "Visa mint works" proves the passport
     // authenticates and says nothing about scope, budget, the proxy or receipts —
     // so the most useful diagnostic in the tool was the one thing `login` already
     // did better. Shared implementation (cli/selftest.mjs) rather than a second
     // copy, because two copies of a five-leg check drift.
-    const proof = await proveItWorks({
-      origin: requirePassportGateway(config),
-      passportId: config.passportId,
-      passportSecret: config.passportSecret,
-      keyStorage: keyStorageDeclaration(config.passportStorage),
-      apiKey: config.apiKey,
-      fetchImpl: fetch,
-    });
+    const proof = await proveConfiguredPassport();
     if (proof.receipt === "verified") ok("End to end: governed call made, receipt verified");
     else if (proof.call) step("Governed call works; its receipt was not verified (see above)");
     else if (proof.visa) step("Passport authenticates; no governed call was possible here");
-    else fail("Passport could not authenticate — see the reason above");
+    else if (proof.reason === "blocked_suspended") { fail("Agent suspended — see its Control Tower page above"); process.exitCode = 1; }
+    else { fail("Passport could not authenticate — see the reason above"); process.exitCode = 1; }
   } else {
-    step("Skipping the end-to-end check: no passport configured.");
+    step("Skipping the end-to-end check: a usable passport and supported Node.js are required.");
   }
 
   if (config.apiKey) {
@@ -3478,6 +3594,7 @@ async function doctorCommand(opts = {}) {
       ok(`Control API works (kill switch ${kill.armed ? "armed" : "off"})`);
     } catch (error) {
       fail(`Control API check failed: ${error.message}`);
+      process.exitCode = 1;
     }
   } else {
     step("Skipping control API check: no PASSCONTROL_API_KEY configured.");
@@ -3539,27 +3656,55 @@ async function verifyCommand(rest, opts) {
       "Usage: passcontrol verify token <jwt> --audience <aud> --issuer <origin>\n" +
         "       passcontrol verify receipt <jws> --issuer <origin>\n" +
         "       passcontrol verify statement <jws> --issuer <origin>\n" +
-        "       passcontrol verify session <seal.json> [--journal <file>[,<file>]] --issuer <origin>"
+        "       passcontrol verify session <seal.json> [--journal <file>[,<file>]] --issuer <origin>\n" +
+        "       Trust options: --root-thumbprint <pin> | --trust-on-first-use, --require-post-quantum, --archive-proof <file>, --cutover <unix-seconds>"
     );
   }
   if (!issuer) {
     throw new Error(
-      "Set --issuer <https origin> (or PASSCONTROL_ISSUER). A verifier that trusts " +
+      "Set --issuer <origin> (or PASSCONTROL_ISSUER). A verifier that trusts " +
         "whatever issuer the artifact names is not verifying anything."
     );
   }
 
+  const cutover = opts.cutover === undefined ? undefined : Number(opts.cutover);
+  if (opts.cutover !== undefined && (typeof opts.cutover !== "string" || !/^\d+$/.test(opts.cutover) ||
+    !Number.isSafeInteger(cutover))) throw new Error("--cutover expects Unix seconds.");
+  const pinOrigin = opts.rootThumbprint === undefined ? null : instanceRootOrigin(issuer);
+  if (opts.rootThumbprint !== undefined && !pinOrigin)
+    throw new Error("--issuer must be a canonical HTTPS origin or an HTTP loopback origin when using --root-thumbprint.");
+  let archive;
+  if (opts.archiveProof !== undefined) {
+    if (what !== "receipt" || typeof opts.archiveProof !== "string" || !opts.archiveProof)
+      throw new Error("--archive-proof expects a receipt evidence file.");
+    try {
+      if (fs.statSync(opts.archiveProof).size > JWKS_BYTES) throw new Error("oversized");
+      archive = JSON.parse(fs.readFileSync(opts.archiveProof, "utf8"));
+      if (!archive || typeof archive !== "object" || Array.isArray(archive)) throw new Error("expected object");
+    } catch {
+      throw new Error("Could not read the archive evidence file.");
+    }
+  }
+  const verifyOptions = {
+    issuer,
+    pinnedRoots: pinOrigin ? { [pinOrigin]: opts.rootThumbprint } : undefined,
+    trustOnFirstUse: opts.trustOnFirstUse === true,
+    requirePostQuantum: opts.requirePostQuantum === true,
+    archive,
+    cutover,
+  };
+
   if (what === "session") {
-    await verifySessionCommand(artifact, opts, issuer);
+    await verifySessionCommand(artifact, opts, verifyOptions);
     return;
   }
 
   const result =
     what === "token"
-      ? await verifyAgentToken(artifact, { issuer, audience: String(opts.audience || "") })
+      ? await verifyAgentToken(artifact, { ...verifyOptions, audience: String(opts.audience || "") })
       : what === "statement"
-        ? await verifyStatement(artifact, { issuer })
-        : await verifyReceipt(artifact, { issuer });
+        ? await verifyStatement(artifact, verifyOptions)
+        : await verifyReceipt(artifact, verifyOptions);
 
   if (!result.ok) {
     fail(`Not valid: ${FAILURE_REASONS[result.reason] ?? result.reason}`);
@@ -3593,6 +3738,9 @@ async function verifyCommand(rest, opts) {
     step("cannot change it now. It does not independently confirm the totals: that");
     step("would need every receipt in the window.");
     return;
+  }
+  if ("finality" in result) {
+    step({ pq_final: "Post-quantum final.", pending: "Sealing within the hour.", unverified: "Checkpoint finality unverified." }[result.finality]);
   }
   if (what === "receipt" && c.auth?.kind === "gateway_ending") {
     step(describeGatewayEnding(c.end));
@@ -3656,7 +3804,7 @@ function readJournals(spec) {
   return entries;
 }
 
-async function verifySessionCommand(file, opts, issuer) {
+async function verifySessionCommand(file, opts, verifyOptions) {
   let parsed;
   try {
     parsed = JSON.parse(fs.readFileSync(String(file), "utf8"));
@@ -3669,7 +3817,7 @@ async function verifySessionCommand(file, opts, issuer) {
   // just { seal, bundle }, which is what `passcontrol seal` writes.
   const doc = parsed?.data && typeof parsed.data === "object" ? parsed.data : parsed;
   const journal = opts.journal && opts.journal !== true ? readJournals(opts.journal) : undefined;
-  const r = await verifySession({ seal: doc?.seal, bundle: doc?.bundle, journal }, { issuer });
+  const r = await verifySession({ seal: doc?.seal, bundle: doc?.bundle, journal }, verifyOptions);
 
   if (!r.checks.signature) {
     fail(`Not valid: ${FAILURE_REASONS[r.reason] ?? r.reason}`);
@@ -3868,7 +4016,7 @@ async function statementsCommand(opts) {
 async function keygenCommand(rest, opts = {}) {
   const target = rest[0];
   if (target !== "instance") {
-    throw new Error(`Usage: ${cliCommand("keygen instance")}`);
+    throw new Error(`Usage: ${cliCommand("keygen instance")}, ${cliCommand("keygen instance-pq --issuer <origin>")}, ${cliCommand("keygen instance-root")} or ${cliCommand("keygen instance-key --use instance|checkpoint")}`);
   }
 
   // `--retire <seed>` prints the public pair for a key being taken out of
@@ -3913,6 +4061,395 @@ async function keygenCommand(rest, opts = {}) {
   step("Publish the new key, wait one JWKS max-age window, then start signing with it.");
 }
 
+function rootUsage(command) {
+  fail(`Usage: ${cliCommand(command)}`);
+  process.exitCode = 2;
+}
+
+async function keygenInstanceRoot(rest, opts) {
+  if (rest.length !== 1 || Object.keys(opts).some((key) => key !== "yesPrintSecret") ||
+      (opts.yesPrintSecret !== undefined && opts.yesPrintSecret !== true)) {
+    return rootUsage("keygen instance-root [--yes-print-secret]");
+  }
+  if (!process.stdout.isTTY && opts.yesPrintSecret !== true) {
+    throw new Error("Standard output is not a terminal. Pass --yes-print-secret only if you can keep the output private.");
+  }
+  const { generateRootKey } = await import("../cli/pq-root.mjs");
+  const { seed, root, thumbprint } = generateRootKey();
+  ok("Generated an SLH-DSA-SHA2-128s instance root key.");
+  step("This offline key names your instance root. Save this secret seed in your password manager.");
+  step("It is printed once. Keep it offline and never put it in Vercel.");
+  console.log(`  PASSCONTROL_PQ_ROOT_SEED=${seed}`);
+  console.log("");
+  step("Public JWK:");
+  console.log(JSON.stringify(root, null, 2));
+  step(`Public thumbprint: ${thumbprint}`);
+}
+
+const isInstanceKeyUse = (use) => use === "instance" || use === "checkpoint";
+
+async function keygenInstancePqKey(rest, opts) {
+  if (rest.length !== 1 || !isInstanceKeyUse(opts.use) ||
+      (opts.yesPrintSecret !== undefined && opts.yesPrintSecret !== true) ||
+      (opts.emergency !== undefined && (opts.emergency !== true || opts.use !== "instance")) ||
+      Object.keys(opts).some((key) => !["use", "emergency", "yesPrintSecret"].includes(key))) {
+    return rootUsage("keygen instance-key --use instance|checkpoint [--emergency] [--yes-print-secret]");
+  }
+  if (!process.stdout.isTTY && opts.yesPrintSecret !== true) {
+    throw new Error("Standard output is not a terminal. Pass --yes-print-secret only if you can keep the output private.");
+  }
+  const { generateInstanceKey } = await import("../cli/pq-root.mjs");
+  const { seed, key, thumbprint } = generateInstanceKey(opts.use, { emergency: opts.emergency === true });
+  const env = opts.emergency ? "INSTANCE_PQ_EMERGENCY_SIGNING_KEY" : opts.use === "instance" ? "INSTANCE_PQ_SIGNING_KEY" : "CHECKPOINT_SIGNING_KEY";
+  ok(`Generated an ${key.alg} ${opts.use} key.`);
+  step("This secret seed is printed once. Save it in your password manager.");
+  console.log(`  ${env}=${seed}`);
+  console.log("");
+  step("Public JWK:");
+  console.log(JSON.stringify(key, null, 2));
+  step(`Public thumbprint: ${thumbprint}`);
+}
+
+async function keygenInstancePq(rest, opts) {
+  const usage = "keygen instance-pq --issuer <origin> [--existing-root <thumbprint>] [--write-env <path>] [--yes-print-secret]";
+  // Not --env-file: Node 26 reads that flag from anywhere on its command line. A
+  // missing file stops node before this runs; an existing one is loaded into this
+  // process's environment.
+  if (opts.envFile !== undefined) {
+    throw new Error("Use --write-env <path>. Node reads --env-file itself and loads that file into this command.");
+  }
+  if (rest.length !== 1 || typeof opts.issuer !== "string" ||
+      (opts.writeEnv !== undefined && (typeof opts.writeEnv !== "string" || !opts.writeEnv.trim())) ||
+      (opts.yesPrintSecret !== undefined && opts.yesPrintSecret !== true) ||
+      (opts.existingRoot !== undefined && (typeof opts.existingRoot !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(opts.existingRoot))) ||
+      Object.keys(opts).some((key) => !["issuer", "writeEnv", "yesPrintSecret", "existingRoot"].includes(key))) {
+    return rootUsage(usage);
+  }
+  // --existing-root: certify new working keys with a root made earlier (Cloud's,
+  // 2026-12-07). Its seed comes from PASSCONTROL_PQ_ROOT_SEED or a hidden prompt,
+  // must derive the given public thumbprint, and is never printed or stored.
+  const existingRoot = typeof opts.existingRoot === "string" ? opts.existingRoot : null;
+  if (!existingRoot && !process.stderr.isTTY && opts.yesPrintSecret !== true) {
+    throw new Error("Standard error is not a terminal. Pass --yes-print-secret only if you can keep diagnostics private.");
+  }
+  const { certifyInstanceKey, generateInstanceKey, generateRootKey, normalizeAnchorIssuer, rootFromSeed, verifyInstanceCert } =
+    await import("../cli/pq-root.mjs");
+  const issuer = normalizeAnchorIssuer(opts.issuer);
+  if (!issuer || new URL(issuer).origin !== issuer) return rootUsage(usage);
+
+  let existing_ = null;
+  if (existingRoot) {
+    const seed = (await anchorSeed("PASSCONTROL_PQ_ROOT_SEED", "Key ceremony cancelled.")).trim();
+    let derived;
+    try {
+      derived = rootFromSeed(seed);
+    } catch {
+      throw new Error("The root seed is not a valid PassControl PQ root seed.");
+    }
+    if (derived.thumbprint !== existingRoot) {
+      throw new Error("The root seed does not match --existing-root. Nothing was changed.");
+    }
+    existing_ = { seed, ...derived };
+  }
+  const file = path.resolve(opts.writeEnv ?? ".env.local");
+  const lock = `${file}.instance-pq.lock`;
+  const fd = fs.openSync(lock, "wx", 0o600);
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new Error("The env file must be a regular file.");
+    const existing = stat ? fs.readFileSync(file, "utf8") : "";
+    const values = parseEnv(existing);
+    const names = ["INSTANCE_PQ_SIGNING_KEY", "CHECKPOINT_SIGNING_KEY", "INSTANCE_ROOT_THUMBPRINT"];
+    if ([...names, "INSTANCE_PQ_EMERGENCY_SIGNING_KEY"].some((name) => values[name] || process.env[name])) {
+      throw new Error("The PQ hierarchy is already configured. This ceremony creates a new hierarchy.");
+    }
+    if ([values.PASSCONTROL_ISSUER, process.env.PASSCONTROL_ISSUER]
+      .some(configured => configured && normalizeAnchorIssuer(configured) !== issuer)) {
+      throw new Error("--issuer must match the configured PASSCONTROL_ISSUER.");
+    }
+
+    const { seed: rootSeed, root, thumbprint } = existing_ ?? generateRootKey();
+    const operational = generateInstanceKey("instance");
+    const checkpoint = generateInstanceKey("checkpoint");
+    const nbf = Math.floor(Date.now() / 1000);
+    const rows = [`('${thumbprint}', '${root.alg}', 'root', '${root.pub}', null, 0, 0)`];
+    for (const [use, generated] of [["instance", operational], ["checkpoint", checkpoint]]) {
+      const { key } = generated;
+      const cert = certifyInstanceKey({ issuer, rootSeed, key, use, nbf });
+      const result = verifyInstanceCert(cert, { issuer, rootKey: root, rootThumbprint: thumbprint, use, at: nbf });
+      if (!result.ok) throw new Error("The generated certificate failed verification.");
+      const { kid, exp } = result.claims;
+      // All interpolated values are fixed tokens, canonical base64url/JWS or integers.
+      rows.push(`('${kid}', '${key.alg}', '${use}', '${key.pub}', '${cert}', ${nbf}, ${exp})`);
+    }
+
+    const newValues = [operational.seed, checkpoint.seed, thumbprint];
+    const settings = newValues.map((value, i) => `${names[i]}=${value}`);
+    const separator = !existing || existing.endsWith("\n") ? "" : "\n";
+    const updated = existing + separator + settings.join("\n") + "\n";
+    const parsed = parseEnv(updated);
+    if (names.some((name, i) => parsed[name] !== newValues[i])) {
+      throw new Error("Could not add PQ settings to the env file. Check its dotenv syntax.");
+    }
+    // Use a private, same-directory temporary file so the existing env survives
+    // a partial write and the replacement starts with mode 0600.
+    const temp = fs.mkdtempSync(path.join(path.dirname(file), ".env.instance-pq-"));
+    try {
+      const next = path.join(temp, "env");
+      fs.writeFileSync(next, updated, { mode: 0o600 });
+      fs.renameSync(next, file);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+
+    if (existing_) {
+      process.stderr.write(`Certified both working keys with the existing root ${thumbprint}.\n`);
+    } else {
+      process.stderr.write("Save the offline root seed now in your password manager. It is shown once and is never stored.\n");
+      process.stderr.write(`PASSCONTROL_PQ_ROOT_SEED=${rootSeed}\n`);
+    }
+    process.stderr.write("Apply the SQL using the database owner after migration 0120.\n");
+    process.stdout.write("insert into public.instance_keys (kid, alg, use, pub, certificate, nbf, exp) values\n  " +
+      rows.join(",\n  ") + ";\n");
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(lock);
+  }
+}
+
+async function anchorSeed(name, cancelled = "Anchor creation cancelled.") {
+  if (process.env[name] !== undefined) return process.env[name];
+  if (!process.stdin.isTTY) {
+    throw new Error(`Set ${name} in the environment or use a terminal to enter the seed with input hidden.`);
+  }
+  return readHiddenLine(`Paste ${name} (input hidden): `, {
+    output: process.stderr,
+    cancelled,
+  });
+}
+
+async function certifyInstance(rest, opts) {
+  const usage = "instance certify --issuer <url> --key <public-jwk-file> --use instance|checkpoint [--emergency] [--nbf <unix-seconds>] [--out <file>]";
+  if (rest.length !== 1 || typeof opts.issuer !== "string" ||
+      typeof opts.key !== "string" || !opts.key || !isInstanceKeyUse(opts.use) ||
+      (opts.nbf !== undefined && (typeof opts.nbf !== "string" || !/^-?\d+$/.test(opts.nbf) || !Number.isSafeInteger(Number(opts.nbf)))) ||
+      (opts.out !== undefined && (typeof opts.out !== "string" || !opts.out)) ||
+      Object.keys(opts).some((key) => !["issuer", "key", "use", "emergency", "nbf", "out"].includes(key)) ||
+      (opts.emergency !== undefined && (opts.emergency !== true || opts.use !== "instance"))) {
+    return rootUsage(usage);
+  }
+  const { certifyInstanceKey, normalizeAnchorIssuer } = await import("../cli/pq-root.mjs");
+  const issuer = normalizeAnchorIssuer(opts.issuer);
+  if (!issuer) return rootUsage(usage);
+  let key;
+  try {
+    key = JSON.parse(fs.readFileSync(opts.key, "utf8"));
+  } catch {
+    throw new Error("Could not read the public JWK file as JSON.");
+  }
+  const cert = certifyInstanceKey({
+    issuer,
+    rootSeed: await anchorSeed("PASSCONTROL_PQ_ROOT_SEED", "Certificate creation cancelled."),
+    key,
+    use: opts.use,
+    emergency: opts.emergency === true,
+    nbf: opts.nbf === undefined ? undefined : Number(opts.nbf),
+  });
+  if (opts.out) {
+    try {
+      fs.writeFileSync(opts.out, `${cert}\n`);
+    } catch {
+      throw new Error("Could not write the certificate to the output file.");
+    }
+  } else {
+    process.stdout.write(`${cert}\n`);
+  }
+}
+
+async function sealArchive(rest, opts) {
+  const usage = "instance seal-archive --issuer <origin> --root <hash|null> --leaf-count <n> --cutover <unix-seconds> --ed25519-kids <kid[,kid]> --out <file>";
+  const fields = ["issuer", "root", "leafCount", "cutover", "ed25519Kids", "out"];
+  const integer = value => typeof value === "string" && /^\d+$/.test(value) && Number.isSafeInteger(Number(value));
+  if (rest.length !== 1 || Object.keys(opts).length !== fields.length ||
+      fields.some(key => typeof opts[key] !== "string") || !opts.out || !instanceRootOrigin(opts.issuer) ||
+      !integer(opts.leafCount) || !integer(opts.cutover)) return rootUsage(usage);
+  const pin = process.env.INSTANCE_ROOT_THUMBPRINT;
+  if (!pin) throw new Error("Set INSTANCE_ROOT_THUMBPRINT to the pinned public root thumbprint.");
+  const { signArchiveSeal } = await import("../cli/pq-root.mjs");
+  const jws = signArchiveSeal({
+    issuer: opts.issuer,
+    root: opts.root === "null" ? null : opts.root,
+    leafCount: Number(opts.leafCount),
+    cutover: Number(opts.cutover),
+    ed25519Kids: opts.ed25519Kids ? opts.ed25519Kids.split(",") : [],
+    pin,
+    rootSeed: await anchorSeed("PASSCONTROL_PQ_ROOT_SEED", "Archive seal creation cancelled."),
+  });
+  fs.writeFileSync(opts.out, JSON.stringify({ jws }) + "\n", { flag: "wx" });
+}
+
+async function verifyInstanceCertificate(rest, opts) {
+  const usage = "instance verify-cert <file> --root-thumbprint <thumbprint> --root-key <public-jwk-file> [--issuer <url>] [--use instance|checkpoint] [--emergency] [--at <unix-seconds>]";
+  const [, file] = rest;
+  if (rest.length !== 2 || !file ||
+      typeof opts.rootThumbprint !== "string" ||
+      Buffer.from(opts.rootThumbprint, "base64url").length !== 32 ||
+      Buffer.from(opts.rootThumbprint, "base64url").toString("base64url") !== opts.rootThumbprint ||
+      typeof opts.rootKey !== "string" || !opts.rootKey ||
+      (opts.issuer !== undefined && typeof opts.issuer !== "string") ||
+      (opts.use !== undefined && !isInstanceKeyUse(opts.use)) ||
+      (opts.at !== undefined && !/^\d+$/.test(String(opts.at))) ||
+      (opts.emergency !== undefined && (opts.emergency !== true || opts.use !== "instance")) ||
+      Object.keys(opts).some((key) => !["rootThumbprint", "rootKey", "issuer", "use", "emergency", "at"].includes(key))) {
+    return rootUsage(usage);
+  }
+  // Valid when? Now, unless the caller asks about another moment (an artifact's iat).
+  const at = opts.at === undefined ? Math.floor(Date.now() / 1000) : Number(opts.at);
+  if (!Number.isSafeInteger(at)) return rootUsage(usage);
+  const { normalizeAnchorIssuer, verifyInstanceCert } = await import("../cli/pq-root.mjs");
+  const issuer = opts.issuer === undefined ? undefined : normalizeAnchorIssuer(opts.issuer);
+  if (issuer === null) return rootUsage(usage);
+  let rootKey;
+  try {
+    rootKey = JSON.parse(fs.readFileSync(opts.rootKey, "utf8"));
+  } catch {
+    throw new Error("Could not read the instance root public JWK file as JSON.");
+  }
+  let cert;
+  try {
+    cert = fs.readFileSync(file, "utf8").trim();
+  } catch {
+    throw new Error("Could not read the certificate file.");
+  }
+  const result = verifyInstanceCert(cert, { rootKey, rootThumbprint: opts.rootThumbprint, issuer, use: opts.use, at, emergency: opts.emergency === true });
+  if (!result.ok) {
+    fail(`Certificate is invalid. ${result.reason}`);
+    process.exitCode = 1;
+    return;
+  }
+  ok("Certificate is valid.");
+  step(`Issuer: ${result.claims.iss}`);
+  step(`Use: ${result.claims.use}`);
+  step(`Public thumbprint: ${result.claims.kid}`);
+}
+
+async function instanceCommand(rest, opts) {
+  const [action, file] = rest;
+  if (action === "seal-archive") return sealArchive(rest, opts);
+  if (action === "certify") return certifyInstance(rest, opts);
+  if (action === "verify-cert") return verifyInstanceCertificate(rest, opts);
+  if (action === "anchor") {
+    const usage = "instance anchor --issuer <url> [--out <file>] [--check-issuer]";
+    if (rest.length !== 1 || typeof opts.issuer !== "string" ||
+        (opts.out !== undefined && (typeof opts.out !== "string" || !opts.out)) ||
+        (opts.checkIssuer !== undefined && opts.checkIssuer !== true) ||
+        Object.keys(opts).some((key) => !["issuer", "out", "checkIssuer"].includes(key))) {
+      return rootUsage(usage);
+    }
+    const { createAnchor, normalizeAnchorIssuer, verifyAnchor } = await import("../cli/pq-root.mjs");
+    const issuer = normalizeAnchorIssuer(opts.issuer);
+    if (!issuer) return rootUsage(usage);
+    const anchor = createAnchor({
+      issuer,
+      rootSeed: await anchorSeed("PASSCONTROL_PQ_ROOT_SEED"),
+      ed25519Seed: await anchorSeed("INSTANCE_SIGNING_KEY"),
+    });
+    // Self-check of what we just signed; the issuer binding is --check-issuer's job.
+    const result = verifyAnchor(anchor, { offline: true });
+    if (!result.ok) throw new Error(`Could not verify the generated anchor. ${result.reason}`);
+    if (opts.checkIssuer) {
+      const { ok: published } = await checkIssuerPublishesKey({
+        issuer,
+        kid: result.claims.ed25519_kid,
+        // An anchor issuer may include a URL path before the JWKS suffix.
+        fetch: (_url, init) => fetch(issuer + JWKS_PATH, init),
+      });
+      if (!published) throw new Error("Could not confirm that the issuer's JWKS publishes this Ed25519 key ID.");
+    }
+    const json = `${JSON.stringify(anchor, null, 2)}\n`;
+    if (opts.out) {
+      try {
+        fs.writeFileSync(opts.out, json);
+      } catch {
+        throw new Error("Could not write the anchor to the output file.");
+      }
+    } else {
+      process.stdout.write(json);
+    }
+    return;
+  }
+
+  if (action !== "verify-anchor" || rest.length !== 2 || !file ||
+      (opts.jwks !== undefined && (typeof opts.jwks !== "string" || !opts.jwks)) ||
+      (opts.offline !== undefined && opts.offline !== true) ||
+      (opts.offline && opts.jwks !== undefined) ||
+      Object.keys(opts).some((key) => key !== "jwks" && key !== "offline")) {
+    return rootUsage("instance verify-anchor <file> [--jwks <url-or-file> | --offline]");
+  }
+
+  const { verifyAnchor } = await import("../cli/pq-root.mjs");
+  let anchor;
+  try {
+    anchor = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    fail("Anchor is invalid. The anchor file could not be read as JSON.");
+    process.exitCode = 1;
+    return;
+  }
+
+  if (opts.offline) {
+    const result = verifyAnchor(anchor, { offline: true });
+    if (!result.ok) {
+      fail(`Anchor is invalid. ${result.reason}`);
+      process.exitCode = 1;
+      return;
+    }
+    step("Both signatures verify and the anchor is internally consistent.");
+    step(`This does not prove ${result.claims.iss} made it: anyone can make a consistent anchor naming any issuer.`);
+    step("Run without --offline to check it against the issuer's published keys.");
+    return;
+  }
+
+  // Default: the key list comes from the issuer the anchor names, unless the
+  // caller supplies one (a saved copy for an offline audit, say).
+  const claimed = verifyAnchor(anchor, { offline: true });
+  if (!claimed.ok) {
+    fail(`Anchor is invalid. ${claimed.reason}`);
+    process.exitCode = 1;
+    return;
+  }
+  const source = opts.jwks ?? claimed.claims.iss + JWKS_PATH;
+  const localIssuer = loopbackInstanceOrigin(claimed.claims.iss);
+  const localJwks = localIssuer !== null && source === localIssuer + JWKS_PATH;
+  let jwks;
+  try {
+    if (/^http:\/\//i.test(source) && !localJwks) {
+      fail("Anchor is invalid. Use an HTTPS JWKS URL or the loopback issuer’s own JWKS endpoint.");
+      process.exitCode = 1;
+      return;
+    }
+    if (localJwks || /^https:\/\//i.test(source)) {
+      const response = await fetch(source, { redirect: "error" });
+      if (!response.ok) throw new Error("JWKS request failed.");
+      jwks = await response.json();
+    } else {
+      jwks = JSON.parse(fs.readFileSync(source, "utf8"));
+    }
+  } catch {
+    fail(`Anchor is invalid. Could not read the issuer's key list from ${source}.`);
+    process.exitCode = 1;
+    return;
+  }
+  const result = verifyAnchor(anchor, { jwks });
+  if (!result.ok) {
+    fail(`Anchor is invalid. ${result.reason}`);
+    process.exitCode = 1;
+    return;
+  }
+  ok("Anchor is valid. Both signatures verify.");
+  step(`The Ed25519 key is the one published at ${source}, so ${result.claims.iss} made this anchor.`);
+}
+
 function passportFileForMigration() {
   if (operatorEnv("PASSPORT_SECRET") !== undefined) {
     throw new Error(
@@ -3931,6 +4468,29 @@ function passportFileForMigration() {
   return { path: source.path, secret };
 }
 
+async function checkpointsCommand(rest, opts) {
+  if (rest.length !== 1 || rest[0] !== "build") {
+    throw new Error("Usage: passcontrol checkpoints build --issuer <origin> [--json]");
+  }
+  const rawIssuer = opts.issuer ?? operatorEnv("PASSCONTROL_ISSUER");
+  const issuer = bareGatewayOrigin(rawIssuer, "--issuer");
+  if (issuer.startsWith("http://") && !loopbackInstanceOrigin(rawIssuer)) {
+    throw new Error("--issuer must use an exact HTTP loopback origin.");
+  }
+  const response = await fetch(new URL("/api/checkpoints/build", issuer), {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!response.ok) throw new Error(`Checkpoint build failed (HTTP ${response.status}).`);
+  const { sealed } = await response.json();
+  if (sealed !== null && (!Number.isSafeInteger(sealed) || sealed < 0)) {
+    throw new Error("Invalid checkpoint build response.");
+  }
+  if (opts.json) console.log(JSON.stringify({ sealed }));
+  else console.log(sealed === null ? "No checkpoint sealed." : `Sealed checkpoint ${sealed}.`);
+}
+
 async function keyCommand(rest, opts = {}) {
   const subcommand = rest[0] ?? "status";
   if (subcommand === "status") {
@@ -3938,6 +4498,7 @@ async function keyCommand(rest, opts = {}) {
     assertConfigLoaded();
     const storage = config.passportStorage;
     console.log(formatLabel("Key storage", storage.message, 14));
+    console.log(formatLabel("Strict mode", config.passportKeyStrict ? "on" : "off", 14));
     if (storage.fallback) warn("The OS credential store was not used; this process is using the tier 0 file key.");
     return;
   }
@@ -3946,7 +4507,7 @@ async function keyCommand(rest, opts = {}) {
     throw new Error(`Usage: ${cliCommand("key status")}\n       ${cliCommand("key migrate")}`);
   }
   if (opts.to && opts.to !== "keychain" && opts.to !== "os") {
-    throw new Error("--to supports only `keychain` (the operating system credential store).");
+    throw new Error("--to supports `os` and `keychain` (the operating system credential store).");
   }
   assertConfigLoaded();
   if (config.passportStorageMarker === PASSPORT_KEY_STORAGE_OS) {
@@ -3973,10 +4534,6 @@ async function keyCommand(rest, opts = {}) {
   step(`Removed PASSPORT_SECRET from ${file.path} only after verified readback.`);
 }
 
-function isEncodedEd25519Key(value) {
-  return /^[A-Za-z0-9_-]{43}$/u.test(value) && fromB64url(value).length === 32;
-}
-
 async function passportCommand(rest, opts = {}) {
   const subcommand = rest[0];
   if (subcommand !== "import" || rest.length !== 1) {
@@ -3995,14 +4552,10 @@ async function passportCommand(rest, opts = {}) {
 
   const gateway = bareGatewayOrigin(opts.gateway, "--gateway");
   const passportId = opts.id.trim();
-  if (!isEncodedEd25519Key(passportId)) {
-    // Same hint as --gateway above, because it is the same operator on the same
-    // line: cmd.exe hands both flags their quotes. The id at least refuses a
-    // quoted value rather than storing one — base64url has no quote character —
-    // so this only ever needed the explanation, never a repair.
-    throw new Error(
-      `--id must be a 32-byte Ed25519 public key encoded as unpadded base64url.${shellQuotingHint(passportId)}`
-    );
+  try {
+    requirePqPassportId(passportId);
+  } catch (error) {
+    throw new Error(error.message + shellQuotingHint(passportId));
   }
 
   const project = config.sources.find((source) =>
@@ -4024,13 +4577,7 @@ async function passportCommand(rest, opts = {}) {
   }
 
   const secret = await readHiddenLine("Paste the Passport secret (input hidden): ");
-  if (!isEncodedEd25519Key(secret)) {
-    throw new Error("Passport secret must be a 32-byte Ed25519 private key encoded as unpadded base64url.");
-  }
-  const derived = b64url(ed25519.getPublicKey(fromB64url(secret)));
-  if (derived !== passportId) {
-    throw new Error("Passport secret does not match the supplied Passport ID. Nothing was stored.");
-  }
+  validatePassportRoot(passportId, secret);
 
   // The write/readback/commit sequence and its rollbacks live in
   // importPassportKey, which is where they can be tested: nothing in this file
@@ -4054,6 +4601,7 @@ async function passportCommand(rest, opts = {}) {
   // `error.message` and nothing else, so a bare `cause` would never be seen.
   if (!result.ok) throw new Error(result.message, { cause: result.cause });
   if (result.warning) warn(result.warning);
+  await forgetCachedPassport(gateway, passportId);
 
   ok(result.message);
   step(`Global gateway: ${gateway}`);
@@ -4248,7 +4796,6 @@ async function importCommand(rest = [], opts = {}) {
 }
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PASSPORT_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
 async function reattachImportedPassports(report, fileKeys) {
   if (!Array.isArray(report.passports_to_reattach)) return { entries: undefined, results: [] };
@@ -4263,12 +4810,18 @@ async function reattachImportedPassports(report, fileKeys) {
   let account;
   for (const entry of entries) {
     if (typeof entry.id !== "string" || !UUID_SHAPE.test(entry.id) ||
-        typeof entry.passport_pubkey !== "string" || !PASSPORT_SHAPE.test(entry.passport_pubkey)) {
+        typeof entry.passport_pubkey !== "string") {
       results.push({ attached: false, code: "invalid_entry" });
       continue;
     }
     if (!fileKeys.has(entry.passport_pubkey)) {
       results.push({ attached: false, code: "not_in_file" });
+      continue;
+    }
+    try {
+      requirePqPassportId(entry.passport_pubkey);
+    } catch (error) {
+      results.push({ attached: false, code: error.status === 426 ? "passport_algorithm_retired" : "invalid_entry" });
       continue;
     }
     let secret = "";
@@ -4283,12 +4836,9 @@ async function reattachImportedPassports(report, fileKeys) {
       results.push({ attached: false, code: "key_unavailable" });
       continue;
     }
-    let privateKey;
     try {
-      privateKey = fromB64url(secret);
-      if (b64url(ed25519.getPublicKey(privateKey)) !== entry.passport_pubkey) throw new Error();
+      validatePassportRoot(entry.passport_pubkey, secret);
     } catch {
-      privateKey?.fill?.(0);
       results.push({ attached: false, code: "local_key_invalid" });
       continue;
     }
@@ -4299,7 +4849,7 @@ async function reattachImportedPassports(report, fileKeys) {
         results.push({ attached: false, code: "account_unreadable" });
         continue;
       }
-      const passportProof = signPassportProof(userId, entry.passport_pubkey, privateKey, requireControlGateway(config));
+      const passportProof = signPassportProof(userId, entry.passport_pubkey, secret, requireControlGateway(config));
       await api("POST", `/agents/${encodeURIComponent(entry.id)}/passport`, {
         passportPubkey: entry.passport_pubkey,
         passportProof,
@@ -4311,8 +4861,6 @@ async function reattachImportedPassports(report, fileKeys) {
       const code = typeof error?.code === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(error.code)
         ? error.code : "attach_failed";
       results.push({ attached: false, code });
-    } finally {
-      privateKey.fill(0);
     }
   }
   return { entries, results };
@@ -4788,6 +5336,15 @@ async function main(argv = process.argv.slice(2), runtime = {}) {
     process.exit(await runWatch({ port: sidecarPort(opts), sidecarKey: sidecarKeyForPort(sidecarPort(opts)) }));
   }
 
+  // These ceremonies can run offline and write artifacts directly to stdout.
+  if (!opts.help && !opts.version) {
+    if (command === "keygen" && commandRest[0] === "instance-pq") return keygenInstancePq(commandRest, opts);
+    if (command === "keygen" && commandRest[0] === "instance-root") return keygenInstanceRoot(commandRest, opts);
+    if (command === "keygen" && commandRest[0] === "instance-key") return keygenInstancePqKey(commandRest, opts);
+    if (command === "instance") return instanceCommand(commandRest, opts);
+    if (command === "checkpoints") return checkpointsCommand(commandRest, opts);
+  }
+
   // Started here and awaited at the very end, so the registry lookup overlaps
   // the command instead of being tacked onto the exit. On anything that touches
   // the network — which is most of this CLI — it costs nothing measurable, and
@@ -4849,6 +5406,11 @@ async function main(argv = process.argv.slice(2), runtime = {}) {
     case "doctor":
       await doctorCommand(opts);
       break;
+    case "selftest": {
+      const proof = await proveConfiguredPassport();
+      if (!proof.visa || (!proof.call && proof.reason !== "demo_unavailable")) process.exitCode = 1;
+      break;
+    }
     case "start":
       await startLocalCommand(opts);
       break;
@@ -4896,7 +5458,7 @@ async function main(argv = process.argv.slice(2), runtime = {}) {
       await sidecarCommand(commandRest, opts);
       break;
     case "mcp":
-      await mcpCommand();
+      await mcpCommand(opts);
       break;
     case "env":
       printAgentPreset(commandRest[0] || "generic", opts);

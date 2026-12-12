@@ -27,6 +27,7 @@
 // agent's own credential. The ledger at the gateway limits what that can launder (sticky
 // marks, the agent-wide exposure window, first custody wins, no decisions on the agent
 // plane), but a sidecar the agent has replaced reports whatever the agent wants.
+import { stripTrailingSlashes, suffixStart } from "./text-suffix.mjs";
 import { diffKeys, entryKeys, fileKey, memoryEntries, outsideMarks, requestMemorySections, withholdRequest } from "./memory-custody.mjs";
 import fs from "node:fs";
 import { custodySalt, scanMemory, workspaceRoot } from "./memory-inventory.mjs";
@@ -69,7 +70,8 @@ export function createMemoryCustody({ send, env = process.env, now = Date.now, s
     // path-like words of the command that exist on disk.
     if (typeof ti.command === "string") {
       for (const word of ti.command.split(/[\s;|&<>()]+/).slice(0, 64)) {
-        const w = word.replace(/^['"]+|['"]+$/g, "");
+        const unprefixed = word.replace(/^['"]+/, "");
+        const w = unprefixed.slice(0, suffixStart(unprefixed, `'"`));
         if (!w || w.startsWith("-") || !/[/.]/.test(w)) continue;
         const abs = w.startsWith("/") ? w : typeof input.cwd === "string" ? `${input.cwd}/${w}` : null;
         try {
@@ -85,7 +87,7 @@ export function createMemoryCustody({ send, env = process.env, now = Date.now, s
         touchedFiles.add(abs);
         if (touchedFiles.size > MAX_TOUCHED) touchedFiles.delete(touchedFiles.values().next().value);
       }
-      const dir = abs.replace(/\/+[^/]*$/, "") || "/";
+      const dir = stripTrailingSlashes(abs.slice(0, abs.lastIndexOf("/"))) || "/";
       if (touched.has(dir)) continue;
       touched.add(dir);
       if (touched.size > MAX_TOUCHED) touched.delete(touched.values().next().value);
@@ -391,7 +393,7 @@ export function createMemoryCustody({ send, env = process.env, now = Date.now, s
     const lines = new Set();
     const clean = new Set();
     for (const { scanned, pending } of roots.values()) {
-      for (const f of scanned.files) for (const e of f.entries) for (const l of e.text.split("\n")) (pending?.has(e.key) ? lines : clean).add(l.replace(/[ \t]+$/, ""));
+      for (const f of scanned.files) for (const e of f.entries) for (const l of e.text.split("\n")) (pending?.has(e.key) ? lines : clean).add(l.slice(0, suffixStart(l, " \t")));
     }
     const nonblank = [...lines].filter((l) => !/^[ \t]*$/.test(l));
     // Short or shared lines are ambiguous in ordinary tool output: do not cut them.

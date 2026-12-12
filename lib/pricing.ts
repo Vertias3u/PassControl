@@ -214,9 +214,9 @@ const PRICES: Price[] = [
   // GPT-6.1 Sol: cached reads at 5% of input (its model page), not 10%.
   ...tiered("openai", "gpt-6.1-sol", [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]),
   ...tiered("openai", "gpt-6-luna", [0.1, 0.01, 0.125, 0.5], [0.2, 0.02, 0.25, 0.75]),
-  // GPT-5.6 Sol is promotional "until November 30, 2026" (model page and pricing page,
-  // re-read 2026-11-15 and 2026-11-27: rates unchanged; the post-promotion price is not published).
-  ...tiered("openai", "gpt-5.6-sol", [4, 0.4, 5, 20], [8, 0.8, 10, 30]),
+  // GPT-5.6 Sol: the promotion ("until November 30, 2026") ended; Standard Short and Long
+  // rows re-read 2026-12-05 are back at the pre-promotion $5/$30 and $10/$45.
+  ...tiered("openai", "gpt-5.6-sol", [5, 0.5, 6.25, 30], [10, 1, 12.5, 45]),
   ...tiered("openai", "gpt-5.6-terra", [2, 0.2, 2.5, 12], [4, 0.4, 5, 18]),
   ...tiered("openai", "gpt-5.6-luna", [0.2, 0.02, 0.25, 1.2], [0.4, 0.04, 0.5, 1.8]),
   // The pricing page gives Cyber no long-context column; its model page prices >272K

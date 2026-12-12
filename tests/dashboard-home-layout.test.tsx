@@ -22,7 +22,7 @@ vi.mock("@/app/dashboard/actions-client", () => ({
   updateAgentBudgets: vi.fn(),
   updateAgentScopes: vi.fn(),
 }));
-vi.mock("@/components/KeyImportOnramp", () => ({ KeyImportOnramp: () => null }));
+vi.mock("@/components/ProviderKeyOnramp", () => ({ ProviderKeyOnramp: () => null }));
 vi.mock("@/components/PassportIssuanceModal", () => ({ PassportIssuanceModal: () => null }));
 vi.mock("@/components/DirectAgentConnect", () => ({ DirectAgentConnect: () => null }));
 

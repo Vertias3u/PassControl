@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519';
 import { passportProofMessage, verifyPassportProof } from '@/lib/auth/passport-proof';
 const privateKey = new Uint8Array(32).fill(1);
@@ -16,11 +16,58 @@ describe('passport ownership proof', () => {
   it('refuses a corrupted signature', () => expect(verifyPassportProof('u1', key, (proof[0] === 'a' ? 'b' : 'a') + proof.slice(1), G)).toBe(false));
 });
 
-// @ts-expect-error — the CLI ships plain ESM.
 import { signPassportProof } from '../cli/passport-proof.mjs';
-it('the CLI signer produces a proof the server verifies, bound to the returned account', () => {
-  const signed = signPassportProof('u1',key,privateKey,G);
-  expect(verifyPassportProof('u1',key,signed,G)).toBe(true);
-  expect(verifyPassportProof('u2',key,signed,G)).toBe(false);
-  expect(() => signPassportProof(undefined,key,privateKey,G)).toThrow('account id');
+it('the CLI requires an account and refuses a retired passport before signing', () => {
+  expect(() => signPassportProof(undefined as never, key, privateKey as never, G)).toThrow('account id');
+  expect(() => signPassportProof('u1', key, privateKey as never, G)).toThrow(/Ed25519 passports are retired/);
+});
+
+it.each([
+  ['identity', 'AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
+  ['all zero', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
+  ['non-point', 'AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
+])('rejects the %s passport before signature verification', (_, passport) => {
+  const verify = vi.spyOn(ed25519, 'verify');
+  try {
+    expect(verifyPassportProof('u1', passport, proof, G)).toBe(false);
+    expect(verify).not.toHaveBeenCalled();
+  } finally {
+    verify.mockRestore();
+  }
+});
+
+import { ROOT_ALG, deriveKeyPair, formatPassportId, sign } from '@/lib/crypto/pq';
+import { bytesToBase64url } from '@/lib/encoding';
+import { validateAgentInput } from '@/lib/validate';
+
+it('validates a PQ passport and verifies its account- and origin-bound SLH-DSA ownership proof', () => {
+  const root = deriveKeyPair(ROOT_ALG, new Uint8Array(48).fill(17));
+  const passport = formatPassportId(root.alg, root.publicKey);
+  const proof = bytesToBase64url(sign(root.alg, root, passportProofMessage('u1', passport, G)));
+  expect(validateAgentInput({ name: 'PQ agent', passportPubkey: passport, scopes: [] }).passportPubkey).toBe(passport);
+  expect(verifyPassportProof('u1', passport, proof, G)).toBe(true);
+  for (const [user, audience, signature] of [['u2', G, proof], ['u1', 'https://other.example', proof], ['u1', G, proof + '=']] as const) {
+    expect(verifyPassportProof(user, passport, signature, audience)).toBe(false);
+  }
+}, 30_000);
+
+it.each(['', 'pc_slh1_'])('signs a post-quantum ownership proof with root secret label %j', (label) => {
+  const seed = new Uint8Array(48).fill(18);
+  const root = deriveKeyPair(ROOT_ALG, seed);
+  const passport = formatPassportId(root.alg, root.publicKey);
+  const proof = signPassportProof('u1', passport, label + bytesToBase64url(seed), G);
+  expect(verifyPassportProof('u1', passport, proof, G)).toBe(true);
+  expect(verifyPassportProof('u2', passport, proof, G)).toBe(false);
+}, 30_000);
+
+it("refuses a legacy registration proof in the emergency", () => {
+  const identity = ed25519.getPublicKey(new Uint8Array(32).fill(5));
+  const passport = Buffer.from(identity).toString("base64url");
+  const issuer = "https://gateway.example";
+  const signed = Buffer.from(ed25519.sign(passportProofMessage("account", passport, issuer), new Uint8Array(32).fill(5))).toString("base64url");
+  expect(verifyPassportProof("account", passport, signed, issuer)).toBe(true);
+  vi.stubEnv("LATTICE_SIGNATURES", "refuse");
+  try {
+    expect(verifyPassportProof("account", passport, signed, issuer)).toBe(false);
+  } finally { vi.unstubAllEnvs(); }
 });

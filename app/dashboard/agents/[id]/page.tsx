@@ -11,7 +11,9 @@ import { visaTtlSeconds } from "@/lib/auth/visa";
 import { DecisionTracePanel } from "./DecisionTracePanel";
 import { PolicyShadowPanel } from "@/components/PolicyShadowPanel";
 import { SenderProofPanel } from "@/components/SenderProofPanel";
-import { PassportLifecycle } from "@/components/PassportLifecycle";
+import { KeyImportOnramp } from "@/components/KeyImportOnramp";
+import { parsePassportId } from "@/lib/crypto/registry";
+import { PassportLifecycle, type BoardingPassRow } from "@/components/PassportLifecycle";
 import { BreakGlassPanel } from "@/components/BreakGlassPanel";
 import { ChevronDown } from "lucide-react";
 import { DashboardShell } from "@/components/dashboard/DashboardShell";
@@ -220,6 +222,17 @@ export default async function AgentPassportPage({
   const sourceSignals = passport.agent.passportId
     ? await loadPassportSourceSignals(passport.agent.id)
     : [];
+  let boardingPasses: BoardingPassRow[] | null = [];
+  if (parsePassportId(passport.agent.passportId)?.alg === "SLH-DSA-SHA2-128s") {
+    const { data, error } = await db.from("agent_passes")
+      .select("pid,created_at,exp,pass_revocations(revoked_at)")
+      .eq("user_id", user.id).eq("agent_id", id)
+      .order("created_at", { ascending: false }).order("pid").limit(50);
+    boardingPasses = error ? null : (data ?? []).map(({ pass_revocations, ...pass }) => ({
+      ...pass, revoked_at: (Array.isArray(pass_revocations) ? pass_revocations[0] : pass_revocations)?.revoked_at ?? null,
+    }));
+  }
+
   // Passport agents only. A Direct Agent Key is a bearer credential with no
   // private key to keep anywhere, so a custody panel on one is a category error.
   const declaredKeyStorage = passport.agent.passportId
@@ -644,8 +657,10 @@ export default async function AgentPassportPage({
                   previousPassportId={passport.agent.previousPassportId}
                   previousValidUntil={passport.agent.previousValidUntil}
                   currentPassportId={passport.agent.passportId}
+                  passes={boardingPasses}
                   visaTtlSeconds={visaTtlSeconds()}
                 />
+                <KeyImportOnramp passportId={passport.agent.passportId} />
               </div>
             ) : null}
             <div id="agent-sender-proof" className="scroll-mt-40">

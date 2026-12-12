@@ -103,16 +103,6 @@
       "reason": "Exact property has named product-owner acceptance below; re-evaluate for 2.0. No runtime skip is authorized."
     },
     {
-      "file": "tests/audit-c-review.test.ts",
-      "kind": "early-return",
-      "line": 374,
-      "code": "if (req.url === \"/api/auth/challenge\") { res.setHeader(\"content-type\", \"application/json\"); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "C-03 a local caller with no secret of its own cannot spend through the sidecar",
-      "fingerprint": "ccb1aa80ebf11786e447e8009ec9514593be412965d925f7c00d06366c4c65ef",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
       "file": "tests/beta-feedback-open.db.test.ts",
       "kind": "skip",
       "line": 39,
@@ -260,26 +250,6 @@
       "title": "",
       "scope": "end",
       "fingerprint": "372a0c564aaf4c4a472e64f1ffafcc39a240eb97ebb7b35d5383e0718c66caaa",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "tests/cli-profiles.test.ts",
-      "kind": "early-return",
-      "line": 41,
-      "code": "if (req.url === \"/api/auth/challenge\") { const payload = JSON.parse(Buffer.from(JSON.parse(body).payload, \"base64url\").toString()); challenges.push(payload.passport_id); res.end(JSON.stringify({ visa: `visa-for-${payload.passport_id}`, expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "end",
-      "fingerprint": "22184835d2a54f1ca7d798c3bc947573b46528970ff120a7469f8b7e27aabe24",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "tests/cli-sidecar-journal.test.ts",
-      "kind": "early-return",
-      "line": 56,
-      "code": "if (req.url === \"/api/auth/challenge\") { res.setHeader(\"content-type\", \"application/json\"); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "",
-      "fingerprint": "93a1d7bd0dc7fa8a54d89ea283b313848ce90e4a90c6aa6f282464d9b505d4cf",
       "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
     },
     {
@@ -923,6 +893,36 @@
       "reason": "Platform selector inventoried for local use only. Every skipped case fails CI/release; no platform exemption is granted."
     },
     {
+      "file": "tests/pq-core-crosscheck.test.ts",
+      "kind": "skipIf",
+      "line": 6,
+      "code": "it.skipIf(Number(process.versions.node.split(\".\")[0]) < 26 || process.env.PQ_CROSSCHECK === \"off\") cross-checks both PQ algorithms and SPKI with OpenSSL",
+      "title": "cross-checks both PQ algorithms and SPKI with OpenSSL",
+      "scope": "cross-checks both PQ algorithms and SPKI with OpenSSL",
+      "fingerprint": "c3bd06cb2d47c9f3045351c605ef44e4c68afdb78fdb67e8ce45013d049398a2",
+      "reason": "The OpenSSL interoperability check targets Node 26 and honors the explicit local PQ_CROSSCHECK opt-out. Strict CI and release runs still reject runtime skips."
+    },
+    {
+      "file": "tests/pq-instance-cert.test.ts",
+      "kind": "skipIf",
+      "line": 179,
+      "code": "it.skipIf(Number(process.versions.node.split(\".\")[0]) < 26 || process.env.PQ_CROSSCHECK === \"off\") cross-checks the certificate and operational signatures with OpenSSL",
+      "title": "cross-checks the certificate and operational signatures with OpenSSL",
+      "scope": "PQ instance certificates > cross-checks the certificate and operational signatures with OpenSSL",
+      "fingerprint": "be741a5a3d51dcfa2a7644684a74253725de22f45acafa1522704164f1099bec",
+      "reason": "The OpenSSL interoperability check targets Node 26 and honors the explicit local PQ_CROSSCHECK opt-out. Strict CI and release runs still reject runtime skips."
+    },
+    {
+      "file": "tests/pq-root-anchor.test.ts",
+      "kind": "skipIf",
+      "line": 161,
+      "code": "it.skipIf(process.env.PQ_CROSSCHECK === \"off\") cross-checks pure SLH-DSA with OpenSSL in both directions",
+      "title": "cross-checks pure SLH-DSA with OpenSSL in both directions",
+      "scope": "PQ instance root and anchor > cross-checks pure SLH-DSA with OpenSSL in both directions",
+      "fingerprint": "034e1eb92155a9275c51186797015d361e13b9a552eb35e157cafa580178e304",
+      "reason": "Explicit local opt-out for runtimes without OpenSSL SLH-DSA support. The test runs by default and CI/release still rejects runtime skips."
+    },
+    {
       "file": "tests/proxy-cache-tokens.test.ts",
       "kind": "early-return",
       "line": 246,
@@ -1285,16 +1285,6 @@
     {
       "file": "cli/__tests__/client-events-upload.test.mjs",
       "kind": "early-return",
-      "line": 387,
-      "code": "if (req.url === \"/api/auth/challenge\") { res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "sidecarWithGateway > end",
-      "fingerprint": "bf8f606b7614f1ca090f6d7a0b48510ee688892db558cea76a476838c8e8cc7c",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "cli/__tests__/client-events-upload.test.mjs",
-      "kind": "early-return",
       "line": 393,
       "code": "if (req.url === CLIENT_EVENTS_PATH) { uploads.push({ method: req.method, headers: req.headers, raw: Buffer.concat(chunks).toString(\"utf8\") }); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ accepted: 1, rejected: 0 })); return; }",
       "title": "",
@@ -1360,66 +1350,6 @@
       "title": "",
       "scope": "connect > connect",
       "fingerprint": "cafcec0c5ae69838d10e459dc08d6094a604971373fc40afa9206957a529b84f",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "cli/__tests__/sidecar-connect.test.mjs",
-      "kind": "early-return",
-      "line": 123,
-      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "",
-      "fingerprint": "b59d8daaf498f3f287979a0e94f36e483364fda6aab2931379ac7d4fb1febe87",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "cli/__tests__/sidecar.test.mjs",
-      "kind": "early-return",
-      "line": 43,
-      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "",
-      "fingerprint": "b59d8daaf498f3f287979a0e94f36e483364fda6aab2931379ac7d4fb1febe87",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "cli/__tests__/sidecar.test.mjs",
-      "kind": "early-return",
-      "line": 164,
-      "code": "if (req.url === \"/api/auth/challenge\") { res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "service URLs in responses (any-API) > hands a 307 to the agent without sending credentials or body to its target > request",
-      "fingerprint": "510bfb45bcef54241b30606e60ed272ee435ea3a41f97decd0270c38f5d09f43",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "cli/__tests__/sidecar.test.mjs",
-      "kind": "early-return",
-      "line": 194,
-      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "service URLs in responses (any-API) > rewrites a gateway Link and Location to the sidecar, and leaves other hosts alone",
-      "fingerprint": "390494f69bbfb5a3257ba2c86d2f005f24c68e677ca6c725536ac2585bedb4e9",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "cli/__tests__/subscription-gate.test.mjs",
-      "kind": "early-return",
-      "line": 382,
-      "code": "if (req.url === \"/api/auth/challenge\") { setTimeout(() => { res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); }, challengeDelayMs); return; }",
-      "title": "",
-      "scope": "sidecarWithSelf > end",
-      "fingerprint": "32f7c7f339209e8e247a307ec91963d86ac57c0b9edc5683294ff7b002b45aaf",
-      "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
-    },
-    {
-      "file": "cli/__tests__/watch-feed.test.mjs",
-      "kind": "early-return",
-      "line": 40,
-      "code": "if (req.url === \"/api/auth/challenge\") { req.resume(); res.writeHead(200, { \"content-type\": \"application/json\" }); res.end(JSON.stringify({ visa: \"fake.visa.token\", expires_in: 300 })); return; }",
-      "title": "",
-      "scope": "startGateway",
-      "fingerprint": "75d6731d0228f9b39d6b17db088c2cb7bfe4f7c43eab7df4b390aebfe8febbd0",
       "reason": "Reviewed fixture/helper control flow (stream end, mock response, UI traversal, or platform branch with assertions). No missing-service exemption."
     },
     {
@@ -1501,6 +1431,226 @@
       "scope": "tool rules against real Git global option arity",
       "fingerprint": "48b7bdf4f73cfb16f7adafa679f0c5cac996a23f71f50aa32bdb1e880f49eccc",
       "reason": "Owner-requested environment skip only if git --version spawn returns ENOENT. Missing/broken manual, timeouts, and all other failures fail. Discovers every global from local git help git; push probes always end in push -h with transports disabled. CI/release reporter still rejects runtime skips."
+    },
+    {
+      "file": "cli/__tests__/client-events-upload.test.mjs",
+      "kind": "early-return",
+      "line": 379,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "sidecarWithGateway",
+      "fingerprint": "a872f0cd4d256783f35231f6bd3b55b9381f499b43049cfc9577179522866a88",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/codex-hooks.test.mjs",
+      "kind": "early-return",
+      "line": 326,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "runCodexHook through the real sidecar > sidecarWithSelf",
+      "fingerprint": "ac631e6a18406cf5e9d1a6a9108b202b204db95bb2a34b7c36f60ec897dacc86",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/otlp-logs.test.mjs",
+      "kind": "early-return",
+      "line": 139,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "startSidecar",
+      "fingerprint": "c97381582c278cb9ee362e1c9523c81bc13df45c5a326ca1219a09d364b272a9",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/pq-commands.test.mjs",
+      "kind": "skipIf",
+      "line": 122,
+      "code": "describe.skipIf(tty && !ttyAvailable)",
+      "title": "",
+      "scope": "",
+      "fingerprint": "cab73dea3f99691e5362d37a39f855fa8569e142ff229ac0855fccbdff707cf8",
+      "reason": "These cases require an actual PTY. The piped cases still run when the OS or sandbox cannot allocate one."
+    },
+    {
+      "file": "cli/__tests__/pq-commands.test.mjs",
+      "kind": "skipIf",
+      "line": 136,
+      "code": "it.skipIf(!unixStore)",
+      "title": "",
+      "scope": "passport import handles %s credentials",
+      "fingerprint": "9658c145cd6e125d2a8f40e5b80e33de9a6765319627c2265d01fe44b762f4aa",
+      "reason": "This fixture emulates the macOS and Linux credential-store commands. Windows DPAPI has separate storage coverage."
+    },
+    {
+      "file": "cli/__tests__/pq-commands.test.mjs",
+      "kind": "skipIf",
+      "line": 194,
+      "code": "it.skipIf(!unixStore) agent create reveals one labelled root or stores it in the OS credential store",
+      "title": "agent create reveals one labelled root or stores it in the OS credential store",
+      "scope": "agent create reveals one labelled root or stores it in the OS credential store",
+      "fingerprint": "6009c64a28330aebc75141c7d18617c7bdc82217be3cda758d017cca2958132c",
+      "reason": "This fixture emulates the macOS and Linux credential-store commands. Windows DPAPI has separate storage coverage."
+    },
+    {
+      "file": "cli/__tests__/sidecar-connect.test.mjs",
+      "kind": "early-return",
+      "line": 117,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "",
+      "fingerprint": "9832be8ba05cf579bf8dc39cf878f6beb526bc980d63f7bb4b554ade6f582cde",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/sidecar.test.mjs",
+      "kind": "early-return",
+      "line": 41,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "",
+      "fingerprint": "9832be8ba05cf579bf8dc39cf878f6beb526bc980d63f7bb4b554ade6f582cde",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/sidecar.test.mjs",
+      "kind": "early-return",
+      "line": 159,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "service URLs in responses (any-API) > hands a 307 to the agent without sending credentials or body to its target > request",
+      "fingerprint": "275f8ed57cc2d7adb735183b97a4dd93a74a205295aa74d5f002c40558a68d0b",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/sidecar.test.mjs",
+      "kind": "early-return",
+      "line": 186,
+      "code": "if (serviceAuth(req, res)) return;",
+      "title": "",
+      "scope": "service URLs in responses (any-API) > rewrites a gateway Link and Location to the sidecar, and leaves other hosts alone",
+      "fingerprint": "6e4973706dfd895b0e6b937791b3be77af62add07d6ae0327d82aa7cadc8e32b",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/subscription-gate.test.mjs",
+      "kind": "early-return",
+      "line": 377,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "sidecarWithSelf",
+      "fingerprint": "c32e1df17ae9e1d6d26cc5310c0c1829e890cb92039a25aec9492a3ee7a00816",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/usage-window.test.mjs",
+      "kind": "early-return",
+      "line": 72,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "startSidecar",
+      "fingerprint": "c97381582c278cb9ee362e1c9523c81bc13df45c5a326ca1219a09d364b272a9",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/watch-feed.test.mjs",
+      "kind": "early-return",
+      "line": 36,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "startGateway",
+      "fingerprint": "0ac74e45d51038a5090ba542921a5959478a02d67ecc4d24963819f02970d5e1",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/watch-pty.test.mjs",
+      "kind": "early-return",
+      "line": 94,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "passcontrol watch under a real pty > fills live, shows a refusal's reason, survives a resize, and Ctrl-C leaves the terminal sane",
+      "fingerprint": "738ea34480a6ef9b433624b87eb14627f18725bb8195f50211d57ac9cc92d85f",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "tests/audit-c-review.test.ts",
+      "kind": "early-return",
+      "line": 103,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "C-01 what `passcontrol login` leaves in the project cannot lift a stop",
+      "fingerprint": "667f50b1d2274ffd10d030135e23e5d838a00012ba9de703e17744e6f7ca89c8",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "tests/audit-c-review.test.ts",
+      "kind": "early-return",
+      "line": 373,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "C-03 a local caller with no secret of its own cannot spend through the sidecar",
+      "fingerprint": "dc25100ce5e1a7488597675189cac231b625683ac70b50078e1b8150a40838e5",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "tests/cli-login.test.ts",
+      "kind": "early-return",
+      "line": 131,
+      "code": "if (auth(req, res, body)) return;",
+      "title": "",
+      "scope": "stubGateway > end",
+      "fingerprint": "42d36cc39cef3b177370c9acbd3509b6570394f23e3e08ab7fb06f3450afc8ff",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "tests/cli-profiles.test.ts",
+      "kind": "early-return",
+      "line": 51,
+      "code": "if (auth(req, res, body)) return;",
+      "title": "",
+      "scope": "end",
+      "fingerprint": "bde6ff1a2cc4d2e484d5902376272e2b3ea2f20805f01b16747f6a4ddd28a05d",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "tests/cli-sidecar-journal.test.ts",
+      "kind": "early-return",
+      "line": 54,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "",
+      "fingerprint": "9832be8ba05cf579bf8dc39cf878f6beb526bc980d63f7bb4b554ade6f582cde",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "tests/cli-sidecar-wait-gateway.test.ts",
+      "kind": "early-return",
+      "line": 50,
+      "code": "if (auth(req, res)) return;",
+      "title": "",
+      "scope": "gatewayOn",
+      "fingerprint": "991f2b67b9137f73740c03bbf526375db9a72a03c16dcd1277302bda01eb17f6",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "tests/passport-sdk-provider-integration.test.ts",
+      "kind": "early-return",
+      "line": 27,
+      "code": "if (auth(request, response, body)) return;",
+      "title": "",
+      "scope": "withGateway > end",
+      "fingerprint": "f035b0525db4d03f8601017c707be251756a5a161afb2162dbadd83b46c12ba6",
+      "reason": "The shared fake gateway has claimed the request and will send its verified pass registration or challenge response."
+    },
+    {
+      "file": "cli/__tests__/pq-commands.test.mjs",
+      "kind": "skipIf",
+      "line": 264,
+      "code": "it.skipIf(!ttyAvailable)",
+      "title": "",
+      "scope": "init accepts a %s passport and hides secret input",
+      "fingerprint": "a3b3db5ef93879a570b3d3678b9b8d1a1d4bf361a071e85f46ee6c775f7ee884",
+      "reason": "Init reads from a real TTY and disables echo for the password. The case requires PTY allocation."
     }
   ],
   "expectedFailures": [

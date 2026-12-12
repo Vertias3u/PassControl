@@ -3,7 +3,7 @@
 Claude Code's model calls go through PassControl's local sidecar. The sidecar holds the agent's
 passport and signs for every call. Claude Code itself never holds a provider key or a passport
 secret. Each call then passes the agent's scope, budget, policy and kill switch, and gets a
-signed receipt.
+signed receipt. For an API call, a missing receipt is not evidence either way: see the dashboard Activity call drawer's **Signed receipt → Not recorded** explanation (older rows, deployments without signing, or signing failures); subscription calls never carry a gateway receipt.
 
 ## Set it up
 
@@ -41,7 +41,11 @@ passcontrol watch                                           # each call as Claud
 What you get:
 - **One stop.** Before each prompt, before each tool, and before the next model call in a turn,
   Claude Code asks the sidecar. If the agent is suspended, the kill switch is on, or its owner
-  stopped this session, the turn ends with the reason. This works through Claude Code's hooks,
+  stopped this session, the turn ends with the reason once the cached state refreshes: agent
+  state is cached for up to 5 seconds and session state for up to 15 seconds. With the sidecar
+  running and gateway reachable, allow about 15 seconds for a subscription stop to reach the
+  hooks. Gateway calls are refused at once; calls already sent to a provider are not recalled.
+  This works through Claude Code's hooks,
   inside Claude Code. It is a guard rail for your own sessions, not a boundary against a client
   that skips them.
 - **Every call on the board.** Claude Code's own telemetry sends each model call to the sidecar,
@@ -151,8 +155,9 @@ passcontrol sidecar --profile claude-code     # serves port 8790
 This creates the agent "Claude Code @ <host>" once, scoped to `claude-*`, and keeps its passport
 in a private profile on this machine. Set its budget on its dashboard page. Running it again reuses that agent. With Codex set up the same way, `passcontrol
 sidecar --profiles claude-code,codex` runs both from one terminal. `passcontrol profile list`
-shows the profiles. Creating the agent needs the control-plane API key that `passcontrol login`
-saves.
+shows the profiles. Creating the agent is a write operation: `passcontrol login` saves only
+a read-only control key, so the CLI asks you to approve creation once in the browser.
+You can also pass a write key for that command through `PASSCONTROL_API_KEY`.
 
 ## Sessions and sub-agents
 

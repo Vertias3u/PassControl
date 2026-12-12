@@ -82,7 +82,7 @@ beforeAll(async () => {
     { receipt: receipt("r2", 1_791_000_001_000, "a1"), cost_microcents: 250, unpriced: false },
   ];
   const { claims, bundle } = buildSessionClaims({ issuer: origin, sealId: "seal-1", agentId: AGENT, sessionId: SES, src: "claude-code", rows });
-  sealed = { id: "seal-1", seal: signSessionSeal(claims)!, bundle };
+  sealed = { id: "seal-1", seal: (await signSessionSeal(claims))!, bundle };
 });
 
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
@@ -189,7 +189,7 @@ describe("passcontrol seal and sessions", () => {
     const saved = sealed;
     const rows = [{ receipt: receipt("r1", 1_791_000_000_000), cost_microcents: 250, unpriced: false }];
     const { claims, bundle } = buildSessionClaims({ issuer: "https://issuer.example", sealId: "seal-2", agentId: AGENT, sessionId: SES, src: "claude-code", rows });
-    sealed = { id: "seal-2", seal: signSessionSeal(claims)!, bundle };
+    sealed = { id: "seal-2", seal: (await signSessionSeal(claims))!, bundle };
     try {
       const r = await run(["seal", SES, "--agent", AGENT], env());
       expect(r.out).toContain("--issuer https://issuer.example");

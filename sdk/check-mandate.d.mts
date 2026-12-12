@@ -1,5 +1,7 @@
+import type { ArtifactPolicy } from "../cli/artifact-policy.mjs";
+
 /** A door supplies the operation it intends to perform; the verified token selects the mandate. */
-export interface CheckMandateOptions {
+export interface CheckMandateOptions extends ArtifactPolicy {
   act: 'read' | 'create' | 'buy' | 'send_message' | 'sign_up';
   amount?: { value: number; currency: string };
   commit: boolean;

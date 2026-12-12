@@ -4,7 +4,7 @@
  * A receipt proves ONE call happened. A statement commits to the whole SET of
  * calls in a window: a Merkle root over every receipt in it, the counts and cost
  * that set adds up to, and the digest of the previous statement in this tenant's
- * chain. Signed with the same instance Ed25519 key as receipts and the
+ * chain. Signed with the same instance key as receipts and the
  * revocation list, and published at no URL — see the exposure note below.
  *
  * WHAT THIS PROVES, EXACTLY. An outsider holding one statement and one receipt
@@ -29,6 +29,7 @@ import { bytesToBase64url, utf8ToBytes } from "@/lib/encoding";
 
 export const STATEMENT_FORMAT = "passcontrol.statement";
 export const STATEMENT_VERSION = 1;
+export const PQ_STATEMENT_VERSION = 2;
 
 /**
  * The JWS `typ`. One signing key covers receipts, revocation lists and
@@ -37,6 +38,9 @@ export const STATEMENT_VERSION = 1;
  * already provide, and it is asserted in both directions in the tests.
  */
 export const STATEMENT_TYP = "passcontrol-statement+jws";
+
+// Whole base64url prefix of '{"alg":"EdDSA",' as written by signCompactJws.
+export const LEGACY_STATEMENT_HEADER_PREFIX = "eyJhbGciOiJFZERTQSIs";
 
 /**
  * Per-agent subtotal inside a statement.

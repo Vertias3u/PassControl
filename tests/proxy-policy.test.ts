@@ -198,6 +198,7 @@ async function callProxy(
 }
 
 beforeEach(() => {
+  vi.stubEnv("PASSCONTROL_ISSUER", "");
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-07-27T10:00:00.000Z"));
 
@@ -1301,13 +1302,39 @@ describe("periodic spend limit (K1)", () => {
     verifyVisaMock.mockResolvedValueOnce(baseClaims);
     getCachedAgentPolicyMock.mockResolvedValueOnce(cached(DAILY));
     const res = await call();
+    const body = await res.json();
+    expect(JSON.stringify(body)).not.toContain("provider-key");
+    expect(body).toEqual({ error: "blocked_budget_period", message: "This call would exceed this agent's spending limit for this period; the owner can raise it on the agent's page or wait for the period to reset." });
     expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({ error: "blocked_budget_period" });
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("x-passcontrol-receipt-id")).toEqual(expect.any(String));
     expect(res.headers.get("retry-after")).toBe(String(14 * 3600));
     expect(res.headers.get("x-passcontrol-receipt-id")).toEqual(expect.any(String));
     expect(fetchMock).not.toHaveBeenCalled();
     await flushDeferredWork();
     expect(writeLogMock).toHaveBeenCalledWith(expect.objectContaining({ status: "blocked_budget_period" }));
+  });
+
+  it.each(["https://control.test", "https://control.test/", "", "https://user:secret@control.test", "https://control.test/path"])("budget link uses only a configured public origin: %s", async (issuer) => {
+    vi.stubEnv("PASSCONTROL_ISSUER", issuer);
+    openHoldMock.mockResolvedValueOnce({ ok: false, reason: "period" });
+    verifyVisaMock.mockResolvedValueOnce(baseClaims);
+    getCachedAgentPolicyMock.mockResolvedValueOnce(cached(DAILY));
+    const res = await call();
+    const body = await res.json();
+    expect(body.message).toBe("This call would exceed this agent's spending limit for this period; the owner can raise it on the agent's page or wait for the period to reset.");
+    if (issuer === "https://control.test" || issuer === "https://control.test/") {
+      expect(body.dashboard).toBe("https://control.test/dashboard/agents/agent-a#agent-operate");
+    } else {
+      expect(body).not.toHaveProperty("dashboard");
+    }
+    expect(JSON.stringify(body)).not.toMatch(/provider-key|secret|gateway\.test/);
+    expect(res.status).toBe(402);
+    expect(Object.fromEntries(res.headers)).toEqual({
+      "content-type": "application/json",
+      "retry-after": String(14 * 3600),
+      "x-passcontrol-receipt-id": expect.any(String),
+    });
   });
 
   it("seeds a missing snapshot from the ledger once, over the current period, then proceeds", async () => {
@@ -1386,8 +1413,12 @@ describe("periodic spend limit (K1)", () => {
       }),
       { params: Promise.resolve({ provider: "demo", path: ["chat", "completions"] }) }
     );
+    const body = await res.json();
+    expect(JSON.stringify(body)).not.toContain("provider-key");
+    expect(body).toEqual({ error: "blocked_budget_period", message: "This call would exceed this agent's spending limit for this period; the owner can raise it on the agent's page or wait for the period to reset." });
     expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({ error: "blocked_budget_period" });
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("x-passcontrol-receipt-id")).toEqual(expect.any(String));
     // 2026-07-27T10:00Z to 2026-08-01T00:00Z.
     expect(res.headers.get("retry-after")).toBe(String(4 * 86400 + 14 * 3600));
     expect(openHoldMock).toHaveBeenCalledWith(
@@ -1476,15 +1507,20 @@ describe("soft pause (L4)", () => {
   });
 
   it("refuses at the line with 402 blocked_budget_pause and its reason, before any hold or key", async () => {
+    vi.stubEnv("PASSCONTROL_ISSUER", "https://control.test");
     readPauseViewMock.mockResolvedValueOnce(spentToday(16 * USD));
     const res = await call();
     expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({
+    const body = await res.json();
+    expect(JSON.stringify(body)).not.toContain("provider-key");
+    expect(body).toEqual({
       error: "blocked_budget_pause",
+      dashboard: "https://control.test/dashboard/agents/agent-a#agent-operate",
       message:
         "PassControl paused this agent: today's spend is 80% of its limit ($16.00 of $20.00), past the 80% pause line. " +
         "Its owner can let it go on for an hour from the agent's page in the dashboard; the limit itself still applies.",
     });
+    expect(Object.fromEntries(res.headers)).toEqual({ "content-type": "application/json", "x-passcontrol-receipt-id": expect.any(String), "retry-after": String(14 * 3600) });
     // 402, never 429 (an SDK retries a 429 on its own), and the time a retry could
     // work without the owner: the next UTC day. 2026-07-27T10:00Z → 14 h.
     expect(res.headers.get("retry-after")).toBe(String(14 * 3600));
@@ -1511,8 +1547,12 @@ describe("soft pause (L4)", () => {
     readPauseLiftMock.mockResolvedValueOnce(true);
     openHoldMock.mockResolvedValueOnce({ ok: false, reason: "period" });
     const res = await call();
+    const body = await res.json();
+    expect(JSON.stringify(body)).not.toContain("provider-key");
+    expect(body).toEqual({ error: "blocked_budget_period", message: "This call would exceed this agent's spending limit for this period; the owner can raise it on the agent's page or wait for the period to reset." });
     expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({ error: "blocked_budget_period" });
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("x-passcontrol-receipt-id")).toEqual(expect.any(String));
   });
 
   it("stays paused when the lift cannot be read", async () => {
@@ -1543,5 +1583,32 @@ describe("soft pause (L4)", () => {
   it("has nothing to pause on for an agent with no limit at all", async () => {
     expect((await call({ bk: true, bt: null, bc: null, pdk: true, pdp: null, pdc: null, ppk: true, ppc: 80 })).status).toBe(200);
     expect(readPauseViewMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("admission kill and pass revocation before policy and sender proof", () => {
+  it("routes a revoked pass through blocked_killed with audit row, security event, and receipt before policy read", async () => {
+    verifyVisaMock.mockResolvedValueOnce({ ...baseClaims, pid: "pass-1" });
+    readKillStateMock.mockResolvedValueOnce({ platformKill: false, userKill: false, denylist: [], passRevoked: true });
+    const res = await POST(request(), { params: Promise.resolve({ provider: "openai", path: ["chat", "completions"] }) });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+    const receiptId = res.headers.get("x-passcontrol-receipt-id");
+    expect(receiptId).toEqual(expect.any(String));
+    expect(getCachedAgentPolicyMock).not.toHaveBeenCalled();
+    expect(writeLogMock).toHaveBeenCalledWith(expect.objectContaining({ id: receiptId, status: "blocked_killed" }));
+    expect(signReceiptMock).toHaveBeenCalledWith(expect.objectContaining({ receiptId, status: "blocked_killed", httpStatus: 403 }));
+    expect(captureSecurityEventMock).toHaveBeenCalledWith("proxy.blocked_killed", expect.objectContaining({ status: 403, code: "blocked_killed" }));
+  });
+
+  it("refuses a tenant-killed passport before evaluating a sender proof", async () => {
+    verifyVisaMock.mockResolvedValueOnce({ ...baseClaims, pid: "pass-1" });
+    readKillStateMock.mockResolvedValueOnce({ platformKill: false, userKill: true, denylist: [], passRevoked: false });
+    getCachedAgentPolicyMock.mockResolvedValue(JSON.stringify({ p: {}, s: null, sc: "required" }));
+    const res = await POST(request(), { params: Promise.resolve({ provider: "openai", path: ["chat", "completions"] }) });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+    expect(res.headers.get("x-passcontrol-receipt-id")).toEqual(expect.any(String));
+    expect(writeLogMock).toHaveBeenCalledWith(expect.objectContaining({ status: "blocked_killed" }));
   });
 });

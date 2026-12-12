@@ -19,6 +19,7 @@ export function ActivityWorkspace({
   logsAvailable: boolean;
 }) {
   const [tab, setTab] = useState<"calls" | "operator">("calls");
+  const authenticationRefusals = adminRows.filter((row) => row.action === "agent.authentication_refused");
   const baseId = useId();
   const callsId = `${baseId}-calls`;
   const operatorId = `${baseId}-operator`;
@@ -64,6 +65,21 @@ export function ActivityWorkspace({
 
   return (
     <div>
+      {authenticationRefusals.length > 0 ? (
+        <section className="pc-authentication-refusals" aria-label="Authentication refusals">
+          <strong>Authentication refusals ({authenticationRefusals.length})</strong>
+          <p>Stopped before a visa was issued. No model call, charge or call receipt.</p>
+          <ul>
+            {authenticationRefusals.map((row) => (
+              <li key={row.id}>
+                Agent suspended — <a href={`/dashboard/agents/${encodeURIComponent(row.target_id ?? "")}`}>
+                  {callContext.agentNames[row.target_id ?? ""] ?? "Open agent"}
+                </a>. See or resume it in Control Tower.
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <div className="pc-activity-toolbar">
       <div className="pc-tabs" role="tablist" aria-label="Activity type">
         <button

@@ -1,3 +1,4 @@
+import { mirrorAgentPassRevocations } from "@/lib/state/pass-revocation";
 // Reconciliation core (Tension 2), extracted from the cron route so the
 // orchestration is unit-testable. The expensive part — recomputing authoritative
 // spend — is now done DB-side and INCREMENTALLY via the reconcile_agent_spend RPC
@@ -179,7 +180,7 @@ export async function runReconcile(
   // operator about work that actually completed, and worse, would hide a real
   // spend failure behind an unrelated one.
   try {
-    await sweepPassports(db, result);
+    await sweepPassports(db, result, r);
   } catch {
     // Deliberately silent in the result: the counts stay at their zero values,
     // which is honest — nothing was swept. The next run retries, and nothing
@@ -221,7 +222,7 @@ export async function runReconcile(
  *
  * Both queries are bounded and run once per reconcile, not per agent.
  */
-async function sweepPassports(db: SupabaseClient, result: ReconcileResult): Promise<void> {
+async function sweepPassports(db: SupabaseClient, result: ReconcileResult, r: Redis): Promise<void> {
   const now = new Date().toISOString();
 
   // 1. Tidy retired keys whose window has closed off the agent row. This does
@@ -232,8 +233,11 @@ async function sweepPassports(db: SupabaseClient, result: ReconcileResult): Prom
     .update({ previous_passport_pubkey: null, previous_valid_until: null })
     .not("previous_passport_pubkey", "is", null)
     .lt("previous_valid_until", now)
-    .select("id");
+    .select("id,user_id");
   result.retiredKeysCleared = Array.isArray(released) ? released.length : 0;
+  for (const row of released ?? []) {
+    if (typeof row.user_id === "string") await mirrorAgentPassRevocations(db, row.user_id, row.id, r);
+  }
 
   // 2. What is about to lapse. Reported, not acted on — automatic renewal of an
   //    expiring passport is explicitly out of scope, because a key that renews

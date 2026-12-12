@@ -44,11 +44,10 @@ for (const [label,p,code] of [['missing',undefined,'passport_proof_required'],['
 // helper, so a route that read it from the request would have passed. Every claiming route
 // and action here runs the real check; a proof made for another gateway, sent with every
 // field and header a caller could use to name that gateway, never reaches storage.
-// @ts-expect-error — the CLI ships plain ESM.
-import { signPassportProof } from '../cli/passport-proof.mjs';
+import { signPassportProofMessage } from '../cli/ed25519-signing.mjs';
 describe('a proof made for another gateway', () => {
   const FOREIGN = 'https://foreign.example';
-  const foreign = signPassportProof(U, key, new Uint8Array(32).fill(1), FOREIGN);
+  const foreign = Buffer.from(signPassportProofMessage(U, key, FOREIGN, new Uint8Array(32).fill(1))).toString("base64url");
   const spoofed = { ...input, passportProof: foreign, audience: FOREIGN, passportAudience: FOREIGN, gateway: FOREIGN, origin: FOREIGN };
   const hostile = (body: unknown) => new Request(`${FOREIGN}/api/control/v1/agents`, { method: 'POST', body: JSON.stringify(body), headers: {
     'content-type': 'application/json', authorization: 'Bearer pc_test', host: 'foreign.example', origin: FOREIGN,

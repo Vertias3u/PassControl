@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PassControl Control-Plane API
-  version: "2.0.0"
+  version: "2.1.0"
   description: >
     Developer API for managing a PassControl agent fleet. Authenticated with a
     `pc_` API key (Authorization: Bearer). All access is tenant-isolated to the
@@ -19,6 +19,188 @@ security:
   - bearerAuth: []
 
 paths:
+  /.well-known/passcontrol-archive-seal.json:
+    get:
+      operationId: getArchiveSeal
+      summary: Get the signed Ed25519 cutover archive seal
+      description: Static compact JWS signed by the pinned SLH-DSA instance root.
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://your-gateway.example.com'}}}]
+      responses:
+        "200":
+          description: The published archive seal.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [jws]
+                properties:
+                  jws: {type: string, maxLength: 65536}
+        "404":
+          description: The issuer has no published archive seal.
+
+  /.well-known/passcontrol-pq-root.json:
+    get:
+      operationId: getPqRootAnchor
+      summary: Get the issuer's published post-quantum root anchor
+      description: Static JWS General JSON Serialization signed by the issuer's Ed25519 signing key and its SLH-DSA instance root.
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://your-gateway.example.com'}}}]
+      responses:
+        "200":
+          description: The published root anchor.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [payload, signatures]
+                properties:
+                  payload: {type: string, description: Base64url-encoded anchor claims.}
+                  signatures:
+                    type: array
+                    minItems: 2
+                    maxItems: 2
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [protected, signature]
+                      properties:
+                        protected: {type: string, description: Base64url-encoded protected JWS header.}
+                        signature: {type: string, description: Base64url-encoded signature.}
+        "404": { description: The issuer has yet to publish its root anchor. }
+
+  /api/public/v1/archive/inclusion:
+    get:
+      operationId: getArchiveInclusion
+      summary: Get an Ed25519 archive inclusion proof
+      description: Returns only the index, frozen count, and ordered sibling hashes for the SHA-256 digest of the exact compact JWS.
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://your-gateway.example.com'}}}]
+      parameters:
+        - name: jws_sha256
+          in: query
+          required: true
+          description: Lowercase hex SHA-256 over the UTF-8 bytes of the exact compact JWS. Supply the parameter once.
+          schema: {type: string, minLength: 64, maxLength: 64, pattern: "^[0-9a-f]{64}$"}
+      responses:
+        "200":
+          description: Indexed archive path in order from leaf to root.
+          headers:
+            Cache-Control: {schema: {type: string, const: "private, max-age=31536000, immutable"}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ArchiveInclusion"}
+        "400":
+          description: invalid_jws_sha256. Invalid or repeated digest.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "404":
+          description: not_found. The artifact has no frozen proof, or the archive is unfrozen.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "429":
+          description: rate_limited. Archive inclusion permits 60 requests per IP address per minute.
+          headers:
+            Retry-After: {schema: {type: string, enum: ["60"]}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "503": {$ref: "#/components/responses/CheckpointUnavailable"}
+
+  /api/public/v1/checkpoints:
+    get:
+      operationId: listCheckpoints
+      summary: List sealed receipt checkpoints
+      description: >-
+        Return up to 100 checkpoints in ascending sequence order. Supply next_after as the exclusive cursor for the next page. A null cursor means the end of the current feed.
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://your-gateway.example.com'}}}]
+      parameters:
+        - {name: after, in: query, description: "Exclusive sequence cursor. Omit to start at genesis. Use canonical decimal digits.", schema: {$ref: "#/components/schemas/CheckpointSequence"}}
+      responses:
+        "200":
+          description: Sealed checkpoint page.
+          headers:
+            Cache-Control:
+              description: "public, max-age=31536000, immutable for complete pages (non-null next_after); no-store at the feed tail (null next_after)."
+              schema: {type: string, enum: ["public, max-age=31536000, immutable", "no-store"]}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointPage"}
+        "400":
+          description: invalid_after. The input does not match the endpoint format.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "429": {$ref: "#/components/responses/CheckpointRateLimited"}
+        "503": {$ref: "#/components/responses/CheckpointUnavailable"}
+
+  /api/public/v1/checkpoints/{seq}:
+    get:
+      operationId: getCheckpoint
+      summary: Get one sealed receipt checkpoint
+      description: >-
+        Read the compact SLH-DSA checkpoint JWS. Verify it under the root-certified checkpoint key.
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://your-gateway.example.com'}}}]
+      parameters:
+        - {name: seq, in: path, required: true, description: "Use canonical decimal digits.", schema: {$ref: "#/components/schemas/CheckpointSequence"}}
+      responses:
+        "200":
+          description: One sealed checkpoint.
+          headers:
+            Cache-Control: {schema: {type: string, const: "public, max-age=31536000, immutable"}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SealedCheckpoint"}
+        "400":
+          description: invalid_seq. The input does not match the endpoint format.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "404":
+          description: not_found. No sealed checkpoint for this sequence.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "429": {$ref: "#/components/responses/CheckpointRateLimited"}
+        "503": {$ref: "#/components/responses/CheckpointUnavailable"}
+
+  /api/public/v1/receipts/{id}/inclusion:
+    get:
+      operationId: getReceiptInclusion
+      summary: Get a sealed receipt inclusion proof
+      description: >-
+        Look up the signed receipt jti. The path contains only sibling hashes in fold order from leaf to root. A uniform pending response is used for any well-formed ID with no published proof.
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://your-gateway.example.com'}}}]
+      parameters:
+        - {name: id, in: path, required: true, description: "Canonical lowercase RFC variant UUIDv4 from the signed receipt jti.", schema: {type: string, format: uuid, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}
+      responses:
+        "200":
+          description: Indexed inclusion path.
+          headers:
+            Cache-Control: {schema: {type: string, const: "public, max-age=31536000, immutable"}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ReceiptCheckpointInclusion"}
+        "400":
+          description: invalid_receipt_id. The input does not match the endpoint format.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "404":
+          description: pending. The issuer has no published proof for this ID.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CheckpointError"}
+        "429": {$ref: "#/components/responses/CheckpointRateLimited"}
+        "503": {$ref: "#/components/responses/CheckpointUnavailable"}
+
   /api/public/v1/mandates/{id}:
     get:
       operationId: publicMandate
@@ -42,7 +224,9 @@ paths:
                     type: object
                     required: [sentences, status]
                     properties:
-                      credential: {type: string, description: 'dc+sd-jwt issuance, mandatory public constraints, trailing ~. Present only while status is active or scheduled; nbf prevents use before the start.'}
+                      credential:
+                        $ref: "#/components/schemas/PublicMandateCredential"
+                        description: Present while active or scheduled. The signed nbf prevents use before the start.
                       startsAt: {type: string, format: date-time, description: 'Present when scheduled; the UTC start time carried by credential nbf.'}
                       sentences: {type: array, items: {type: string}}
                       status: {type: string, enum: [active, scheduled, completed, revoked, expired, stopped, trial]}
@@ -59,7 +243,9 @@ paths:
       summary: Verify and optionally count an agent-signed door act (Cloud)
       description: >-
         Signature-Input requires nonce and covers Agent-Token and PassControl-Act.
-        Agent-Token must carry mnd. The signature requires tag="passcontrol-mandate".
+        Agent-Token must carry mnd. For post-quantum passports, the request must be
+        signed by the same boarding pass (keyid) that minted its Agent-Token (pid),
+        or the check refuses with invalid_proof. The signature requires tag="passcontrol-mandate".
         The web-bot-auth tag is for requests without a mandate and is not accepted here.
         Where comes only from token aud and must match the signed target URI origin.
         PassControl-Act binds id, act, amount and commit. Identical committed signed
@@ -92,15 +278,12 @@ paths:
   /agents/{id}/keys:
     get:
       operationId: agentKeyDirectory
-      summary: Current owned passport and live grace public keys (Core)
+      summary: Public passport signing directory
       description: >-
-        Anonymous per-passport Web Bot Auth directory. id is a canonical public
-        passport key, never a dashboard UUID. Only active, unexpired passports
-        with passport_owned_at set qualify. Effective tombstones are excluded;
-        future retirement tombstones permit an owned grace key until its deadline.
-        Unknown, revoked and ineligible passports answer identically. No owner,
-        budget or operational state appears. Rate limiting precedes every database
-        read, including conditional requests. Malformed ids never reach a lookup.
+        Canonical slh1 passport IDs return the public root and up to 50 pass records,
+        including records retained after account deletion. Ed25519 passport IDs return
+        the current owned signing key and any eligible grace key.
+        The response contains no account information.
       security: []
       servers:
         - url: '{gateway}'
@@ -114,14 +297,14 @@ paths:
           required: true
           schema:
             type: string
-            pattern: '^[A-Za-z0-9_-]{43}$'
+            pattern: '^(slh1\.)?[A-Za-z0-9_-]{43}$'
         - name: If-None-Match
           in: header
           schema:
             type: string
       responses:
         '200':
-          description: Owned public signing keys; revalidation required
+          description: Public signing directory; revalidation required
           headers:
             ETag:
               schema:
@@ -133,41 +316,66 @@ paths:
           content:
             application/http-message-signatures-directory+json:
               schema:
-                type: object
-                additionalProperties: false
-                required: [keys]
-                properties:
-                  keys:
-                    type: array
-                    minItems: 1
-                    maxItems: 2
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required: [kty, crv, x, kid, use, alg]
-                      properties:
-                        kty:
-                          type: string
-                          enum: [OKP]
-                        crv:
-                          type: string
-                          enum: [Ed25519]
-                        x:
-                          type: string
-                          description: Canonical base64url public key
-                        kid:
-                          type: string
-                          description: RFC 7638 SHA-256 JWK thumbprint
-                        use:
-                          type: string
-                          enum: [sig]
-                        alg:
-                          type: string
-                          enum: [EdDSA]
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [keys]
+                    properties:
+                      keys:
+                        type: array
+                        minItems: 1
+                        maxItems: 2
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [kty, crv, x, kid, use, alg]
+                          properties:
+                            kty:
+                              type: string
+                              enum: [OKP]
+                            crv:
+                              type: string
+                              enum: [Ed25519]
+                            x:
+                              type: string
+                              description: Canonical base64url public key
+                            kid:
+                              type: string
+                              description: RFC 7638 SHA-256 JWK thumbprint
+                            use:
+                              type: string
+                              enum: [sig]
+                            alg:
+                              type: string
+                              enum: [EdDSA]
+                  - type: object
+                    additionalProperties: false
+                    required: [root, passes]
+                    properties:
+                      root:
+                        type: object
+                        additionalProperties: false
+                        required: [kty, alg, pub]
+                        properties:
+                          kty: {const: AKP}
+                          alg: {const: SLH-DSA-SHA2-128s}
+                          pub: {type: string}
+                      passes:
+                        type: array
+                        maxItems: 50
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [pid, nbf, exp, revoked_at]
+                          properties:
+                            pid: {type: string}
+                            nbf: {type: string, format: date-time}
+                            exp: {type: string, format: date-time}
+                            revoked_at: {type: [string, 'null'], format: date-time}
         '304':
           description: Same public keys, eligibility and tombstones rechecked
         '404':
-          description: Unknown, revoked or ineligible passport; identical public miss
+          description: Unknown or ineligible passport with no public evidence
         '429':
           description: Anonymous rate limit exhausted before any database read
           headers:
@@ -177,6 +385,30 @@ paths:
                 enum: ['60']
         '503':
           description: Rate protection or directory lookup unavailable; fail closed
+  /agents/{id}/passes/{pid}:
+    get:
+      operationId: publicAgentPass
+      summary: Permanent boarding pass certificate and revocation time
+      security: []
+      servers: [{url: '{gateway}', variables: {gateway: {default: 'https://passcontrol.vertias.eu'}}}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: '^slh1\.[A-Za-z0-9_-]{43}$'}}
+        - {name: pid, in: path, required: true, schema: {type: string, pattern: '^pass1\.[A-Za-z0-9_-]{43}$'}}
+      responses:
+        '200':
+          description: The certificate remains available after expiry and account deletion.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [certificate, revoked_at]
+                properties:
+                  certificate: {type: string}
+                  revoked_at: {type: [string, 'null'], format: date-time}
+        '404': {description: No pass under this passport}
+        '429': {description: Anonymous rate limit exhausted}
+        '503': {description: Rate protection or certificate lookup unavailable}
   /api/public/v1/passports/{id}:
     get:
       operationId: lookupPublicPassport
@@ -219,7 +451,7 @@ paths:
   /.well-known/jwks.json:
     get:
       operationId: publicSigningKeys
-      summary: Public Ed25519 signing keys, never permission or issuer trust
+      summary: Public instance signing keys and post-quantum certificates
       security: []
       servers: *publicOrigin
       parameters:
@@ -252,23 +484,265 @@ paths:
       responses:
         "200":
           description: >-
-            EdDSA compact JWS, typ passcontrol-crl+jws. Claims follow PublicRevocationClaims.
-            Verify signature and issuer, require a recent signed iat; absence is never proof of validity.
+            Compact JWS with typ passcontrol-crl+jws. Claims follow PublicRevocationClaims.
+            Version 1 uses EdDSA. Version 2 uses ML-DSA-44 or a certified instance SLH-DSA-SHA2-128s key.
+            Verify signature and issuer and require a recent signed iat. Version 2 locates the separate
+            pass revocation document in passRevocations.
           headers:
             ETag: { schema: { type: string } }
           content:
             application/jose:
-              schema: { type: string }
+              schema: { $ref: "#/components/schemas/PublicInstanceJws" }
         "304": { description: Cached signed bytes unchanged; signed iat freshness still applies. }
         "429": { $ref: "#/components/responses/PublicIdentityError" }
         "503": { $ref: "#/components/responses/PublicIdentityError" }
+  /agents/{id}/revocations:
+    get:
+      operationId: publicPassRevocations
+      summary: Signed pass revocations for one post-quantum passport
+      security: []
+      servers: *publicOrigin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The public post-quantum passport ID.
+          schema: { type: string, pattern: '^slh1\.[A-Za-z0-9_-]{43}$' }
+      responses:
+        "200":
+          description: >-
+            Compact JWS with typ passcontrol-pass-revocations+jws and PublicPassRevocationClaims.
+            Includes revoked passes whose expiry is strictly later than 30 days ago, including evidence retained after account deletion.
+          headers:
+            Cache-Control: { schema: { type: string, const: "public, max-age=60" } }
+          content:
+            application/jose:
+              schema: { $ref: "#/components/schemas/PublicInstanceJws" }
+        "404": { description: Unknown, malformed or Ed25519 passport ID. }
+        "429":
+          description: Per-IP request limit exceeded.
+          headers:
+            Retry-After: { schema: { type: string, enum: ["60"] } }
+        "503": { description: Document unavailable or larger than 1 MiB. }
+  /api/auth/passes:
+    post:
+      operationId: registerAgentPass
+      summary: Register a boarding pass for a passport
+      description: >-
+        Submit a certificate signed by the passport's SLH-DSA root and a proof of
+        possession made by the certified ML-DSA-44 pass key. Under
+        `LATTICE_SIGNATURES=refuse`, sign the proof with the SLH-DSA passport root
+        instead. The signature covers the pass proof-of-possession domain prefix
+        (passcontrol-pass-pop followed by a NUL byte) and SHA-256 of the compact certificate. The passport must belong to an
+        eligible agent with verified ownership. The JSON body limit is 32 KiB.
+      security: []
+      servers: *publicOrigin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [certificate, pop]
+              properties:
+                certificate: {type: string, minLength: 1, maxLength: 16384, description: Compact SLH-DSA-signed passcontrol-pass+jws.}
+                pop:
+                  type: string
+                  minLength: 1
+                  description: Canonical base64url proof of possession signature. The ML-DSA-44 proof has 3,227 characters, or 10,475 for the SLH-DSA proof under `LATTICE_SIGNATURES=refuse`.
+      responses:
+        "200": &passRegistrationOk
+          description: Boarding pass registration details. A repeat of the same registration returns 200. A new registration returns 201.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pid, nbf, exp]
+                properties:
+                  pid: {type: string, pattern: '^pass1\.[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'}
+                  nbf: {type: integer, description: Start time in Unix seconds.}
+                  exp: {type: integer, description: Expiry in Unix seconds.}
+        "201": *passRegistrationOk
+        "400":
+          description: "invalid_json, missing_fields, or invalid_pass_certificate."
+          content: &passRegistrationError
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+        "401":
+          description: "invalid_pass_proof or unknown_passport."
+          content: *passRegistrationError
+        "403":
+          description: >-
+            lattice_signatures_refused, root_login_disabled, passport_ambiguous,
+            agent_not_active, passport_expired, passport_not_owned, passport_retiring,
+            or passport_not_eligible.
+          content: *passRegistrationError
+        "409":
+          description: "pass_conflict or pass_limit_reached."
+          content: *passRegistrationError
+        "413":
+          description: "payload_too_large. Body exceeds 32 KiB or certificate exceeds 16,384 characters."
+          content: *passRegistrationError
+        "415":
+          description: "unsupported_media_type. JSON required."
+          content: *passRegistrationError
+        "429":
+          description: rate_limited by IP address or by the agent's new registration count.
+          headers:
+            Retry-After: {schema: {type: string, enum: ["60", "3600", "86400"]}}
+          content: *passRegistrationError
+        "503":
+          description: "authentication_rate_limit_unavailable, issuer_not_configured, or authentication_unavailable."
+          content: *passRegistrationError
+
+  /api/auth/challenge:
+    post:
+      operationId: mintWorkVisa
+      summary: Exchange a registered boarding pass proof for a work visa
+      description: >-
+        Sign the raw challenge JSON with the registered ML-DSA-44 boarding pass key.
+        The signed JSON contains passport_id (an slh1. root ID), pass_id (a pass1. ID),
+        ts (Unix milliseconds), nonce, and optionally purpose (challenge) and key_storage.
+        The body limit is 8 KiB, or 16 KiB under `LATTICE_SIGNATURES=refuse`.
+        Normally the visa is bound to the pass AKP key thumbprint. Under the emergency
+        switch, omit pass_id and sign with the SLH-DSA passport root.
+      security: []
+      servers: *publicOrigin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payload, signature]
+              properties:
+                payload: { type: string, description: Base64url of the raw signed challenge JSON. }
+                signature: { type: string, description: Base64url signature over the raw payload bytes. Use ML-DSA-44 normally and SLH-DSA under `LATTICE_SIGNATURES=refuse`. }
+      responses:
+        "200":
+          description: A pass-bound work visa and its remaining lifetime in seconds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [visa, token_type, expires_in, jti]
+                properties:
+                  visa: { type: string }
+                  token_type: { type: string, const: Bearer }
+                  expires_in: { type: integer, minimum: 1, description: Remaining visa lifetime in seconds, capped at the earliest of pass expiry, passport expiry, and retiring-key grace. }
+                  jti: { type: string }
+        "400": { description: Invalid JSON, payload, or passport ID. }
+        "401":
+          description: >-
+            pass_unknown, pass_expired, or pass_revoked for an ineligible pass.
+            bad_signature, stale_timestamp, replay_detected, wrong_purpose, or unknown_passport
+            for other authentication failures.
+        "403":
+          description: >-
+            root_login_disabled when pass_id is omitted in normal mode, or
+            lattice_signatures_refused when a pass is used under `LATTICE_SIGNATURES=refuse`.
+            Also used for passport_expired, passport_ambiguous, agent_not_active, or blocked_suspended.
+        "409": { description: agent_scope_invalid. }
+        "413": { description: Body exceeds 8 KiB, or 16 KiB under `LATTICE_SIGNATURES=refuse`. }
+        "415": { description: JSON required. }
+        "426":
+          description: An Ed25519 passport must upgrade to a post-quantum passport. Returned in both normal and emergency mode.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, message]
+                properties:
+                  error: { type: string, const: passport_algorithm_retired }
+                  message: { type: string }
+        "429": { description: Per-IP request limit exceeded. }
+        "503": { description: authentication_unavailable for an unreadable pass record, or mission_unavailable. }
+  /api/auth/delegated:
+    post:
+      operationId: exchangeDelegation
+      summary: Exchange a pass-signed delegation chain for a worker visa
+      description: >-
+        The worker signs payload with its registered ML-DSA-44 pass. The signed JSON
+        carries passport_id (slh1.), pass_id (pass1.), ts (milliseconds), nonce,
+        and purpose (delegated). Each compact ML-DSA-44 link names the issuer and
+        worker passports and the signing pass pid. The links cannot outlive their
+        signing passes. Chains are ordered root first and cannot mix algorithms.
+        The total JSON request body limit is 24 KiB, or 48 KiB under `LATTICE_SIGNATURES=refuse`.
+        Under that switch, omit pass_id, include purpose (delegated), and sign the payload
+        and every link with the respective SLH-DSA passport roots.
+      security: []
+      servers: *publicOrigin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payload, signature, chain]
+              properties:
+                payload: { type: string, description: Base64url of the raw signed JSON payload. }
+                signature: { type: string, description: Base64url signature by the worker's ML-DSA-44 pass or its SLH-DSA root under `LATTICE_SIGNATURES=refuse`. }
+                chain:
+                  type: array
+                  minItems: 1
+                  maxItems: 2
+                  items:
+                    type: string
+                    maxLength: 8192
+                    description: Compact passcontrol-delegation+jws link. The limit is 16,384 characters under `LATTICE_SIGNATURES=refuse`.
+      responses:
+        "200":
+          description: The delegated visa carries the worker pass in pid and each signing pass in dc.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [visa, token_type, expires_in, jti, delegation]
+                properties:
+                  visa: { type: string }
+                  token_type: { type: string, const: Bearer }
+                  expires_in: { type: integer, minimum: 1, description: Remaining visa lifetime in seconds, capped at the earliest of the worker pass, signing passes, passport expiries, retiring-key grace, and leaf delegation expiry. }
+                  jti: { type: string }
+                  delegation:
+                    type: object
+                    required: [jti, cap_microcents, expires_at]
+                    properties:
+                      jti: { type: string }
+                      cap_microcents: { type: integer }
+                      expires_at: { type: integer, description: Delegation expiry in Unix seconds. }
+        "400": { description: Malformed payload or chain. }
+        "401": { description: Pass proof or delegation refused. }
+        "403": { description: Revoked delegation, ineligible passport, root_login_disabled in normal mode, or lattice_signatures_refused under `LATTICE_SIGNATURES=refuse`. }
+        "409": { description: agent_scope_invalid. }
+        "413": { description: Request body exceeds 24 KiB, or 48 KiB under `LATTICE_SIGNATURES=refuse`. }
+        "415": { description: JSON required. }
+        "426":
+          description: passport_algorithm_retired for a legacy Ed25519 worker passport, returned in both normal and emergency mode before signature verification or rate limiting.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, message]
+                properties:
+                  error: { type: string, const: passport_algorithm_retired }
+                  message: { type: string }
+        "429": { description: Per-IP exchange limit exceeded. }
+        "503": { description: Required authentication or delegation state unavailable. }
+
   /api/auth/agent-token:
     post:
       operationId: mintPublicAgentToken
-      summary: Authenticate a passport signature and mint one audience-bound identity token
+      summary: Authenticate a boarding pass and mint an audience-bound identity token
       description: >-
-        No account or developer API key. Requires the agent's passport proof, never anonymous minting.
-        The signed payload carries passport_id, ts (milliseconds), nonce, aud, optional ttl and purpose.
+        Normally requires a registered boarding pass. The signed payload carries
+        passport_id (slh1.), pid (pass1.), ts (milliseconds), nonce, aud, and optional
+        ttl and purpose (agent-token). Under `LATTICE_SIGNATURES=refuse`, omit pid and
+        sign with the SLH-DSA passport root. The JSON request body limit is 8 KiB,
+        or 16 KiB under `LATTICE_SIGNATURES=refuse`.
         A token is not permission; the receiving service decides.
       security: []
       servers: *publicOrigin
@@ -281,10 +755,13 @@ paths:
               required: [payload, signature]
               properties:
                 payload: { type: string, description: Base64url of the raw signed JSON payload. }
-                signature: { type: string, description: Base64url Ed25519 signature over the payload bytes. }
+                signature: { type: string, description: Base64url signature over the payload bytes by the ML-DSA-44 pass or the SLH-DSA root under `LATTICE_SIGNATURES=refuse`. }
       responses:
         "200":
-          description: EdDSA JWT, typ passcontrol-agent+jwt; claims follow PublicAgentTokenClaims.
+          description: >-
+            Compact JWT with typ passcontrol-agent+jwt. Claims follow PublicAgentTokenClaims.
+            Version 1 uses EdDSA. Version 2 uses a certified instance ML-DSA-44 or SLH-DSA-SHA2-128s key.
+            Its pid identifies the authenticating pass and is null for emergency root login.
           content:
             application/json:
               schema:
@@ -293,11 +770,27 @@ paths:
                   - type: object
                     required: [token, token_type, expires_in, jti, kid]
                     properties:
-                      token: { type: string }
+                      token: { $ref: "#/components/schemas/PublicInstanceJws", maxLength: 65536 }
                       token_type: { type: string, const: Bearer }
-                      expires_in: { type: integer }
+                      expires_in: { type: integer, minimum: 1, description: Token lifetime in seconds. Can be shorter than the requested ttl near pass expiry, passport expiry, or retiring-key grace. }
                       jti: { type: string }
                       kid: { type: string }
+        "401": { description: 'Pass proof refused (pass_unknown, pass_expired, pass_revoked, passport_expired when no lifetime remains after capping, bad_signature, stale_timestamp, wrong_purpose, or replay_detected).' }
+        "403": { description: 'root_login_disabled when pid is absent in normal mode, lattice_signatures_refused when a pass is used under `LATTICE_SIGNATURES=refuse`, passport_expired for an already-expired passport, or the agent is ineligible or stopped.' }
+        "413": { description: Request body exceeds 8 KiB, or 16 KiB under `LATTICE_SIGNATURES=refuse`. }
+        "426":
+          description: passport_algorithm_retired for an Ed25519 passport, returned in both normal and emergency mode.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PublicIdentityMetadata" }
+                  - type: object
+                    required: [error, message]
+                    properties:
+                      error: { type: string, const: passport_algorithm_retired }
+                      message: { type: string }
+        "503": { description: authentication_unavailable when the registered pass cannot be read, or mission_unavailable. }
         "501":
           description: signing_not_configured; the issuer has no signing key or configured origin.
           content:
@@ -343,6 +836,7 @@ paths:
     post:
       summary: Create an agent
       operationId: createAgent
+      description: Requires a write-scoped control key and a passport ownership proof. The JSON body limit is 64 KiB.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -436,6 +930,206 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+
+  /agents/{id}/rotate:
+    post:
+      operationId: rotateAgentPassport
+      summary: Rotate an active agent passport
+      description: Install a new passport key on an active agent. The previous key can stay eligible for the requested grace period. Requires a write-scoped control key. The JSON body limit is 64 KiB.
+      parameters:
+        - { $ref: "#/components/parameters/AgentId" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passportPubkey, passportProof]
+              properties:
+                passportPubkey: &passportInput
+                  type: string
+                  description: >-
+                    Canonical public passport ID. Use slh1. followed by 43 base64url characters
+                    for a 32-byte SLH-DSA-SHA2-128s key. Leading and trailing whitespace is trimmed.
+                    Ed25519 ownership proofs are accepted in normal mode. Under `LATTICE_SIGNATURES=refuse`,
+                    an Ed25519 proof returns 422 passport_proof_invalid. Ed25519 logins return
+                    426 passport_algorithm_retired in either mode.
+                  oneOf:
+                    - type: string
+                      minLength: 48
+                      maxLength: 48
+                      pattern: '^slh1\.[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
+                      example: slh1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                    - type: string
+                      minLength: 43
+                      maxLength: 43
+                      pattern: '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
+                passportProof: &passportProof
+                  type: string
+                  description: >-
+                    Canonical unpadded base64url signature by the submitted passport key, bound
+                    to the gateway origin and the control key owner. The SLH-DSA proof is 10,475
+                    characters. The legacy Ed25519 proof is accepted in normal mode.
+                  oneOf:
+                    - type: string
+                      minLength: 10475
+                      maxLength: 10475
+                      pattern: '^[A-Za-z0-9_-]{10474}[AEIMQUYcgkosw048]$'
+                    - type: string
+                      minLength: 86
+                      maxLength: 86
+                      pattern: '^[A-Za-z0-9_-]+[AQgw]$'
+                graceSeconds:
+                  description: Between 0 and 604800 seconds. Numeric strings are accepted. Omission, null or a blank string defaults to 3600.
+                  anyOf:
+                    - {type: number, minimum: 0, maximum: 604800, default: 3600}
+                    - {type: string}
+                    - {type: 'null'}
+                expiresAt:
+                  type: [string, 'null']
+                  format: date-time
+                  description: Future expiry for the new key. Null removes expiry. Omission defaults to 365 days.
+      responses:
+        "200":
+          description: The rotation and new expiry.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, passport_pubkey, previous_valid_until, expires_at, max_grace_seconds]
+                    properties:
+                      id: {type: string, format: uuid}
+                      passport_pubkey: &storedPassport {type: string, pattern: '^(slh1\.)?[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$', description: Canonical SLH-DSA passport ID or legacy Ed25519 public key.}
+                      previous_valid_until: {type: string, format: date-time}
+                      expires_at: {type: [string, 'null'], format: date-time}
+                      max_grace_seconds: {type: integer, const: 604800}
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "422":
+          description: Invalid input, passport_proof_required, or passport_proof_invalid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503":
+          description: passport_audience_unset when the gateway has no configured proof audience, or a control service error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /agents/{id}/passport:
+    post:
+      operationId: attachAgentPassport
+      summary: Attach a passport to a keyless agent
+      description: Attach a passport to an eligible keyless agent. Existing Direct Agent Keys stay active. Requires a write-scoped control key. The JSON body limit is 64 KiB.
+      parameters:
+        - { $ref: "#/components/parameters/AgentId" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passportPubkey, passportProof]
+              properties:
+                passportPubkey: *passportInput
+                passportProof: *passportProof
+      responses:
+        "200":
+          description: The attached passport.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, passport_pubkey]
+                    properties:
+                      id: {type: string, format: uuid}
+                      passport_pubkey: *storedPassport
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "422":
+          description: Invalid input, passport_proof_required, or passport_proof_invalid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503":
+          description: passport_audience_unset when the gateway has no configured proof audience, or a control service error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /agents/{id}/passes/revoke:
+    post:
+      summary: Permanently revoke one boarding pass belonging to this agent
+      operationId: revokeAgentPass
+      description: Requires a write-scoped control API key. Repeating the operation returns the original revocation time.
+      parameters:
+        - { $ref: "#/components/parameters/AgentId" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pid]
+              properties:
+                pid: {type: string, pattern: '^pass1\.[A-Za-z0-9_-]{43}$'}
+      responses:
+        "200":
+          description: The pass is revoked in the durable record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, pid, revoked_at, immediate]
+                    properties:
+                      id: {type: string, format: uuid}
+                      pid: {type: string}
+                      revoked_at: {type: string, format: date-time}
+                      immediate:
+                        type: boolean
+                        description: >-
+                          If false, the revocation is recorded and takes effect within the visa lifetime
+                          (at most 15 minutes). Retry to make it immediate.
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/ControlRateLimited" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 
   /agents/{id}/suspend:
     post:
@@ -765,6 +1459,18 @@ components:
       description: Retrying with the same key will not re-apply the mutation.
 
   responses:
+    CheckpointRateLimited:
+      description: rate_limited. The three publication operations share 60 requests per IP address per minute.
+      headers:
+        Retry-After: {schema: {type: string, enum: ["60"]}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/CheckpointError"}
+    CheckpointUnavailable:
+      description: verification_unavailable. Admission or evidence storage is unavailable.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/CheckpointError"}
     PublicIdentityError:
       description: Public identity error, never an assertion of permission or private operational state.
       headers:
@@ -818,6 +1524,68 @@ components:
                 properties: { id: { type: string, format: uuid }, status: { type: string } }
 
   schemas:
+    CheckpointSequence:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+    SealedCheckpoint:
+      type: object
+      additionalProperties: false
+      required: [seq, jws]
+      properties:
+        seq: {$ref: "#/components/schemas/CheckpointSequence"}
+        jws:
+          type: string
+          maxLength: 16384
+          pattern: '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'
+          description: Compact SLH-DSA-SHA2-128s JWS with protected typ passcontrol-checkpoint+jws.
+    CheckpointPage:
+      type: object
+      additionalProperties: false
+      required: [checkpoints, next_after]
+      properties:
+        checkpoints: {type: array, maxItems: 100, items: {$ref: "#/components/schemas/SealedCheckpoint"}}
+        next_after:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 9007199254740991
+          description: Pass this value as after. Null marks the current end of the feed.
+    ArchiveInclusion:
+      type: object
+      additionalProperties: false
+      required: [leaf_index, leaf_count, proof]
+      properties:
+        leaf_index: {type: integer, minimum: 0, maximum: 9007199254740991}
+        leaf_count: {type: integer, minimum: 1, maximum: 9007199254740991}
+        proof:
+          type: array
+          maxItems: 53
+          items: {type: string, minLength: 64, maxLength: 64, pattern: "^[0-9a-f]{64}$"}
+
+    ReceiptCheckpointInclusion:
+      type: object
+      additionalProperties: false
+      required: [seq, leaf_index, tree_size, proof]
+      properties:
+        seq: {$ref: "#/components/schemas/CheckpointSequence"}
+        leaf_index: {$ref: "#/components/schemas/CheckpointSequence", description: Zero-based position in the signed tree.}
+        tree_size: {type: integer, minimum: 1, maximum: 9007199254740991}
+        proof:
+          type: array
+          maxItems: 53
+          description: Lowercase hex SHA-256 sibling hashes in fold order. Derive orientation and odd-node promotion from the index and size.
+          items: {type: string, minLength: 64, maxLength: 64, pattern: '^[0-9a-f]{64}$'}
+    CheckpointError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: {type: string, enum: [invalid_after, invalid_seq, invalid_receipt_id, not_found, pending, rate_limited, verification_unavailable]}
     MandateAmount:
       type: object
       additionalProperties: false
@@ -838,9 +1606,9 @@ components:
           required: [Signature, Signature-Input, Signature-Agent, Agent-Token, PassControl-Act]
           description: Header names are case-insensitive on the wire
           properties:
-            Signature: {type: string}
-            Signature-Input: {type: string, description: Required nonce, 22–128 base64url characters, and covered Agent-Token}
-            Signature-Agent: {type: string}
+            Signature: {type: string, maxLength: 8192, description: 'RFC 9421 byte sequence containing a 2,420-byte ML-DSA-44 signature, with one base64 padding character.'}
+            Signature-Input: {type: string, maxLength: 8192, description: 'Use the pass ID as keyid, omit alg, and include a 22–128-character base64url nonce and the Agent-Token component.'}
+            Signature-Agent: {type: string, maxLength: 8192, description: 'Dictionary member naming the HTTPS /agents/{passport}/keys directory for the slh1. passport.'}
             Agent-Token: {type: string, description: Instance-signed door token with mnd id and public hash}
             PassControl-Act: {type: string, description: 'Signed base64url canonical JSON containing id, act, optional amount and commit in that order'}
     MandateCheckBody:
@@ -863,9 +1631,15 @@ components:
         decision: {type: string, enum: [inside, outside, revoked, expired, stopped]}
         kind: {type: string, const: special}
         clause: {type: [integer, 'null'], minimum: 0, description: Zero-based index; null when no clause matched}
-        reason: {type: string, description: 'Includes total, count, currency, per_act, mandate_changed, invalid_proof, unsigned_intent, replay, cannot_count, trial, clause, not_started, not_found, invalid_passport'}
+        reason: {type: string, description: 'Includes total, count, currency, per_act, mandate_changed, invalid_proof, unsigned_intent, replay, cannot_count, trial, clause, not_started, not_found, invalid_passport, lattice_signatures_refused'}
         narrowed_since: {type: string, description: Claimed older public-part hash; no stale hash is admitted}
-        receipt: {type: string, description: Optional signed door-act receipt for a counted act or some outside refusals after live stop and passport checks. Earlier refusals and database refusals may have none.}
+        receipt:
+          $ref: "#/components/schemas/PublicInstanceJws"
+          maxLength: 65536
+          description: >-
+            Optional compact JWS with typ passcontrol-receipt+jwt and PublicDoorActReceiptClaims.
+            Version 5 uses EdDSA. Version 6 uses ML-DSA-44 or a certified instance SLH-DSA-SHA2-128s key.
+            Returned for a counted act and some outside refusals after live stop and passport checks.
         remaining:
           type: object
           properties:
@@ -926,16 +1700,76 @@ components:
                 name: { type: [string, "null"] }
                 active: { type: boolean }
                 checkedAt: { type: [string, "null"], format: date-time }
-    PublicSigningKey:
+    PublicInstanceJws:
+      type: string
+      maxLength: 1048576
+      pattern: '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.([A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227}|[A-Za-z0-9_-]{10475})$'
+      description: Compact JWS with an unpadded base64url EdDSA, ML-DSA-44 or SLH-DSA-SHA2-128s signature.
+    PublicMandateCredential:
+      type: string
+      maxLength: 65536
+      pattern: '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.([A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227}|[A-Za-z0-9_-]{10475})~$'
+      description: >-
+        Issuer-signed dc+sd-jwt with mandatory public constraints and a trailing tilde.
+        The eu.vertias.passcontrol.mandate.act.1 credential uses EdDSA and an Ed25519 cnf.jwk.
+        The eu.vertias.passcontrol.mandate.act.2 credential uses ML-DSA-44 or certified instance SLH-DSA-SHA2-128s
+        and binds cnf.jwk to the holder's SLH-DSA-SHA2-128s AKP passport root.
+    PublicDoorActReceiptClaims:
       type: object
-      required: [kty, crv, x, alg, use, kid]
+      required: [ver, auth]
       properties:
-        kty: { type: string, const: OKP }
-        crv: { type: string, const: Ed25519 }
-        x: { type: string }
-        alg: { type: string, const: EdDSA }
-        use: { type: string, const: sig }
-        kid: { type: string }
+        ver: { type: integer, enum: [5, 6] }
+        auth:
+          type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: { type: string, const: door_act }
+    PublicSigningKey:
+      oneOf:
+        - type: object
+          required: [kty, crv, x, alg, use, kid]
+          additionalProperties: false
+          properties:
+            kty: { type: string, const: OKP }
+            crv: { type: string, const: Ed25519 }
+            x: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+            alg: { type: string, const: EdDSA }
+            use: { type: string, const: sig }
+            kid: { type: string }
+        - type: object
+          required: [kty, alg, pub, use, kid, pc_cert]
+          additionalProperties: false
+          properties:
+            kty: { type: string, const: AKP }
+            alg: { type: string, enum: [ML-DSA-44, SLH-DSA-SHA2-128s] }
+            pub: { type: string }
+            use: { type: string, const: sig }
+            kid: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+            pc_use: { type: string, const: checkpoint }
+            pc_cert:
+              type: string
+              description: Root-signed compact JWS with typ passcontrol-instance-cert+jws.
+              pattern: '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{10475}$'
+          if:
+            properties:
+              alg: { const: ML-DSA-44 }
+          then:
+            properties:
+              pub: { pattern: '^[A-Za-z0-9_-]{1750}$' }
+            not: { required: [pc_use] }
+          else:
+            properties:
+              pub: { pattern: '^[A-Za-z0-9_-]{43}$' }
+        - type: object
+          required: [kty, alg, pub, kid, pc_use]
+          additionalProperties: false
+          properties:
+            kty: { type: string, const: AKP }
+            alg: { type: string, const: SLH-DSA-SHA2-128s }
+            pub: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+            kid: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+            pc_use: { type: string, const: root }
     PublicAgentTokenClaims:
       allOf:
         - { $ref: "#/components/schemas/PublicIdentityMetadata" }
@@ -943,14 +1777,15 @@ components:
           required: [iss, sub, aud, jti, iat, exp, agid, own, ver]
           properties:
             iss: { type: string, format: uri }
-            sub: { type: string, description: Passport ID, not an account ID. }
+            sub: { type: string, description: Passport ID, not an account ID. Version 2 tokens require an slh1. passport ID. }
             aud: { type: string }
             jti: { type: string }
             iat: { type: integer }
             exp: { type: integer }
             nbf: { type: integer }
             agid: { type: string }
-            ver: { type: integer, const: 1 }
+            ver: { type: integer, enum: [1, 2] }
+            pid: { type: [string, 'null'], pattern: '^pass1\.[A-Za-z0-9_-]{43}$', description: Required on version 2 tokens. Must be a pass1. ID for ML-DSA-44 tokens; null only on SLH-DSA emergency root logins under `LATTICE_SIGNATURES=refuse`. }
             mnd:
               type: object
               additionalProperties: false
@@ -979,11 +1814,16 @@ components:
         - { $ref: "#/components/schemas/PublicIdentityMetadata" }
         - type: object
           required: [iss, iat, fmt, v, covers, entries, delegations, delegationWatermarks]
+          if:
+            properties:
+              v: { const: 2 }
+          then:
+            required: [passRevocations]
           properties:
             iss: { type: string, format: uri }
             iat: { type: integer }
             fmt: { type: string, const: passcontrol.revocations }
-            v: { type: integer, const: 1 }
+            v: { type: integer, enum: [1, 2] }
             covers:
               type: object
               required: [includes, excludes]
@@ -993,6 +1833,9 @@ components:
             entries:
               type: array
               items: { $ref: "#/components/schemas/PublicRevocationEntry" }
+            passRevocations:
+              type: string
+              description: Issuer origin followed by /agents/{passport}/revocations.
             delegations:
               type: array
               items:
@@ -1011,6 +1854,26 @@ components:
                     required: [issuedAtOrBefore]
                     properties:
                       issuedAtOrBefore: { type: string, format: date-time }
+    PublicPassRevocationClaims:
+      type: object
+      additionalProperties: false
+      required: [fmt, v, iss, sub, iat, passes]
+      properties:
+        fmt: { const: passcontrol.pass-revocations }
+        v: { const: 1 }
+        iss: { type: string, format: uri }
+        sub: { type: string, pattern: '^slh1\.[A-Za-z0-9_-]{43}$' }
+        iat: { type: integer, description: Unix seconds. }
+        passes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [pid, revokedAt, notValidAfter]
+            properties:
+              pid: { type: string, pattern: '^pass1\.[A-Za-z0-9_-]{43}$' }
+              revokedAt: { type: string, format: date-time }
+              notValidAfter: { type: string, format: date-time, description: The boarding pass expiry. }
     Scope:
       type: object
       properties:
@@ -1021,7 +1884,13 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        passport_pubkey: { type: [string, "null"], description: base64url Ed25519 public key; null for a DAK-only agent }
+        passport_pubkey:
+          anyOf: [*storedPassport, {type: 'null'}]
+          description: The agent's public passport ID. Null for a keyless agent.
+        passport_alg:
+          type: [string, 'null']
+          enum: [SLH-DSA-SHA2-128s, Ed25519, null]
+          description: The stored passport algorithm. Null for a keyless agent.
         status: { type: string, enum: [active, suspended, revoked] }
         budget_tokens: { type: [integer, "null"] }
         budget_cents: { type: [integer, "null"] }
@@ -1035,14 +1904,8 @@ components:
       required: [name, passportPubkey, passportProof, scopes]
       properties:
         name: { type: string, minLength: 1, maxLength: 80 }
-        passportPubkey: { type: string, description: base64url Ed25519 public key (you keep the private key) }
-        passportProof:
-          type: string
-          minLength: 86
-          maxLength: 86
-          pattern: '^[A-Za-z0-9_-]{86}$'
-          description: Canonical base64url Ed25519 proof of passport ownership, bound to this gateway and the control key owner.
-          example: "REPLACE_WITH_ACCOUNT_AND_GATEWAY_BOUND_ED25519_PASSPORT_PROOF_BASE64URL_SIGNATURE_HERE"
+        passportPubkey: *passportInput
+        passportProof: *passportProof
         expiresAt:
           type: [string, "null"]
           format: date-time
@@ -1155,8 +2018,8 @@ components:
       properties:
         id: { type: string, format: uuid }
         agent_id: { type: [string, "null"], format: uuid }
-        passport_id: { type: string }
-        jti: { type: string }
+        passport_id: { type: [string, "null"], description: "Null on a Direct Agent Key call: there is no passport." }
+        jti: { type: [string, "null"], description: "Null on a Direct Agent Key call: there is no visa." }
         provider: { type: [string, "null"] }
         model: { type: [string, "null"] }
         input_tokens: { type: [integer, "null"] }

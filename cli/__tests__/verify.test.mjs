@@ -292,7 +292,7 @@ describe("verifying a statement from the CLI", () => {
 
   it("does not let the receipt's version line raise the statement's ceiling", async () => {
     // A receipt v2 exists. A statement claiming v2 must still be refused.
-    const jws = sign(statementClaims({ v: 2 }), STATEMENT_TYP);
+    const jws = sign(statementClaims({ v: SUPPORTED_VER }), STATEMENT_TYP);
     const result = await verifyStatement(jws, { issuer: ISSUER, fetch: fetchJwks });
     expect(result).toEqual({ ok: false, reason: "unsupported_version" });
   });

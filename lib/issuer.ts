@@ -1,3 +1,5 @@
+import { loopbackInstanceOrigin } from "@/cli/artifact-jwks.mjs";
+
 /**
  * The instance's public address (PASSCONTROL_ISSUER), validated as a bare origin. Pure, so
  * browser code can share it. https only, plus loopback http for the local Docker stack;
@@ -11,13 +13,13 @@ export function parseIssuer(raw: string | undefined | null): string | null {
     if (url.pathname !== "/" || url.search || url.hash) return null;
     if (url.username || url.password) return null;
     if (url.protocol === "https:") return url.origin;
-    if (url.protocol === "http:" && isLoopback(url.hostname)) return url.origin;
-    return null;
+    return loopbackInstanceOrigin(raw);
   } catch {
     return null;
   }
 }
 
-function isLoopback(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+/** Public links prefer the validated issuer and otherwise use the request origin. */
+export function issuerOrRequestOrigin(requestUrl: string | URL): string {
+  return parseIssuer(process.env.PASSCONTROL_ISSUER) ?? new URL(requestUrl).origin;
 }

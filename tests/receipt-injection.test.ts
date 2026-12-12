@@ -89,7 +89,7 @@ describe("the inj claim", () => {
   });
 
   it("verifies with the published SDK, which reads it and does not refuse it", async () => {
-    const receipt = signReceipt({ ...INPUT, injection: inj })!;
+    const receipt = (await signReceipt({ ...INPUT, injection: inj }))!;
     const fetch = (async () => {
       const res = await jwksRoute();
       const body = await res.json();

@@ -95,7 +95,7 @@ describe("buildSessionClaims", () => {
         unpriced: null,
       };
       const { claims, bundle } = buildSessionClaims({ ...input(), rows: [ROWS[0]!, unknown, { ...unknown, receipt: null }] });
-      const seal = signSessionSeal(claims)!;
+      const seal = (await signSessionSeal(claims))!;
       const signed = verifyCompactJws(seal, loadInstanceSigner()!.publicKey, { typ: SESSION_TYP })!.claims;
       expect(signed).toMatchObject({ n: 2, nr: 3, cost: 3_000_000, unk: 1, unp: 0 });
       expect(claims.tree).toEqual([{ agt: null, par: null, n: 2, cost: 3_000_000, refused: 0 }]);
@@ -148,7 +148,7 @@ describe("buildSessionClaims", () => {
 describe("the signed seal passes both verifiers", () => {
   it("as a seal, with its bundle, against a matching journal", async () => {
     const { claims, bundle } = buildSessionClaims(input());
-    const seal = signSessionSeal(claims)!;
+    const seal = (await signSessionSeal(claims))!;
     expect(verifyCompactJws(seal, loadInstanceSigner()!.publicKey, { typ: SESSION_TYP })).not.toBeNull();
     const journal = ["r1", "r2", "r3", "r4", "r6"].map((id) => ({ id, t: 1, s: 200 }));
     const a = await sdk.verifySession({ seal, bundle, journal }, { trustedIssuers: [ISSUER], fetch: jwks });
@@ -159,14 +159,14 @@ describe("the signed seal passes both verifiers", () => {
 
   it("and a call the seal left out is caught by the journal", async () => {
     const { claims, bundle } = buildSessionClaims(input(ROWS.slice(0, 2)));
-    const seal = signSessionSeal(claims)!;
+    const seal = (await signSessionSeal(claims))!;
     const r = await sdk.verifySession({ seal, bundle, journal: ["r1", "r2", "r3"] }, { trustedIssuers: [ISSUER], fetch: jwks });
     expect(r.ok).toBe(false);
     expect(r.missing).toEqual(["r3"]);
   });
 
-  it("returns null when the instance cannot sign", () => {
+  it("returns null when the instance cannot sign", async () => {
     delete process.env.INSTANCE_SIGNING_KEY;
-    expect(signSessionSeal(buildSessionClaims(input()).claims)).toBeNull();
+    expect(await signSessionSeal(buildSessionClaims(input()).claims)).toBeNull();
   });
 });

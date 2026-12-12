@@ -151,8 +151,21 @@ const nextConfig = {
       { source: "/dashboard", headers: [noStore] },
       {
         source: "/api/:path*",
-        headers: [noStore, { key: "Content-Security-Policy", value: apiCsp }],
+        headers: [{ key: "Content-Security-Policy", value: apiCsp }],
       },
+      {
+        // Next keeps an existing config header when sending a route response.
+        source: "/api/:path((?!public/v1/(?:checkpoints(?:/[^/]+)?|receipts/[^/]+/inclusion)/?$).*)?",
+        headers: [noStore],
+      },
+      ...[
+        "/api/public/v1/checkpoints",
+        "/api/public/v1/checkpoints/:seq",
+        "/api/public/v1/receipts/:id/inclusion",
+      ].map(source => ({
+        source,
+        headers: [{ key: "Cross-Origin-Resource-Policy", value: "cross-origin" }],
+      })),
       // The JWKS is the one document other deployments are meant to fetch, so
       // the global Cross-Origin-Resource-Policy: same-origin above must not
       // apply to it. The route handler sets these too; this entry keeps the
@@ -165,6 +178,10 @@ const nextConfig = {
           { key: "Content-Security-Policy", value: apiCsp },
         ],
       },
+      ...["passcontrol-archive-seal.json", "passcontrol-pq-root.json"].map(file => ({
+        source: `/.well-known/${file}`,
+        headers: [{ key: "Access-Control-Allow-Origin", value: "*" }],
+      })),
       { source: "/login", headers: [noStore] },
       { source: "/login/:path*", headers: [noStore] },
       { source: "/signup", headers: [noStore] },

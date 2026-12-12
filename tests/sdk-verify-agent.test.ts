@@ -1,9 +1,15 @@
 import { afterEach, expect, it, vi } from "vitest";
+// These tests exercise the Ed25519 verification logic with Cloud's issuer, as
+// before T0.3. With Cloud's PQ root pinned in cli/cloud-root.json, a hosted
+// Ed25519 artifact needs an archive proof instead (tests/cloud-root-ed25519-cutover.test.ts),
+// so the embedded pin is blanked here to keep that logic covered.
+vi.mock("@/cli/cloud-root.json", () => ({ default: { issuer: "https://passcontrol.vertias.eu", thumbprint: "" } }));
 import { ed25519 } from "@noble/curves/ed25519";
 import { createHmac } from "node:crypto";
 import * as sdk from "@/sdk/verify";
 import { signCompactJws } from "@/lib/crypto/jws";
 import { buildRevocationListClaims } from "@/lib/revocation-list";
+import { withNonzeroTrailingBits } from "./helpers/ed25519-encoding";
 const issuer = "https://passcontrol.vertias.eu";
 const seed = new Uint8Array(32).fill(6);
 const pub = ed25519.getPublicKey(seed);
@@ -63,7 +69,8 @@ it("B8: followed redirect response refused even from an injected fetch", async (
   expect(await check(token(), vi.fn<typeof fetch>().mockResolvedValue(res))).toEqual({ ok: false, reason: "jwks_unreachable" });
 });
 it.each([true, false])("B9: oversized JWKS refused, advertised=%s", async (advertised) => {
-  const f = vi.fn<typeof fetch>().mockResolvedValue(new Response(' '.repeat(65537), { headers: advertised ? { "content-length": "65537" } : {} }));
+  const payload = JSON.stringify({ keys: [key], padding: "x".repeat(300_000) });
+  const f = vi.fn<typeof fetch>().mockResolvedValue(new Response(payload, { headers: advertised ? { "content-length": String(payload.length) } : {} }));
   expect(await check(token(), f)).toEqual({ ok: false, reason: "jwks_unreachable" });
 });
 it("B10: timeout also covers a fetch that ignores abort", async () => {
@@ -183,4 +190,50 @@ it('subscription door identity needs only a passport token and JWKS; no provider
   expect(await sdk.verifyAgent(t, { audience: 'https://shop.example', fetch: f })).toMatchObject({ ok: true, passport: sub });
   expect(f.mock.calls.map(([url]) => String(url))).toEqual([`${issuer}/.well-known/jwks.json`]);
   expect(await sdk.verifyAgent(t, { audience: 'https://other.example', fetch: f })).toMatchObject({ ok: false, reason: 'wrong_audience' });
+});
+
+it("rejects a noncanonical agent-token signature (nonzero trailing bits) before fetching JWKS", async () => {
+  const strictIssuer = "https://token-strict.test";
+  const parts = token({ iss: strictIssuer }).split(".");
+  const mutated = `${parts[0]}.${parts[1]}.${withNonzeroTrailingBits(parts[2]!)}`;
+  const f = transport();
+  expect(await sdk.verifyAgent(mutated, { audience: "door", trustedIssuers: [strictIssuer], fetch: f }))
+    .toEqual({ ok: false, reason: "malformed" });
+  expect(f).not.toHaveBeenCalled();
+});
+
+it("rejects a noncanonical revocation-list signature (nonzero trailing bits) before parsing claims or entering verifySigned", async () => {
+  const strictIssuer = "https://crl-strict.test";
+  const rawList = signCompactJws({
+    seed,
+    kid: "ours",
+    typ: "passcontrol-crl+jws",
+    claims: buildRevocationListClaims({ issuer: strictIssuer, entries: [] }),
+  });
+  const listParts = rawList.split(".");
+  const mutatedList = `${listParts[0]}.${listParts[1]}.${withNonzeroTrailingBits(listParts[2]!)}`;
+  let parseSpy: ReturnType<typeof vi.spyOn> | undefined;
+  const f = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+    if (String(url).endsWith("jwks.json")) return Response.json({ keys: [key] });
+    parseSpy = vi.spyOn(JSON, "parse");
+    return new Response(mutatedList, { headers: { etag: '"list"' } });
+  });
+  try {
+    expect(await sdk.verifyAgent(token({ iss: strictIssuer }), {
+      audience: "door",
+      trustedIssuers: [strictIssuer],
+      fetch: f,
+      revocation: { maxAgeSeconds: 300 },
+    })).toEqual({ ok: false, reason: "revocation_unavailable" });
+    expect(parseSpy).toBeDefined();
+    expect(parseSpy).not.toHaveBeenCalled();
+  } finally {
+    parseSpy?.mockRestore();
+  }
+});
+
+it("B9: accepts a valid 200 KB JWKS at a strict door", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+    Response.json({ keys: [key], padding: "x".repeat(200_000) }));
+  expect(await check(token(), fetch)).toMatchObject({ ok: true });
 });

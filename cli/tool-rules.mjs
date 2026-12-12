@@ -93,7 +93,7 @@ function parseRule(value) {
   const { tool, effect } = value;
   if (typeof tool !== "string" || tool.length > TOOL_RULE_LIMITS.toolLen || !TOOL_NAME.test(tool)) return null;
   if (!TOOL_RULE_EFFECTS.includes(effect)) return null;
-  const conditions = ["command", "path", "domain"].filter((k) => k in value);
+  const conditions = ["command", "path", "domain"].filter((k) => Object.hasOwn(value, k));
   if (conditions.length > 1) return null;
   const rule = { tool, effect };
   if (conditions.length === 0) return rule;
@@ -104,7 +104,7 @@ function parseRule(value) {
   if (!isPattern(pattern)) return null;
   if (kind === "command" && tool !== "Bash") return null;
   if (kind === "path") {
-    if (!(tool in PATH_FIELDS)) return null;
+    if (!Object.hasOwn(PATH_FIELDS, tool)) return null;
     const normal = pattern.replace(/\\/g, "/");
     if (!normal.startsWith("/") && !/^[A-Za-z]:\//.test(normal) && !normal.startsWith("*")) return null;
     return { ...rule, path: normal };
@@ -123,7 +123,7 @@ export function parseToolRules(value) {
   if (!isRecord(value) || Object.keys(value).some((k) => !DOC_KEYS.has(k))) return { ok: false };
   if (!Array.isArray(value.rules) || value.rules.length > TOOL_RULE_LIMITS.rules) return { ok: false };
   let approvalWaitS = DEFAULT_APPROVAL_WAIT_S;
-  if ("approval_wait_s" in value) {
+  if (Object.hasOwn(value, "approval_wait_s")) {
     const s = value.approval_wait_s;
     if (!Number.isInteger(s) || s < TOOL_RULE_LIMITS.minWaitS || s > TOOL_RULE_LIMITS.maxWaitS) return { ok: false };
     approvalWaitS = s;
@@ -398,7 +398,10 @@ function subjectFor(rule, name, toolInput, input, ignoreCase) {
   }
   if (rule.path !== undefined) {
     let raw;
-    for (const field of PATH_FIELDS[name] ?? []) if (typeof toolInput[field] === "string") raw = toolInput[field];
+    if (!Object.hasOwn(PATH_FIELDS, name)) return undefined;
+    for (const field of PATH_FIELDS[name]) {
+      if (Object.hasOwn(toolInput, field) && typeof toolInput[field] === "string") raw = toolInput[field];
+    }
     if (raw === undefined && SEARCH_TOOLS.has(name) && typeof input?.cwd === "string") raw = input.cwd;
     if (raw === undefined) return "";
     const path = normalisePath(raw);

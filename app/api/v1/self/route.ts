@@ -58,12 +58,13 @@ import { readTaint } from "@/lib/state/taint";
 import { err, errMessage } from "@/lib/gateway/responses";
 import { MICROCENTS_PER_CENT } from "@/lib/pricing";
 import { rateLimit } from "@/lib/ratelimit";
-import { readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { isBlocked, readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { passKillOptions } from "@/lib/state/pass-revocation";
 import { readPauseLiftEnd } from "@/lib/state/pause";
 import { readCurrentAgentPolicyAndShadow } from "@/lib/state/policy";
 import { isSuspended, readBudgetSnapshot } from "@/lib/state/redis";
 import { readToolRules } from "@/lib/tool-rules";
-import { missionInForce, readActiveMissionForAgent } from "@/lib/mission/store";
+import { isMandateOnly, missionInForce, readActiveMissionForAgent } from "@/lib/mission/store";
 import { memoryHoldView } from "@/lib/memory-custody/hold";
 
 const SELF_RATE_LIMIT = Number(process.env.SELF_RATE_LIMIT ?? "60");
@@ -75,13 +76,17 @@ export async function GET(req: Request): Promise<Response> {
   const authentication = await authenticateGatewayRequest(req, "self", ROUTE);
   if (!authentication.ok) return authentication.response;
   const { principal, db, credentialToken } = authentication;
+  const passportKill = principal.kind === "passport"
+    ? authentication.kill ?? await readKillState(principal.userId, passKillOptions(principal))
+    : undefined;
   const { agentId, userId } = principal;
+  if (passportKill && isBlocked(passportKill, agentId)) return err(403, "blocked_suspended");
 
   const policy = await readCurrentAgentPolicyAndShadow(db, userId, agentId);
   if (principal.kind === "passport") {
     // Without this, /self would be the one door a bare visa still opens for an
     // agent whose owner requires proof of possession.
-    const sender = await enforceSenderConstraint(req, credentialToken, principal, policy);
+    const sender = await enforceSenderConstraint(req, credentialToken, principal, policy, passportKill, db);
     if (!sender.ok) return sender.response;
   }
 
@@ -89,7 +94,7 @@ export async function GET(req: Request): Promise<Response> {
   // opaque answer: a caller cannot probe which control it tripped. A stopped
   // session is the one the proxy names, so this names it too.
   const session = readClientLineage(req.headers)?.session ?? null;
-  const [kill, suspendRead] = await Promise.all([readKillState(userId), isSuspended(agentId, session)]);
+  const [kill, suspendRead] = await Promise.all([passportKill ?? readKillState(userId), isSuspended(agentId, session)]);
   const redisSuspended = withRecordedSessionStop(suspendRead, kill, agentId, session);
   const revocation = evaluateGate({
     agentId,
@@ -168,7 +173,7 @@ export async function GET(req: Request): Promise<Response> {
   if (wantsToolRules || missionOnly) {
     const read = await readActiveMissionForAgent(db as never, userId, agentId);
     const only = missionOnly ? { only: true } : {};
-    if (read.kind === "ok" && missionInForce(read.record, Math.floor(nowMs / 1000))) {
+    if (read.kind === "ok" && !isMandateOnly(read.record) && missionInForce(read.record, Math.floor(nowMs / 1000))) {
       missionTools = { state: "ok", id: read.record.id, mode: read.record.mode, tools: read.record.document.tools, expires: read.record.document.expires, ...only };
     } else if (read.kind === "unavailable" || read.kind === "invalid") {
       missionTools = { state: "unknown", ...only };

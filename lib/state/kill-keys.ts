@@ -4,3 +4,6 @@
 
 /** One declared session's stop (sprint T8). */
 export const sessionStopKey = (agentId: string, sessionId: string) => `session_stop:${agentId}:${sessionId}`;
+
+/** Guards durable kill-state and pass revocation reloads against stale write-back. */
+export const killGenerationKey = (userId: string) => `killswitch:gen:${userId}`;

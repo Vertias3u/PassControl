@@ -4,6 +4,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const raiseSpentFloorMock = vi.fn();
 const countOpenHoldsMock = vi.fn();
 const readReservedMock = vi.fn();
+const mirrorPassesMock = vi.fn();
+
+vi.mock("@/lib/state/pass-revocation", () => ({
+  mirrorAgentPassRevocations: (...args: unknown[]) => mirrorPassesMock(...args),
+}));
 
 /**
  * The hold module is mocked, NOT re-implemented.
@@ -305,6 +310,14 @@ describe("runReconcile — passport sweep", () => {
     expect(release?.filters.some(([col, op]) => col === "previous_valid_until" && op === "lt")).toBe(
       true
     );
+  });
+
+  it("mirrors the pass revocations produced by the grace sweep under each row's tenant", async () => {
+    mirrorPassesMock.mockReset().mockResolvedValue(undefined);
+    const { db } = makeDb([], { released: [{ id: "agent-a", user_id: "tenant-a" }, { id: "agent-b", user_id: "tenant-b" }] });
+    const r = redis();
+    await runReconcile(db, r as any, { lagSeconds: 60 });
+    expect(mirrorPassesMock.mock.calls).toEqual([[db, "tenant-a", "agent-a", r], [db, "tenant-b", "agent-b", r]]);
   });
 
   it("clears both rotation columns together, never just one", async () => {

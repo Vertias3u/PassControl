@@ -1,3 +1,5 @@
+import { fakeGateway, pqPassport } from "../../../tests/support/pq-fake-gateway.mjs";
+import { deriveEd25519PublicKey } from "../../ed25519-signing.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -6,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMcpServer } from "../server.mjs";
 
 const GATEWAY = "https://gateway.test";
-const PASSPORT_ID = Buffer.alloc(32, 3).toString("base64url");
-const PASSPORT_SECRET = Buffer.alloc(32, 7).toString("base64url");
+const { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET } = pqPassport();
+const NOW = 1_700_000_000_000;
 const CLI = path.join(process.cwd(), "bin/passcontrol.mjs");
 const SCOPE = [
   { provider: "anthropic", models: ["claude-*"] },
@@ -28,13 +30,13 @@ function jwtWithScope(scope = SCOPE) {
   return `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ scope })}.test-signature`;
 }
 
-async function connect(fetchMock) {
+async function connect(fetchMock, passport = { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET }) {
   const server = createMcpServer({
     gateway: GATEWAY,
-    passportId: PASSPORT_ID,
-    passportSecret: PASSPORT_SECRET,
+    ...passport,
     fetch: fetchMock,
-    now: () => 1_700_000_000_000,
+    passStore: { load: () => null, save: () => {} },
+    now: () => NOW,
     randomUUID: () => "nonce-for-test",
   });
   const client = new Client({ name: "passcontrol-test", version: "1.0.0" });
@@ -70,9 +72,13 @@ async function connectCli() {
 }
 
 function challengeThen(fetchMock, response) {
-  fetchMock
-    .mockResolvedValueOnce(jsonResponse({ visa: jwtWithScope(), expires_in: 300 }))
-    .mockResolvedValueOnce(response);
+  const fake = fakeGateway({
+    passportId: PASSPORT_ID, liveClock: false,
+    onChallenge: () => jsonResponse({ visa: jwtWithScope(), expires_in: 300 }),
+    upstream: () => response,
+  });
+  fake.now = NOW;
+  fetchMock.mockImplementation(fake.transport);
 }
 
 afterEach(async () => {
@@ -80,6 +86,17 @@ afterEach(async () => {
     .splice(0)
     .flatMap(({ client, server }) => [client.close(), ...(server ? [server.close()] : [])]);
   await Promise.allSettled(closers);
+});
+
+it("signs a door request using the current boarding pass", async () => {
+  const fake = fakeGateway({ passportId: PASSPORT_ID, door: { id: "33333333-3333-4333-8333-333333333333" } });
+  const client = await connect(fake.transport);
+  const result = await client.callTool({ name: "sign_door_request",
+    arguments: { targetUri: "https://shop.example/checkout", method: "POST", act: "buy", commit: true } });
+  expect(result.isError, result.isError ? result.content[0]?.text : undefined).toBeFalsy();
+  expect(result.structuredContent.request.headers["signature-input"]).toContain('keyid="pass1.');
+  expect(fake.registrations).toHaveLength(1);
+  expect(fake.logins).toHaveLength(0);
 });
 
 describe("PassControl MCP server", () => {
@@ -90,6 +107,19 @@ describe("PassControl MCP server", () => {
 
     expect(result.tools.map((tool) => tool.name).sort()).toEqual(["budget", "chat", "list_models", "sign_door_request"]);
   }, 10000);
+
+  it("reports an Ed25519 passport as retired for visa tools before a network call", async () => {
+    const seed = Buffer.alloc(32, 7);
+    const fetchMock = vi.fn();
+    const client = await connect(fetchMock, {
+      passportId: Buffer.from(deriveEd25519PublicKey(seed)).toString("base64url"),
+      passportSecret: seed.toString("base64url"),
+    });
+    const result = await client.callTool({ name: "budget", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/Ed25519 passports are retired/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it("budget reads the agent's own limits from GET /api/v1/self with its visa", async () => {
     // 1.4.0 candidate 2: an agent that can read its budget can pick a cheaper model
@@ -160,22 +190,24 @@ describe("PassControl MCP server", () => {
       },
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][0]).toBe(`${GATEWAY}/api/auth/challenge`);
-    const challenge = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${GATEWAY}/api/auth/passes`);
+    expect(fetchMock.mock.calls[1][0]).toBe(`${GATEWAY}/api/auth/challenge`);
+    const challenge = JSON.parse(fetchMock.mock.calls[1][1].body);
     const payload = JSON.parse(Buffer.from(challenge.payload, "base64url").toString("utf8"));
-    expect(payload).toMatchObject({ passport_id: PASSPORT_ID, nonce: "nonce-for-test" });
+    expect(payload).toMatchObject({ passport_id: PASSPORT_ID, nonce: "nonce-for-test", pass_id: expect.stringMatching(/^pass1\./) });
     expect(challenge.signature).toBeTruthy();
 
-    expect(fetchMock.mock.calls[1][0]).toBe(`${GATEWAY}/api/v1/anthropic/v1/messages`);
-    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+    expect(fetchMock.mock.calls[2][0]).toBe(`${GATEWAY}/api/v1/anthropic/v1/messages`);
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({
       method: "POST",
       headers: {
         authorization: `Bearer ${jwtWithScope()}`,
         "content-type": "application/json",
+        "x-passcontrol-proof": expect.any(String),
       },
     });
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
       model: "claude-haiku-4-5",
       max_tokens: 42,
       messages: [{ role: "user", content: "Say hello." }],
@@ -206,8 +238,8 @@ describe("PassControl MCP server", () => {
       arguments: { provider: "groq", model: "llama-3.1-8b-instant", messages },
     });
 
-    expect(fetchMock.mock.calls[1][0]).toBe(`${GATEWAY}/api/v1/groq/chat/completions`);
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+    expect(fetchMock.mock.calls[2][0]).toBe(`${GATEWAY}/api/v1/groq/chat/completions`);
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
       model: "llama-3.1-8b-instant",
       messages,
     });
@@ -216,7 +248,7 @@ describe("PassControl MCP server", () => {
 
   it("refuses xAI, which the gateway serves only through Responses, without a proxied call", async () => {
     const fetchMock = vi.fn();
-    fetchMock.mockResolvedValue(jsonResponse({ visa: jwtWithScope(), expires_in: 300 }));
+    challengeThen(fetchMock, jsonResponse({}));
     const client = await connect(fetchMock);
     const result = await client.callTool({
       name: "chat",
@@ -250,14 +282,13 @@ describe("PassControl MCP server", () => {
   });
 
   it("lists model patterns from the gateway-issued visa scope without exposing the visa", async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(
-      jsonResponse({ visa: jwtWithScope(), expires_in: 300 })
-    );
+    const fetchMock = vi.fn();
+    challengeThen(fetchMock);
     const client = await connect(fetchMock);
 
     const result = await client.callTool({ name: "list_models", arguments: {} });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result.structuredContent).toEqual({
       models: [
         { provider: "anthropic", model: "claude-*" },

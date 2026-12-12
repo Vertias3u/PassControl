@@ -47,6 +47,18 @@ The rule limits the initial credential destination: the SDK pins it to exactly t
 and refuses to attach it anywhere else, so a gateway value that is loose about scheme or path
 would weaken the pin it is used to define.
 
+## Before the passport examples
+
+In the [dashboard](https://passcontrol.vertias.eu/dashboard), choose **Issue passport**
+and save the private passport when it is revealed. Its public ID is `PASSPORT_ID`;
+the private key is `PASSPORT_SECRET`. Load both into your application's private
+environment. The SDK does not read the CLI login config.
+
+For simpler setup, use **Connect an agent** in the dashboard to issue a Direct Agent
+Key and copy its provider-native base URL, key, and concrete model into your existing
+provider SDK. That path needs no passport or visa-minting SDK; see the
+[Direct Agent Key setup](https://github.com/Vertias3u/PassControl/blob/main/README.md#cloud).
+
 ## Drop-in with the OpenAI SDK
 
 ```ts
@@ -200,3 +212,56 @@ the CLI's OS credential store. The CLI's storage declarations are not storage at
 Signed receipts are issuer assertions and best-effort, not proof of complete logging or
 provider billing. The SDK exports statement/inclusion verification; statement retrieval
 methods target Cloud's service and do not add it to a self-hosted installation.
+
+### Verify post-quantum instance signatures
+
+The receipt, agent token, statement, session and mandate verifiers accept both
+generations of instance signatures. For post-quantum signatures, supply the
+issuer’s root thumbprint from a trusted source.
+
+```ts
+import { verifyReceipt } from "passcontrol/verify";
+
+function verifyPinnedReceipt(receipt: string, issuer: string, rootThumbprint: string) {
+  return verifyReceipt(receipt, {
+    trustedIssuers: [issuer],
+    pinnedRoots: { [issuer]: rootThumbprint },
+  });
+}
+```
+
+Use the issuer's origin as the key in a plain `pinnedRoots` object, with an
+optional trailing slash. HTTPS and exact HTTP loopback hosts (`localhost`,
+`127.0.0.1`, and `[::1]`) are supported. A configured pin takes precedence over `trustOnFirstUse`.
+Invalid, conflicting, or malformed `pinnedRoots` values fail closed (returning
+`root_not_pinned` for PQ verification, or `archive_unavailable` on legacy request
+signatures) without falling back to `trustOnFirstUse`. For issuers without a
+configured pin, `trustOnFirstUse: true` allows the verifier to learn the root
+from the issuer's dual-signed anchor. The process remembers the first verified
+anchor for each issuer and fetch transport.
+
+Set `requirePostQuantum: true` to require a valid archive inclusion proof under a
+pinned root for Ed25519 signatures (missing or invalid evidence returns
+`archive_proof_required`). Even without `requirePostQuantum`, when `pinnedRoots`
+pins an issuer, ordinary Ed25519 verification checks the issuer's archive seal to
+enforce cutover: HTTP 404 means no cutover is published, while a network error,
+timeout, unexpected status, malformed seal, or missing pinned root fails closed
+with `archive_unavailable` (retry later rather than accepting the artifact or
+treating it as forged). A caller with an authenticated cutover can also pass
+`cutover` in Unix seconds to reject Ed25519 artifacts issued after that time.
+These options also apply when checking a live mandate with `checkMandate`.
+
+For version 6 receipts, `verifyReceipt` accepts an optional `checkpointCache`
+(`Map`) next to `jwksCache` to reuse verified online checkpoints across calls;
+when `jwksCache` is passed without `checkpointCache`, verified checkpoints share
+the `jwksCache` lifetime by default, while each receipt still runs its own
+inclusion lookup and proof check. If an online lookup returns `pending` and the
+optional self-host wake-up call fails or times out during a slow seal,
+`verifyReceipt` preserves `finality: "pending"` rather than returning
+`unverified`.
+
+For post-quantum passports, a live mandate request must be signed by the same
+boarding pass (`keyid`) that minted its `Agent-Token` (`pid`), or the check
+refuses with `invalid_proof`. Minting the token with `createAgentTokenProof` and
+signing with `signAgentRequest` inside one `createPassManager().withPass(...)`
+callback keeps both on the same pass.

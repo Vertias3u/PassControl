@@ -226,8 +226,20 @@ then `.passcontrol`, then `~/.config/passcontrol/config`; keep passport secrets 
 control. `passcontrol key status` shows local custody; `passcontrol key migrate` moves a
 file key to macOS Keychain, Linux Secret Service, or Windows DPAPI-backed storage. An
 OS profile holds a marker rather than requiring the secret in `.passcontrol`. Existing
-file fallbacks can be used with a warning. Gateway custody labels are DECLARED evidence,
+file fallbacks can be used with a warning when strict mode is off. Gateway custody labels are DECLARED evidence,
 not proof of storage; the signing process can still read the secret.
+
+New Passport keys saved by login, agent create --write, dedicated tool profiles, or
+init with a new secret use the OS credential store first, with verified readback.
+If the store is unavailable, the CLI saves the key in the private configuration file
+and prints how to move it later: `passcontrol key migrate --to os`.
+Set `PASSCONTROL_KEY_STORAGE=file` to choose file storage for CI or containers.
+Set `PASSCONTROL_KEY_STRICT=1` to require OS storage: file keys, environment secret
+overrides, file fallback on read failure, and file writes on creation are refused.
+Strict mode takes precedence over the file opt-out. `passcontrol key status` shows
+whether strict mode is on. Existing file keys keep working with strict mode off;
+upgrading never migrates them silently. Explicit environment secrets still take
+precedence when strict mode is off.
 
 For a Passport created in the dashboard, choose SDK, Sidecar/static-key tool, or MCP before
 issuance. Sidecar and MCP lead with `passport import`: the public command contains only the
@@ -245,16 +257,25 @@ are not hard provider output ceilings: actual use can exceed them. Unknown/broke
 stream usage keeps at least the estimate; abandoned holds do not expire. Lost established
 counters refuse with `503 blocked_budget_state`. See [recovery](./docs/budget-recovery.md).
 
-To watch a budget bite, set a tiny one — e.g. **Token budget = 50** — then run the agent
-again:
+### Hit a limit on purpose
 
-```
-✗ proxy error 402: {"error":"blocked_budget"}
-```
+Use a disposable test agent with a priced built-in provider in API-key mode, not a
+subscription or the keyless demo. First make one small successful call; that call can
+incur provider charges. Wait for it to finish and stop other traffic from this agent.
 
-The gateway blocked it before spending a cent. Raise the budget back up and it works again.
-Cost budgets use whole cents; whether an estimate exceeds a cap depends on the model,
-input, output limit, and remaining spend. Do not assume 2,000 tokens always costs 1¢.
+1. In the dashboard fleet, find the agent used by that call. Open **Edit budgets**
+   (**Budgets** on a narrow screen), note the existing **Cost cap (USD, cumulative)**,
+   set it to **0.00**, and click **Save budgets**.
+2. Retry the same call. Expect HTTP **402**: the cumulative cost cap refuses admission
+   before a provider call. If another budget rule refuses first, restore the cap and
+   inspect the call in Activity before continuing.
+3. Restore the exact previous cap (blank means unlimited) and click **Save budgets**.
+4. Click **Suspend agent** (**Suspend** on a narrow screen), wait for confirmation,
+   and retry. Expect the request to be refused by the agent's stop. When finished,
+   click **Reactivate agent** (**Reactivate** on a narrow screen) to restore it.
+
+Cost budgets use whole cents; whether an estimate exceeds a nonzero cap depends on the
+model, input, output limit, and remaining spend. Do not assume 2,000 tokens always costs 1¢.
 Custom endpoints are unpriced: token accounting continues, nothing is charged to the cost
 budget, and an agent with a dollar limit is refused them. Built-in unknown models use provider fallback pricing.
 
@@ -280,9 +301,22 @@ A receipt is an issuer-signed record of a gateway decision. Approvals and refusa
 be signed, but signing and persistence are best-effort. Verification detects changes to
 that artifact; it does not independently prove provider execution or billing.
 
-### a. Turn receipts on
+### Cloud: copy and verify in the dashboard
 
-They need a signing key. Generate one:
+Open the dashboard's **Activity**, select the API call, and click **Copy receipt**
+in **Signed receipt**. Follow the drawer's **receipt verifier** link, paste the
+artifact, and verify its signature and issuer. For Cloud, the expected issuer is
+`https://passcontrol.vertias.eu`; use the Cloud verifier at
+[Verify receipt](https://passcontrol.vertias.eu/verify/receipt).
+
+If **Signed receipt** says **Not recorded**, read the explanation in that drawer:
+older rows, deployments without signing, or signing failures can have no receipt;
+absence is not evidence either way. Subscription reports never have gateway receipts.
+Cloud users do not need to generate or configure a server signing key.
+
+### a. Self-host operators only: turn receipts on
+
+Your self-hosted server needs a signing key. Generate one:
 
 ```bash
 passcontrol keygen instance
@@ -328,10 +362,14 @@ node -e "fetch(new URL('/.well-known/jwks.json', process.env.PASSCONTROL_ISSUER)
 > signed by nothing, and every attempt to check one fails with *"the issuer does not publish
 > this signing key"* — which looks exactly like a forgery and isn't one.
 
-### b. Get a receipt
+### b. Optional: fetch a receipt with a control key
 
 Set `PASSCONTROL_ISSUER` and the workspace control key `PASSCONTROL_API_KEY` in your
-shell environment first. Make a call, then fetch the latest visible row and its receipt
+shell environment first. `passcontrol login` saves its read-only control key as
+`PASSCONTROL_API_KEY` in the config path it prints (global by default, project
+`.passcontrol` with `--project`); it does not export it into your shell. Load that
+value privately into this terminal without pasting it into logs or source control.
+Make a call, then fetch the latest visible row and its receipt
 with Node (the same command works on Windows). Use an isolated agent without concurrent
 traffic; the latest row is not guaranteed to belong to this call, and logging is asynchronous:
 
@@ -348,7 +386,8 @@ nothing else to send with it.
 
 *(Fetching a receipt requires your API key: the receipt is meant to be handed to a stranger,
 but **you** decide which stranger. If `receipt` comes back `null` with
-`reason: "receipts_not_enabled"`, revisit step a.)*
+`reason: "receipts_not_enabled"`, self-host operators should revisit step a;
+Cloud users should read the call drawer's missing-receipt explanation.)*
 
 ### c. Check it the way an outsider would
 

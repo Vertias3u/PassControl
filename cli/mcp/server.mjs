@@ -30,6 +30,7 @@ function toolError(error) {
 }
 
 export function createMcpServer(options) {
+  const signDoorRequest = createDoorSigningPath(options);
   const gateway = createGatewayClient(options);
   const server = new McpServer(
     { name: "passcontrol", version: PACKAGE_VERSION },
@@ -146,7 +147,7 @@ export function createMcpServer(options) {
       annotations:{destructiveHint:false,idempotentHint:false,openWorldHint:true},
     },
     async input=>{
-      try { const result=await createDoorSigningPath(options)(input);return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result}; }
+      try { const result=await signDoorRequest(input);return {content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result}; }
       catch(error){return toolError(error);}
     }
   );

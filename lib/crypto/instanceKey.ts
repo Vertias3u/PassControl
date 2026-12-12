@@ -12,7 +12,8 @@
 // are off", which is a supported configuration — so every loader returns null
 // instead. The receipt is built inline in the writeLog argument list inside
 // reconcile(), and a throw at that point takes out the whole tasks array.
-import { ed25519 } from "@noble/curves/ed25519";
+import { deriveEd25519PublicKey } from "@/cli/ed25519-signing.mjs";
+import { decodeEd25519PublicKey } from "@/cli/ed25519-verification.mjs";
 import { parseIssuer } from "@/lib/issuer";
 import { base64urlToBytes, bytesToBase64url } from "../encoding";
 import { jwkThumbprint } from "./ed25519";
@@ -20,7 +21,6 @@ import { jwkThumbprint } from "./ed25519";
 export { jwkThumbprint } from "./ed25519";
 
 const SEED_BYTES = 32;
-const PUBLIC_KEY_BYTES = 32;
 
 export interface InstanceSigner {
   seed: Uint8Array;
@@ -69,7 +69,7 @@ function decodeSeed(raw: string | undefined): Uint8Array | null {
 }
 
 function toSigner(seed: Uint8Array): InstanceSigner {
-  const publicKey = ed25519.getPublicKey(seed);
+  const publicKey = deriveEd25519PublicKey(seed);
   return { seed, publicKey, kid: publicJwk(publicKey).kid };
 }
 
@@ -117,14 +117,12 @@ function decodeHistoryEntry(raw: string): InstanceVerifier | null {
   const kid = raw.slice(0, sep).trim();
   const x = raw.slice(sep + 1).trim();
   if (!kid || !x) return null;
-  try {
-    const publicKey = base64urlToBytes(x.replace(/\+/g, "-").replace(/\//g, "_"));
-    if (publicKey.length !== PUBLIC_KEY_BYTES) return null;
-    // Recomputed, not trusted. This is the check that catches a pasted seed.
-    return publicJwk(publicKey).kid === kid ? { publicKey, kid } : null;
-  } catch {
-    return null;
-  }
+  // Operators may have pasted standard base64 or padding; the old reader accepted
+  // both, so normalise the spelling before the strict point check.
+  const publicKey = decodeEd25519PublicKey(x.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+  if (!publicKey) return null;
+  // Recomputed, not trusted. This is the check that catches a pasted seed.
+  return publicJwk(publicKey).kid === kid ? { publicKey, kid } : null;
 }
 
 // Same reasoning as the signer cache: keyed on the raw string so an appended
@@ -189,7 +187,7 @@ export function loadInstanceVerifiers(): InstanceVerifier[] {
 
 /**
  * The `iss` claim, and the origin from which another instance resolves our
- * JWKS. Operator-supplied and validated as a bare https origin.
+ * JWKS. Operator-supplied and validated as a bare HTTPS or HTTP loopback origin.
  *
  * Never derived from the Host header: that is attacker-controlled, and an
  * issuer an attacker can choose is an issuer they can point at a key set they

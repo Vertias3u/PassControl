@@ -131,7 +131,7 @@ describe("key-import configure handoff", () => {
 //
 // So this runs the generated command through the shipped binary. The id is
 // well-formed base64url characters but the wrong length, which means success
-// looks like the CLI's own "--id must be a 32-byte Ed25519" complaint — proof it
+// looks like the CLI's own "Expected an slh1\. post-quantum passport ID" complaint — proof it
 // PARSED the value — while the failure we are guarding against is a usage error,
 // which is what a swallowed flag produces. It stops before any prompt or write.
 describe("the generated command, through the shipped CLI", () => {
@@ -146,6 +146,7 @@ describe("the generated command, through the shipped CLI", () => {
         PATH: process.env.PATH ?? "",
         HOME: home,
         USERPROFILE: home,
+        XDG_CONFIG_HOME: home,
         NO_COLOR: "1",
         NODE_ENV: "test",
         PASSCONTROL_FORCE_INSTALLED: "1",
@@ -160,7 +161,7 @@ describe("the generated command, through the shipped CLI", () => {
       passportId: "--an-id-that-begins-like-a-flag",
     });
     const failure = await run(command);
-    expect(failure.stderr).toMatch(/--id must be a 32-byte Ed25519/);
+    expect(failure.stderr).toMatch(/Expected an slh1\. post-quantum passport ID/);
     expect(failure.stderr, "the id was swallowed as a flag name").not.toMatch(/Usage:/);
     expect(failure.stderr, "the gateway was rejected").not.toMatch(/absolute URL|bare HTTPS origin/);
   }, 20000);
@@ -171,7 +172,7 @@ describe("the generated command, through the shipped CLI", () => {
       passportId: "ordinary-looking-id",
     });
     const failure = await run(command);
-    expect(failure.stderr).toMatch(/--id must be a 32-byte Ed25519/);
+    expect(failure.stderr).toMatch(/Expected an slh1\. post-quantum passport ID/);
     expect(failure.stderr).not.toMatch(/Usage:/);
   }, 20000);
 });

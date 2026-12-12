@@ -1,3 +1,5 @@
+import { PASSPORT_RETIRED_MESSAGE } from "./challenge-errors.mjs";
+
 // Import reporting is shared as a tiny pure module so the CLI's terminal
 // branch is tested as behaviour, not merely as a source-text string. In
 // particular, a file whose agents were all REFUSED must never print the
@@ -52,6 +54,10 @@ export function passportReattachmentLines(report, results, { preview = false, da
     const code = results[i]?.code ?? "attach_failed";
     const reason = code === "key_unavailable" ? "private key unavailable on this machine" : code;
     const name = terminalSafe(entry.name);
+    if (code === "passport_algorithm_retired") {
+      lines.push(`${name} — ${PASSPORT_RETIRED_MESSAGE}`);
+      return;
+    }
     // A link only for an id that is a real UUID: a server-chosen id must not shape a path.
     lines.push(UUID_SHAPE.test(String(entry.id))
       ? `${name} — restored without a passport (${reason}). Re-attach it from the agent's page in the dashboard: ${dashboardOrigin}/dashboard/agents/${entry.id}`

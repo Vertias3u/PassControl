@@ -205,6 +205,7 @@ export const GROUPS = [
       // secret is read from a hidden prompt that the command owns — it must
       // never be reachable as a bare selection that then asks for a key.
       command({ id: "passport-import", label: "Import an issued passport", run: ["passport", "import"], detail: "passport import --global", description: "Prove a passport secret against its public ID, then store it in the OS store.", effect: "local_write", network: "none", needsArgs: true, current: currentFrom("key") }),
+      command({ id: "selftest", label: "Test the current passport", run: ["selftest"], detail: "selftest", description: "Check the passport with a governed demo call.", effect: "tenant_write", network: "gateway" }),
     ],
   },
   {
@@ -258,12 +259,14 @@ export const GROUPS = [
  */
 export const HIDDEN = {
   help: "the menu replaces it in this mode",
+  checkpoints: "an operator command for self-hosted instances; scheduled builds normally seal each hour",
   settings: "this is the menu itself",
   menu: "an alias of settings",
   fleet: "an alias of `agent`, already listed once under Fleet",
   agent: "reached through its subcommands under Fleet",
   key: "reached through its subcommands under Trust",
   keygen: "reached through its `instance` subcommand under Trust",
+  instance: "offline post-quantum root ceremony (`anchor`, `verify-anchor`): run once by the operator with secrets on hand, never from a menu",
   verify: "reached through its subcommands under Evidence",
   try: "kept as an explanatory compatibility error, but no longer performs an operation",
   seal: "needs a session and an agent, both named by `sessions`, which is listed under Money",

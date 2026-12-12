@@ -13,9 +13,17 @@ export default defineConfig({
     // Both CI jobs are required: verify runs unit/Redis, rls runs real DB tests.
     ...(lane === "database" ? { include: databaseTests } : {}),
     // The promise lane runs on its own (npm run test:promises); test:release requires it.
-    exclude: [...configDefaults.exclude, "tests/promises/**", ...(lane === "unit" ? databaseTests : [])],
+    // Standalone example packages use node:test and their own dependencies;
+    // run their npm test from the example directory. Root coverage lives in tests/.
+    exclude: [...configDefaults.exclude, "tests/promises/**", "examples/*/*.test.mjs", ...(lane === "unit" ? databaseTests : [])],
     reporters: ["default", "./tests/support/skip-reporter.ts"],
+    globalSetup: ["./tests/support/xdg-config-global.ts"],
+    setupFiles: ["./tests/support/xdg-config-worker.ts"],
     allowOnly: false,
+    // Let Vitest install jsdom's storage globals without Node's native accessors.
+    execArgv: process.allowedNodeEnvironmentFlags.has("--no-experimental-webstorage")
+      ? ["--no-experimental-webstorage"]
+      : [],
     // Several security/release tests intentionally spawn npm, bash, and one
     // stubbed psql process per migration. Unbounded file parallelism turns the
     // 5s assertion timeout into a CPU-contention lottery on CI and developer
@@ -23,7 +31,9 @@ export default defineConfig({
     maxWorkers: 4,
     testTimeout: 15_000,
     // The instance address passport proofs are checked against (owner 2026-11-24).
-    env: { PASSCONTROL_ISSUER: "http://localhost:3000" },
+    // Legacy onboarding tests exercise file custody. OS-default tests inject a
+    // fake credential store and explicitly select OS storage instead.
+    env: { PASSCONTROL_ISSUER: "http://localhost:3000", PASSCONTROL_KEY_STORAGE: "file", PASSCONTROL_KEY_STRICT: "" },
   },
   resolve: {
     alias: {

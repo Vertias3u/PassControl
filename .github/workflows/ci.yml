@@ -58,7 +58,8 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          # The PQ OpenSSL cross-check runs on Node 26 and CI rejects skips.
+          node-version: 26
           cache: npm
 
       # Reproducible install straight from the committed lockfile.
@@ -136,7 +137,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
 
       - name: Install
@@ -155,7 +156,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
 
       - uses: supabase/setup-cli@v3
@@ -192,7 +193,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
 
       - name: Install test dependencies

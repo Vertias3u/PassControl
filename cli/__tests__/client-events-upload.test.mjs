@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 
 import { createCallUploader, CLIENT_EVENTS_PATH } from "../client-events-upload.mjs";
 import { OTLP_LOGS_PATH } from "../otlp-logs.mjs";
@@ -360,9 +360,6 @@ const FIXTURE_SESSION = "11111111-1111-4111-8111-111111111111";
 // The identity values Claude Code attaches to every record (scrubbed in the fixture).
 const IDENTITY = ["owner@example.test", "00000000-0000-4000-8000-0000000000aa", "user_00000000000000000000000000", "00000000-0000-4000-8000-0000000000bb", "0".repeat(64)];
 
-const b64url = (bytes) =>
-  Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
 let servers = [];
 afterEach(async () => {
   for (const s of servers) if (s.listening) await new Promise((r) => s.close(r));
@@ -377,15 +374,12 @@ async function listen(server) {
 
 async function sidecarWithGateway(options = {}) {
   const uploads = [];
+  const auth = nodePqAuth({ visa: "fake.visa.token" });
   const gateway = http.createServer((req, res) => {
+    if (auth(req, res)) return;
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
-      if (req.url === "/api/auth/challenge") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-        return;
-      }
       if (req.url === CLIENT_EVENTS_PATH) {
         uploads.push({ method: req.method, headers: req.headers, raw: Buffer.concat(chunks).toString("utf8") });
         res.writeHead(200, { "content-type": "application/json" });
@@ -397,16 +391,16 @@ async function sidecarWithGateway(options = {}) {
     });
   });
   const gatewayPort = await listen(gateway);
-  const secret = ed25519.utils.randomPrivateKey();
+  const { passportId, passportSecret } = pqPassport();
   const sidecar = createSidecar({
     gateway: `http://127.0.0.1:${gatewayPort}`,
-    passportId: b64url(ed25519.getPublicKey(secret)),
-    passportSecret: b64url(secret),
+    passportId,
+    passportSecret,
     ...options,
   });
   const port = await listen(sidecar.server);
-  localKeys.set(port, sidecarKey(options.passportSecret ?? b64url(secret)));
-  return { sidecar, port, uploads, callerKey: sidecarKey(options.passportSecret ?? b64url(secret)) };
+  localKeys.set(port, sidecarKey(options.passportSecret ?? passportSecret));
+  return { sidecar, port, uploads, callerKey: sidecarKey(options.passportSecret ?? passportSecret) };
 }
 
 // The sidecar's own paths ask for its key (review C-03 follow-up).

@@ -10,6 +10,7 @@
 // Bearer visa, not a cookie), so nothing upstream gates them either. Read the
 // limiter below as the whole perimeter, because it is.
 
+import { issuerOrRequestOrigin } from "@/lib/issuer";
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { clientIp } from "@/lib/http/client-ip";
 import { NextResponse } from "next/server";
@@ -97,7 +98,7 @@ export async function POST(req: Request): Promise<Response> {
     oneCommand: body?.one_command === true,
   });
 
-  const origin = new URL(req.url).origin;
+  const origin = issuerOrRequestOrigin(req.url);
   return NextResponse.json(
     {
       device_code: deviceCode,

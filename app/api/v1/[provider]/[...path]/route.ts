@@ -8,12 +8,14 @@
 //   7 inject + forward  8 stream tee  9 waitUntil reconcile + audit log
 export const runtime = "edge";
 
+import { issuerOrRequestOrigin, parseIssuer } from "@/lib/issuer";
 import { waitUntil } from "@vercel/functions";
 import { schedulePauseCascade } from "@/lib/standing/cascade";
 import { hasPeriodSnapshot } from "@/lib/state/period-snapshot";
 import { readClientLineage, sessionStoppedMessage, subagentCapMessage } from "@/lib/client-lineage";
 import { verifyVisa } from "@/lib/auth/visa";
-import { readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { isBlocked, readKillState, withRecordedSessionStop } from "@/lib/state/killswitch";
+import { passKillOptions } from "@/lib/state/pass-revocation";
 import {
   isSuspended,
   getCachedEndpoint,
@@ -204,6 +206,22 @@ const MAX_ERROR_BODY_BYTES = 64 * 1024;
 // of the list's own length cap, so one client request can never fan out across
 // providers even if a longer list reaches the column some other way.
 const MAX_ATTEMPTS = 1 + MAX_FALLBACKS;
+
+// Body-only guidance shared by provider and demo budget refusals; never use
+// request headers or URL to choose the dashboard's public origin.
+function budgetRefusalBody(error: "blocked_budget" | "blocked_budget_period" | "blocked_budget_pause", agentId: string, detail?: string) {
+  const messages = {
+    blocked_budget: "This call would exceed this agent's cumulative spending limit; the owner can raise it on the agent's page.",
+    blocked_budget_period: "This call would exceed this agent's spending limit for this period; the owner can raise it on the agent's page or wait for the period to reset.",
+    blocked_budget_pause: "This agent reached its budget pause line; the owner can temporarily lift the pause on the agent's page while the spending limit still applies.",
+  };
+  const origin = parseIssuer(process.env.PASSCONTROL_ISSUER);
+  return {
+    error,
+    message: detail ?? messages[error],
+    ...(origin ? { dashboard: `${origin}/dashboard/agents/${encodeURIComponent(agentId)}#agent-operate` } : {}),
+  };
+}
 
 
 interface Ctx {
@@ -797,6 +815,9 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   const authentication = await authenticateGatewayRequest(req, provider, "api.proxy", { acceptDelegated: true });
   if (!authentication.ok) return authentication.response;
   const { principal, db, credentialToken } = authentication;
+  const passportKill = principal.kind === "passport"
+    ? authentication.kill ?? await readKillState(principal.userId, passKillOptions(principal))
+    : undefined;
   const agentId = principal.agentId;
   const userId = principal.userId;
   const scopes = principal.scopes;
@@ -837,13 +858,16 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   let passportAuthMethod: Exclude<AuthMethod, "direct_key"> = "passport";
   // Only ever set by observe mode. Rides to the audit row and stops there.
   let senderProofWould: SenderProofObservation | undefined;
-  if (principal.kind === "passport") {
+  const passportBlocked = Boolean(passportKill && isBlocked(passportKill, agentId));
+  if (principal.kind === "passport" && !passportBlocked) {
     currentPolicySnapshot = await readCurrentAgentPolicyAndShadow(db, userId, agentId);
     const senderConstraint = await enforceSenderConstraint(
       req,
       credentialToken,
       principal,
-      currentPolicySnapshot
+      currentPolicySnapshot,
+      passportKill,
+      db,
     );
     if (!senderConstraint.ok) return senderConstraint.response;
     passportAuthMethod = senderConstraint.authMethod;
@@ -922,7 +946,9 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   // caller a reference that 404s. The header's contract is "this id names a
   // decision the gateway recorded", and it has to stay true to be worth having.
   const errR = (status: number, code: string, message?: string) =>
-    new Response(JSON.stringify(message ? { error: code, message } : { error: code }), {
+    new Response(JSON.stringify(
+      code === "blocked_budget" ? budgetRefusalBody(code, agentId) : message ? { error: code, message } : { error: code }
+    ), {
       status,
       headers: { "content-type": "application/json", "x-passcontrol-receipt-id": receiptId },
     });
@@ -957,7 +983,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
     }
     return { mission: { id: record.id, hash: record.currentHash, decision } };
   };
-  const safeReceipt = (input: Parameters<typeof signReceipt>[0]): string | null => {
+  const safeReceipt = (input: Parameters<typeof signReceipt>[0]): ReturnType<typeof signReceipt> => {
     try {
       return signReceipt({ ...input, ...missionReceipt(input.provider, input.model) });
     } catch {
@@ -971,6 +997,106 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   let ownerRead: Promise<OwnerClaim | null> | null = null;
   const currentOwner = () =>
     (ownerRead ??= readCurrentOwner(db, userId).catch(() => null));
+
+  let blockedLivePeriod: ReturnType<typeof periodFromRead> | undefined;
+  let policyRevision: string | undefined;
+  // Set once the policy gate has run, and read by the log helpers below —
+  // which are defined first, so this is a `let` rather than a parameter on every
+  // one of them. Stays undefined when the agent has no shadow policy, and the
+  // key is then omitted from the insert entirely (see lib/log.ts).
+  let shadowWould: string | undefined;
+  // Set at the pause step (4d) when the call goes on with the owner's cheaper
+  // model (1.6.0, L7): the model the agent asked for. Declared here, before the
+  // log helpers that read it, for the reason `shadowWould` is.
+  let switchedFrom: string | null = null;
+  let switchedTo: string | null = null;
+
+  const logBlocked = (
+    status: Parameters<typeof writeLog>[0]["status"],
+    model?: string,
+    httpStatus = 403,
+    /** blocked_budget_pause: what was reached, for the Telegram button prompt (L4b). */
+    pause?: { reached: string; percent: number }
+  ) => {
+    // Workspace alerts (plans/workspace-alerts.md): after the refusal is
+    // decided and answered, inside waitUntil, never awaited by the response.
+    // The status filter costs nothing; notifyWorkspace then spends one Redis
+    // SET NX before anything else and never throws.
+    const alert = alertForGatewayStatus(status);
+    if (alert) {
+      waitUntil(
+        notifyWorkspace({ userId, agentId, type: alert, status, model, origin: issuerOrRequestOrigin(req.url), ...(pause ? { pause } : {}) })
+      );
+    }
+    // A budget pause also cancels the Actions runs this agent left going (idea 14, D3): at most
+    // once per window, off the request's path, shadow unless both switches say Live.
+    if (status === "blocked_budget_pause") schedulePauseCascade(userId, agentId);
+    // The refusal says what a heads-up (L8) would have: this period's is spent.
+    if ((status === "blocked_budget_pause" || status === "blocked_budget_period") && blockedLivePeriod?.mode === "set") {
+      const kind = blockedLivePeriod.kind;
+      waitUntil(markBudgetNotice(agentId, "headsup", kind, Date.now()).catch(() => undefined));
+    }
+    waitUntil(
+      (async () => {
+        const receipt = safeReceipt({
+            receiptId,
+            ...receiptIdentity,
+            agentId,
+            provider,
+            model,
+            method: req.method,
+            path: path.join("/"),
+            rawBody: capturedBody,
+            inputTokens: 0,
+            outputTokens: 0,
+            costMicrocents: 0,
+            status,
+            httpStatus,
+            startedAt: started,
+            latencyMs: Date.now() - started,
+            policyRevision,
+            owner: await currentOwner(),
+        });
+        return writeLog({
+          id: receiptId,
+          receipt: receipt instanceof Promise ? await receipt : receipt,
+          agentId,
+          userId,
+          ...logIdentity,
+          provider,
+          model,
+          status,
+          latencyMs: Date.now() - started,
+          ...(shadowWould ? { policyShadowWould: shadowWould } : {}),
+          ...(senderProofWould ? { senderProofWould } : {}),
+          // A switched call refused later (a hard limit, a 503): the row says what it asked for.
+          ...(switchedFrom && model && model !== switchedFrom ? { requestedModel: switchedFrom } : {}),
+        });
+      })()
+    );
+  };
+
+  const captureBlocked = (code: string, status: number, controlScope?: string) =>
+    waitUntil(
+      captureSecurityEvent(`proxy.${code}`, {
+        route: "api.proxy",
+        method: req.method,
+        status,
+        provider,
+        agentId,
+        jti,
+        code,
+        controlScope,
+      })
+    );
+
+  // A pass revocation already known at admission goes straight through
+  // the blocked_killed path before reading policy or evaluating a sender proof.
+  if (passportKill?.passRevoked) {
+    logBlocked("blocked_killed");
+    captureBlocked("blocked_killed", 403);
+    return errR(403, "blocked_suspended");
+  }
 
   // The passport path began this snapshot before the rate limiter because the
   // sender proof is authentication. Direct keys retain the previous ordering.
@@ -1005,6 +1131,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   // no snapshot to fall back to here — the hold script falls back to the last
   // limit its own period snapshot enforced instead (see PeriodLimit).
   const livePeriod = periodFromRead(currentPolicySnapshot.period);
+  blockedLivePeriod = livePeriod;
   // A DOLLAR limit, as opposed to a token cap: the cost cap or a periodic limit.
   // Two refusals hang off it and must agree — an unpriced model (the gate's
   // `endpoint:unpriced_model`) and an unpriced custom endpoint (step 5b) — so
@@ -1078,105 +1205,17 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   // Candidate 3: the live policy's "session passed $X" threshold, in micro-cents.
   const sessionAlertCentsValue = lineage ? sessionAlertCents(currentPolicySnapshot.policy) : null;
   const sessionAlertThreshold = sessionAlertCentsValue == null ? null : sessionAlertCentsValue * MICROCENTS_PER_CENT;
-  const policyRevision = effectiveLivePolicyRevision(
+  policyRevision = effectiveLivePolicyRevision(
     currentPolicySnapshot.policy,
     scopes,
     withPeriod({ tokens: capTokens, microcents: capMicrocents }, livePeriod),
     policyFailClosed
   );
 
-  // Set once the policy gate has run, and read by the log helpers below —
-  // which are defined first, so this is a `let` rather than a parameter on every
-  // one of them. Stays undefined when the agent has no shadow policy, and the
-  // key is then omitted from the insert entirely (see lib/log.ts).
-  let shadowWould: string | undefined;
-  // Set at the pause step (4d) when the call goes on with the owner's cheaper
-  // model (1.6.0, L7): the model the agent asked for. Declared here, before the
-  // log helpers that read it, for the reason `shadowWould` is.
-  let switchedFrom: string | null = null;
-  let switchedTo: string | null = null;
-
-  const logBlocked = (
-    status: Parameters<typeof writeLog>[0]["status"],
-    model?: string,
-    httpStatus = 403,
-    /** blocked_budget_pause: what was reached, for the Telegram button prompt (L4b). */
-    pause?: { reached: string; percent: number }
-  ) => {
-    // Workspace alerts (plans/workspace-alerts.md): after the refusal is
-    // decided and answered, inside waitUntil, never awaited by the response.
-    // The status filter costs nothing; notifyWorkspace then spends one Redis
-    // SET NX before anything else and never throws.
-    const alert = alertForGatewayStatus(status);
-    if (alert) {
-      waitUntil(
-        notifyWorkspace({ userId, agentId, type: alert, status, model, origin: new URL(req.url).origin, ...(pause ? { pause } : {}) })
-      );
-    }
-    // A budget pause also cancels the Actions runs this agent left going (idea 14, D3): at most
-    // once per window, off the request's path, shadow unless both switches say Live.
-    if (status === "blocked_budget_pause") schedulePauseCascade(userId, agentId);
-    // The refusal says what a heads-up (L8) would have: this period's is spent.
-    if ((status === "blocked_budget_pause" || status === "blocked_budget_period") && livePeriod.mode === "set") {
-      const kind = livePeriod.kind;
-      waitUntil(markBudgetNotice(agentId, "headsup", kind, Date.now()).catch(() => undefined));
-    }
-    waitUntil(
-      (async () =>
-        writeLog({
-          id: receiptId,
-          receipt: safeReceipt({
-            receiptId,
-            ...receiptIdentity,
-            agentId,
-            provider,
-            model,
-            method: req.method,
-            path: path.join("/"),
-            rawBody: capturedBody,
-            inputTokens: 0,
-            outputTokens: 0,
-            costMicrocents: 0,
-            status,
-            httpStatus,
-            startedAt: started,
-            latencyMs: Date.now() - started,
-            policyRevision,
-            owner: await currentOwner(),
-          }),
-          agentId,
-          userId,
-          ...logIdentity,
-          provider,
-          model,
-          status,
-          latencyMs: Date.now() - started,
-          ...(shadowWould ? { policyShadowWould: shadowWould } : {}),
-          ...(senderProofWould ? { senderProofWould } : {}),
-          // A switched call refused later (a hard limit, a 503): the row says what it asked for.
-          ...(switchedFrom && model && model !== switchedFrom ? { requestedModel: switchedFrom } : {}),
-        }))()
-    );
-  };
-
-  const captureBlocked = (code: string, status: number, controlScope?: string) =>
-    waitUntil(
-      captureSecurityEvent(`proxy.${code}`, {
-        route: "api.proxy",
-        method: req.method,
-        status,
-        provider,
-        agentId,
-        jti,
-        code,
-        controlScope,
-      })
-    );
-
   // ── 2. Kill switch (Redis: platform + this tenant + denylist; Redis per-agent suspend) ──
   // The declared session rides in the same read (sprint T8): "session" means its
   // owner stopped this one session, and the agent's other sessions run on.
-  const [kill, suspendRead] = await Promise.all([readKillState(userId), isSuspended(agentId, lineage?.session ?? null)]);
+  const [kill, suspendRead] = await Promise.all([passportKill ?? readKillState(userId), isSuspended(agentId, lineage?.session ?? null)]);
   // A kill read that just reloaded the tenant's stops from the record (Redis had
   // lost them) carries its session stops: the suspend read above ran in parallel
   // against the empty Redis, so this is the call that used to get through.
@@ -1747,7 +1786,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   // alone can clear it: a periodic limit's next reset. A lifetime cap's pause
   // clears only when the owner says so.
   const pauseRefusal = (line: PauseLine, nowMs: number, message: string): Response =>
-    new Response(JSON.stringify({ error: "blocked_budget_pause", message }), {
+    new Response(JSON.stringify(budgetRefusalBody("blocked_budget_pause", agentId, message)), {
       status: 402,
       headers: {
         "content-type": "application/json",
@@ -1816,7 +1855,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
                 type: "budget",
                 status: "budget_pause_switched",
                 model: switchedModel,
-                origin: new URL(req.url).origin,
+                origin: issuerOrRequestOrigin(req.url),
               });
             } catch {
               // Best-effort: the row's requested_model is the record.
@@ -1971,7 +2010,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
   // period is not something a retry a second later can fix. `retry-after` says
   // when it can — the next UTC boundary.
   const periodRefusal = (nowMs: number): Response =>
-    new Response(JSON.stringify({ error: "blocked_budget_period" }), {
+    new Response(JSON.stringify(budgetRefusalBody("blocked_budget_period", agentId)), {
       status: 402,
       headers: {
         "content-type": "application/json",
@@ -2134,7 +2173,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
               method: "POST",
               path: upstreamPath,
               preview,
-              dashboardUrl: `${new URL(req.url).origin}/dashboard/approvals`,
+              dashboardUrl: `${issuerOrRequestOrigin(req.url)}/dashboard/approvals`,
               heldBecause: `Outside this agent's mission: ${decision.detail}. Approving sends this one call; widening the mission is done on the dashboard.`,
             },
             waitMs: approvalWaitMs(),
@@ -2829,7 +2868,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
               session: lineage.session,
               deltaMicrocents: applied.appliedMicrocents,
               thresholdMicrocents: sessionAlertThreshold,
-              origin: new URL(req.url).origin,
+              origin: issuerOrRequestOrigin(req.url),
             })
           );
         }
@@ -2846,7 +2885,7 @@ async function handle(req: Request, params: { provider: string; path: string[] }
               capMicrocents: livePeriod.capMicrocents,
               pausePercent: p?.percent ?? null,
               switchModel: p?.switchTo && p.switchTo.provider === provider ? p.switchTo.model : null,
-              origin: new URL(req.url).origin,
+              origin: issuerOrRequestOrigin(req.url),
               nowMs: Date.now(),
               sent: budgetNoticeSent,
               claim: claimBudgetNotice,
@@ -4074,6 +4113,9 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
   const authentication = await authenticateGatewayRequest(req, "demo");
   if (!authentication.ok) return authentication.response;
   const { principal, db, credentialToken } = authentication;
+  const passportKill = principal.kind === "passport"
+    ? authentication.kill ?? await readKillState(principal.userId, passKillOptions(principal))
+    : undefined;
   const demoAuthenticatedAt = Date.now();
   const agentId = principal.agentId;
   const userId = principal.userId;
@@ -4113,13 +4155,15 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
   let passportAuthMethod: PassportAuthMethod = "passport";
   // Only ever set by observe mode. Rides to the audit row and stops there.
   let senderProofWould: SenderProofObservation | undefined;
-  if (principal.kind === "passport") {
+  if (principal.kind === "passport" && !(passportKill && isBlocked(passportKill, agentId))) {
     currentPolicySnapshot = await readCurrentAgentPolicyAndShadow(db, userId, agentId);
     const senderConstraint = await enforceSenderConstraint(
       req,
       credentialToken,
       principal,
-      currentPolicySnapshot
+      currentPolicySnapshot,
+      passportKill,
+      db,
     );
     if (!senderConstraint.ok) return senderConstraint.response;
     passportAuthMethod = senderConstraint.authMethod;
@@ -4169,7 +4213,9 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
   // recorded, so it only rides on responses that write a row. See the comment on
   // `errR` in handle().
   const errR = (status: number, code: string, message?: string) =>
-    new Response(JSON.stringify(message ? { error: code, message } : { error: code }), {
+    new Response(JSON.stringify(
+      code === "blocked_budget" ? budgetRefusalBody(code, agentId) : message ? { error: code, message } : { error: code }
+    ), {
       status,
       headers: { "content-type": "application/json", "x-passcontrol-receipt-id": receiptId },
     });
@@ -4186,7 +4232,7 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
   // Wrapped for the same reason as in handle(): this call sits inside the
   // argument list of writeLog, and a throw there destroys the surrounding tasks
   // array before the budget reconcile is ever awaited.
-  const safeReceipt = (input: Parameters<typeof signReceipt>[0]): string | null => {
+  const safeReceipt = (input: Parameters<typeof signReceipt>[0]): ReturnType<typeof signReceipt> => {
     try {
       return signReceipt(input);
     } catch {
@@ -4207,10 +4253,8 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
     httpStatus = 403
   ) =>
     waitUntil(
-      (async () =>
-        writeLog({
-          id: receiptId,
-          receipt: safeReceipt({
+      (async () => {
+        const receipt = safeReceipt({
             receiptId,
             ...receiptIdentity,
             agentId,
@@ -4228,7 +4272,10 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
             latencyMs: Date.now() - started,
             policyRevision,
             owner: await currentOwner(),
-          }),
+        });
+        return writeLog({
+          id: receiptId,
+          receipt: receipt instanceof Promise ? await receipt : receipt,
           agentId,
           userId,
           ...logIdentity,
@@ -4238,7 +4285,8 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
           latencyMs: Date.now() - started,
           ...(shadowWould ? { policyShadowWould: shadowWould } : {}),
           ...(senderProofWould ? { senderProofWould } : {}),
-        }))()
+        });
+      })()
     );
 
   const capturePolicyBlocked = (reason: string, status: number, rule: string) =>
@@ -4258,7 +4306,7 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
   // 2. Kill switch (platform + tenant + denylist; per-agent suspend), and the
   // declared session's stop, read exactly as the billed path reads it (sprint T8).
   // The public demo's per-visitor Stop (F4) lands here.
-  const [kill, suspendRead] = await Promise.all([readKillState(userId), isSuspended(agentId, lineage?.session ?? null)]);
+  const [kill, suspendRead] = await Promise.all([passportKill ?? readKillState(userId), isSuspended(agentId, lineage?.session ?? null)]);
   const redisSuspended = withRecordedSessionStop(suspendRead, kill, agentId, lineage?.session ?? null);
   const sessionStopped = redisSuspended === "session" && !principalSuspended(principal);
   const suspended = redisSuspended !== false || principalSuspended(principal);
@@ -4580,7 +4628,7 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
     }
     if (reserve.reason === "period" && demoPeriod?.mode === "set") {
       logBlocked("blocked_budget_period", model, 402);
-      return new Response(JSON.stringify({ error: "blocked_budget_period" }), {
+      return new Response(JSON.stringify(budgetRefusalBody("blocked_budget_period", agentId)), {
         status: 402,
         headers: {
           "content-type": "application/json",
@@ -4653,50 +4701,52 @@ async function handleDemo(req: Request, path: string[], started: number): Promis
         microcents: cost,
       });
 
-      const receipt = safeReceipt({
-        receiptId,
-        ...receiptIdentity,
-        agentId,
-        provider: "demo",
-        model,
-        method: req.method,
-        path: path.join("/"),
-        rawBody: capturedBody,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        costMicrocents: cost,
-        status: "ok",
-        httpStatus: 200,
-        startedAt: started,
-        latencyMs: Date.now() - started,
-        policyRevision: currentPolicyGate.liveRev,
-        owner: await currentOwner(),
-      });
-
-      return Promise.all([
-        budget,
-        writeLog({
-          id: receiptId,
-          receipt,
+      const audit = (async () => {
+        const receipt = safeReceipt({
+          receiptId,
+          ...receiptIdentity,
           agentId,
-          userId,
-          // Carried for the same reason as the real path, even though a demo
-          // attempt is settled synchronously here and does not leave open holds
-          // today. An unlinked row is one the dedup cannot see.
-          attemptId,
-          ...logIdentity,
           provider: "demo",
           model,
+          method: req.method,
+          path: path.join("/"),
+          rawBody: capturedBody,
           inputTokens: usage.inputTokens,
           outputTokens: usage.outputTokens,
           costMicrocents: cost,
           status: "ok",
+          httpStatus: 200,
+          startedAt: started,
           latencyMs: Date.now() - started,
-          ...(shadowWould ? { policyShadowWould: shadowWould } : {}),
-          ...(senderProofWould ? { senderProofWould } : {}),
-        }),
-        mirrorSpend(agentId, totalTokens, cost, attemptId),
-      ]);
+          policyRevision: currentPolicyGate.liveRev,
+          owner: await currentOwner(),
+        });
+
+        return Promise.all([
+          writeLog({
+            id: receiptId,
+            receipt: receipt instanceof Promise ? await receipt : receipt,
+            agentId,
+            userId,
+            // Carried for the same reason as the real path, even though a demo
+            // attempt is settled synchronously here and does not leave open holds
+            // today. An unlinked row is one the dedup cannot see.
+            attemptId,
+            ...logIdentity,
+            provider: "demo",
+            model,
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            costMicrocents: cost,
+            status: "ok",
+            latencyMs: Date.now() - started,
+            ...(shadowWould ? { policyShadowWould: shadowWould } : {}),
+            ...(senderProofWould ? { senderProofWould } : {}),
+          }),
+          mirrorSpend(agentId, totalTokens, cost, attemptId),
+        ]);
+      })();
+      return Promise.all([budget, audit]);
     })()
   );
 

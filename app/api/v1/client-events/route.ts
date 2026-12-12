@@ -47,7 +47,8 @@ import { recordInjectionFindings, redisSeenStore, sidecarFinding, type FindingsD
 import { readBoundedBody } from "@/lib/http/bounded-body";
 import { captureError } from "@/lib/observability";
 import { rateLimit } from "@/lib/ratelimit";
-import { readKillState } from "@/lib/state/killswitch";
+import { isBlocked, readKillState } from "@/lib/state/killswitch";
+import { passKillOptions } from "@/lib/state/pass-revocation";
 import { injectionGuardMode } from "@/lib/scope";
 import { taintFromFindings } from "@/lib/state/taint";
 import { readCurrentAgentPolicyAndShadow } from "@/lib/state/policy";
@@ -65,19 +66,23 @@ export async function POST(req: Request): Promise<Response> {
   const authentication = await authenticateGatewayRequest(req, "client-events", ROUTE);
   if (!authentication.ok) return authentication.response;
   const { principal, db, credentialToken } = authentication;
+  const passportKill = principal.kind === "passport"
+    ? authentication.kill ?? await readKillState(principal.userId, passKillOptions(principal))
+    : undefined;
   const { agentId, userId } = principal;
+  if (passportKill && isBlocked(passportKill, agentId)) return err(403, "blocked_suspended");
 
   let policy: Awaited<ReturnType<typeof readCurrentAgentPolicyAndShadow>> | null = null;
   if (principal.kind === "passport") {
     policy = await readCurrentAgentPolicyAndShadow(db, userId, agentId);
-    const sender = await enforceSenderConstraint(req, credentialToken, principal, policy);
+    const sender = await enforceSenderConstraint(req, credentialToken, principal, policy, passportKill, db);
     if (!sender.ok) return sender.response;
   }
 
   // ── 2. Kill and suspend, as for a model call, with the same opaque answer. The
   // agent as a whole: a batch spans sessions, and a stopped session's calls are
   // exactly what an owner would want to see were still made.
-  const [kill, suspended] = await Promise.all([readKillState(userId), isSuspended(agentId, null)]);
+  const [kill, suspended] = await Promise.all([passportKill ?? readKillState(userId), isSuspended(agentId, null)]);
   const revocation = evaluateGate({
     agentId,
     killState: kill,

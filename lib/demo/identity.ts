@@ -5,9 +5,9 @@ import "server-only";
 // These seeded values are PUBLIC and committed on purpose for the keyless demo.
 // They must NEVER receive a real provider scope or be reused as a live control key.
 export const SEEDED_DEMO_PASSPORT_ID =
-  "kZCFp7d2x4VDruiulJ21gogYbczBDAGZa-OuwR3qgh8";
+  "slh1.ISIjJCUmJygpKissLS4vMGeLUEP-a0z76LjHtd8UdE4";
 export const SEEDED_DEMO_PASSPORT_SECRET =
-  "XqsVuXtmWiu6bKEmmqov2Q2TwkOVdzlZMWR-NWubSKo";
+  "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w";
 export const SEEDED_DEMO_CONTROL_KEY =
   "pc_demolocaltrydemolocaltrydemolocaltry0000";
 
@@ -33,5 +33,11 @@ export function demoControlKey(): string {
  * secret, and must be caught like one.
  */
 export function publiclyCommittedDemoValues(): readonly string[] {
-  return [SEEDED_DEMO_CONTROL_KEY, SEEDED_DEMO_PASSPORT_SECRET];
+  return [SEEDED_DEMO_CONTROL_KEY, SEEDED_DEMO_PASSPORT_SECRET, `pc_slh1_${SEEDED_DEMO_PASSPORT_SECRET}`];
+}
+
+export function isReachableWithPublicDemoRoot(secret: string): boolean {
+  const reachable = process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview" ||
+    process.env.NODE_ENV === "production";
+  return reachable && secret.replace(/^pc_slh1_/, "") === SEEDED_DEMO_PASSPORT_SECRET;
 }

@@ -26,6 +26,8 @@ import { mfaAuthorizedUser } from "@/lib/mfa";
 import { logSecurityEvent } from "@/lib/seclog";
 import { serviceClient } from "@/lib/supabase";
 import { userClient } from "@/lib/supabase/server";
+import { parsePassId } from "@/lib/crypto/pq";
+import { revokePass } from "@/lib/state/pass-revocation";
 import { rotatePassport, setPassportExpiry, setSenderConstraintMode } from "@/lib/fleet";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -219,4 +221,19 @@ export async function setAgentSenderConstraint(
     senderConstraintMode: result.value.mode,
     enforcementLive: result.value.enforcementLive,
   };
+}
+
+export async function revokeAgentPass(agentId: string, pid: string): Promise<PassportActionState & { revokedAt?: string; immediate?: boolean }> {
+  const acting = await actingUser();
+  if ("error" in acting) return { error: acting.error };
+  if (!UUID_RE.test(agentId) || !parsePassId(pid)) return { error: "This boarding pass is unavailable." };
+  const result = await revokePass(serviceClient(), acting.userId, agentId, pid);
+  if (!result.ok) return { error: "This boarding pass could not be revoked." };
+  if (result.created) {
+    await recordAdminAction({
+      userId: acting.userId, action: "agent.pass_revoke", targetType: "agent", targetId: agentId,
+      metadata: { pid, revoked_at: result.revokedAt, immediate: result.immediate, via: "dashboard" },
+    });
+  }
+  return { ok: true, revokedAt: result.revokedAt, immediate: result.immediate };
 }

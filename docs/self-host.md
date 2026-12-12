@@ -44,11 +44,9 @@ need Git, a running Docker engine with Docker Compose, the Supabase CLI availabl
 | macOS | Install Git, Docker Desktop, the Supabase CLI and Node. The local stack uses `bash` on PATH. Start Docker before setup. |
 | Linux | Install Git, Docker Engine with Compose (or Docker Desktop), the Supabase CLI and Node. The current user must be able to reach the Docker engine. The stack uses `bash` on PATH. |
 
-Use **Node 22 or newer for the full stack**. This follows the committed dependencies:
-[package.json](../package.json) declares Node 18+ for the CLI, but
-[package-lock.json](../package-lock.json) locks a Supabase client requiring Node 20+
-and Wrangler requiring Node 22+. The CLI prerequisite probe checks the lower CLI
-minimum, so its “supported” result does not certify the full application build.
+Use **Node 26 or newer**. Both [package.json](../package.json) and the published CLI
+manifest declare `engines.node` as `>=26`, which the server uses for native OpenSSL
+ML-DSA-44 and SLH-DSA-SHA2-128s support.
 
 Check the tools that this terminal actually finds:
 
@@ -134,10 +132,12 @@ see [configuration locations](#i-changed-config-but-the-cli-still-uses-the-old-v
 
 ## “My API key gets `401 invalid_visa`”
 
-If you pasted a **Passport private key** into an API-key field, the gateway now recognises
-it and answers `401 passport_secret_presented_as_bearer` instead: it derives the public key
-from what you sent, finds the agent, and flags that agent's page "Passport private key
-exposed — rotate it". Rotate the passport; the key has left the agent's private runtime.
+If you pasted a legacy 43-character Ed25519 **Passport private key** into an API-key
+field, the gateway recognises it and answers `401 passport_secret_presented_as_bearer`
+instead: it derives the public key from what you sent, finds the agent, and flags that
+agent's page "Passport private key exposed — rotate it". Never paste any Passport root
+seed (`pc_slh1_…`) or legacy seed into an API-key field; if you do, rotate the passport
+immediately because the secret has left the agent's private runtime.
 `invalid_visa` remains the answer for other invalid or expired visas, and for a pasted
 secret when the gateway could not check (for example, its rate-limit store was unavailable).
 
@@ -273,3 +273,141 @@ generated development configuration and seeded local account are not a productio
 deployment, and this repository does not ship one. To let agents elsewhere reach
 PassControl, see [Tutorial §9: Running it for other people](../TUTORIAL.md#9-running-it-for-other-people).
 A successful local boot is not an independent security audit.
+
+## Passport key storage
+
+The CLI supports macOS Keychain, Linux Secret Service (`secret-tool`), and Windows
+DPAPI-backed storage.
+
+New Passport keys saved by login, agent create --write, dedicated tool profiles, or
+init with a new secret use the OS credential store first, with verified readback.
+If the store is unavailable, the CLI saves the key in the private configuration file
+and prints how to move it later: `passcontrol key migrate --to os`.
+Set `PASSCONTROL_KEY_STORAGE=file` to choose file storage for CI or containers.
+Set `PASSCONTROL_KEY_STRICT=1` to require OS storage: file keys, environment secret
+overrides, file fallback on read failure, and file writes on creation are refused.
+Strict mode takes precedence over the file opt-out. `passcontrol key status` shows
+whether strict mode is on. Existing file keys keep working with strict mode off;
+upgrading never migrates them silently. Explicit environment secrets still take
+precedence when strict mode is off.
+
+## Post-quantum instance keys
+
+On localhost, `passcontrol setup` and `npm run dev:stack` provision post-quantum
+instance keys automatically. They save the ML-DSA-44 operational signing key
+and the SLH-DSA-SHA2-128s checkpoint signing key in `.env.docker`, then install
+their public certificates and the public root in the local database. A
+`passcontrol update` on an older install provisions keys if it has no PQ
+settings. Later runs retain the existing hierarchy.
+
+Run the first provisioning from a terminal. Save the offline SLH-DSA-SHA2-128s
+root seed when setup shows it. Setup shows it once and never stores it. Keep
+the seed offline for future key certification.
+
+To run the ceremony by hand, use the same issuer as `PASSCONTROL_ISSUER`:
+
+```sh
+passcontrol keygen instance-pq --issuer http://localhost:3000 --write-env .env.docker
+```
+
+Omit `--write-env` to write to `.env.local`. The command writes
+`INSTANCE_PQ_SIGNING_KEY`, `CHECKPOINT_SIGNING_KEY`, and
+`INSTANCE_ROOT_THUMBPRINT` to the chosen env file. It shows the offline root
+seed (`PASSCONTROL_PQ_ROOT_SEED`) once on stderr and emits public
+`instance_keys` SQL on stdout. Apply that SQL as the database owner after
+migration `0120_instance_keys.sql`.
+
+The issuer must be a bare origin. Use HTTPS for a non-loopback origin. HTTP
+accepts the exact lowercase hosts `localhost`, `127.0.0.1`, and `[::1]`, with
+an optional port. Verifiers can use the instance's `INSTANCE_ROOT_THUMBPRINT`
+as the public root pin.
+
+## Cryptographic bill of materials
+
+`npm run build` writes `public/.well-known/cbom.json`, a CycloneDX 1.6
+cryptographic bill of materials generated from `lib/crypto/registry.ts`. Your
+instance serves it at `/.well-known/cbom.json`. It lists every algorithm the
+code you built uses and what each one is for. It is generated on every build,
+never edited by hand and never committed, so it always matches the running code.
+
+## Lattice signature emergency
+
+Set `LATTICE_SIGNATURES=refuse` if you need to stop accepting ML-DSA boarding
+passes and ML-DSA-signed artifacts on that process. Remove the variable to
+return to normal operation. An empty value or any other spelling fails closed
+when signature policy first reads it.
+
+- Boarding-pass logins and exchanges return `lattice_signatures_refused`.
+  Ed25519 passport logins remain retired and return `passport_algorithm_retired`
+  with upgrade instructions.
+- Agents with an SLH-DSA passport can sign the challenge payload with their own
+  passport root and omit `pass_id` (omit `pid` at the agent-token endpoint).
+  Root visas carry `pid: null`, and the login audit row records `root: true`.
+  A root-shaped login within the normal body limit returns `root_login_disabled`
+  when the switch is unset. The body limit is checked first.
+- Pass registration takes the same certificate with its proof signed by the
+  passport root. The proof signs the existing domain-separated certificate
+  digest. Root delegation links omit `pid`, use the SLH-DSA algorithm in the
+  protected header, and name SLH-DSA passports. The worker signs its exchange
+  payload with its root and sets the signed `purpose` to `delegated`.
+- Login and agent-token bodies can be 16 KiB, delegated exchange bodies 48 KiB,
+  and individual SLH delegation links 16,384 characters. The normal caps are
+  8 KiB, 24 KiB and 8,192 characters respectively. Registration stays at 32 KiB.
+  Bodies above the active cap return `payload_too_large`.
+- Sender proofs and request signatures pause. A request presenting a sender
+  proof or requiring sender proof receives `lattice_signatures_refused`.
+  Policies that require sender proof continue to require it. Mandate checks
+  that depend on signed requests return the same reason. Pass-based public
+  demos pause.
+
+Before enabling the switch, generate a separate SLH-DSA operational key with
+`passcontrol keygen instance-key --use instance --emergency`. On the offline
+root machine, certify its public JWK with
+`passcontrol instance certify --issuer <https-origin> --key <public-jwk-file> --use instance --emergency`.
+Install the public certificate and its signed validity window in
+`instance_keys` with `use = 'instance'`. Set the generated 48-byte unpadded
+base64url seed in `INSTANCE_PQ_EMERGENCY_SIGNING_KEY` on the server. Keep the
+instance root secret offline. The checkpoint key has its own separate role.
+
+With the switch set, a missing, invalid, expired or uncertified emergency key
+leaves receipt signing unavailable. Where receipts are optional, those calls
+may be recorded without a signed receipt. Agent-token minting returns
+`signing_not_configured`. Keep the certified emergency public key published
+after switch-off so receipts can still be checked.
+
+## Ed25519 cutover
+
+1. Apply migration `0127_archive_seal.sql` and deploy 2.1.0 with post-quantum
+   signing. Keep the retired Ed25519 public keys and instance root in the JWKS.
+2. Wait a few minutes after the deploy is fully live. Confirm that no old
+   instance can still write and all in-flight Ed25519 transactions have
+   finished. Keep those writers stopped. The freeze reads every Ed25519
+   receipt stored at that moment.
+3. Run `node scripts/archive-freeze.mjs --dry-run` and review the count.
+4. Freeze **once** with `node scripts/archive-freeze.mjs --out leaves.csv`.
+   Save the printed summary. The command exports the frozen leaves after
+   committing. To repeat only the export, use `--export --out new-file.csv`.
+5. Count the CSV data rows. In `leaf_index` order, decode each hex `leaf_hash`.
+   Hash each pair as SHA-256 of byte `01` followed by the left and right
+   hashes. Carry an odd last hash forward unchanged. Repeat to one root.
+   Encode it as unpadded base64url (empty tree uses `null`). **Stop unless
+   both the count and root match the real freeze summary.**
+6. Only then sign offline with `passcontrol instance seal-archive`. Use the
+   issuer, the summary's `root`, `leaf_count` and `cutover`, and the retired
+   Ed25519 key IDs. Publish the JSON at `/.well-known/passcontrol-archive-seal.json`
+   and the CSV at `/.well-known/passcontrol-archive-leaves.csv`. Set
+   `INSTANCE_ARCHIVE_SEAL` to the compact `jws` string for local server checks.
+   For a nonempty archive, check a stored receipt via
+   [the inclusion endpoint](public-api-v1.md#ed25519-archive-seal)
+   `/api/public/v1/archive/inclusion?jws_sha256=<hex>`.
+
+Self-hosted issuers have no embedded pin. Without one, the SDK and CLI skip
+seal discovery by default. Supply `pinnedRoots` or `--root-thumbprint` to get
+the [Cloud cutover checks](integrations/verify-receipts.md#ed25519-archive-cutover).
+The receipt page uses your configured root for its own issuer. With a matching
+root in the JWKS, a seal 404 passes by default. A missing pinned root or
+invalid seal gives `archive_unavailable`. A signed seal limits receipt issue
+time to `cutover` and token issue time to `cutover + 900` seconds. Later
+timestamps give `legacy_after_cutover`. Strict verification (`requirePostQuantum` or `--require-post-quantum`)
+requires a pin, seal and inclusion proof for old receipts. It refuses all
+Ed25519 agent tokens with `archive_proof_required`.

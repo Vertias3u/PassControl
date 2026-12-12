@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+// These tests exercise the Ed25519 verification logic with Cloud's issuer, as
+// before T0.3. With Cloud's PQ root pinned in cli/cloud-root.json, a hosted
+// Ed25519 artifact needs an archive proof instead (tests/cloud-root-ed25519-cutover.test.ts),
+// so the embedded pin is blanked here to keep that logic covered.
+vi.mock("@/cli/cloud-root.json", () => ({ default: { issuer: "https://passcontrol.vertias.eu", thumbprint: "" } }));
 import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
 import * as door from "@/sdk/verify";
+import { ROOT_ALG, rootThumbprint } from "@/cli/pq-core.mjs";
 import { signAgentRequest, MemorySeenNonce, AGENT_DIRECTORY_MEDIA_TYPE } from "@/sdk/agent-request";
 const seed = new Uint8Array(32).fill(17);
 const id = Buffer.from(ed25519.getPublicKey(seed)).toString("base64url");
@@ -222,4 +228,34 @@ it('a directory 404 means unknown_key, while network and 5xx mean directory_unav
   }
   const fetch = transport().mockRejectedValue(new Error('offline'));
   expect(await door.verifyAgentRequest(request.clone(), { fetch })).toEqual({ ok: false, reason: 'directory_unavailable' });
+});
+
+it("preserves a strict explicit request-signature cutoff independently of the archive setting", async () => {
+  const created = Math.floor(Date.now() / 1000);
+  expect(await door.verifyAgentRequest(fixture(), { fetch: transport(), cutover: created })).toMatchObject({ ok: true });
+  const denied = transport();
+  expect(await door.verifyAgentRequest(fixture(), { fetch: denied, cutover: created - 1, requirePostQuantum: false }))
+    .toMatchObject({ ok: false, reason: "unsupported_algorithm" });
+  expect(denied).not.toHaveBeenCalled();
+});
+
+it("refuses a pinned archive check when JWKS is unavailable", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async url => String(url) === directory
+    ? response() : new Response(null, { status: 503 }));
+  const proof = await door.verifyAgentRequest(await signed(), { pinnedRoots: { [issuer]: kid }, fetch });
+  expect(proof).toEqual({ ok: false, reason: "archive_unavailable" });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([directory, issuer + "/.well-known/jwks.json"]);
+});
+
+it("refuses when an archive seal lookup times out", async () => {
+  const root = { kty: "AKP", alg: ROOT_ALG, pub: kid, kid: rootThumbprint(kid), pc_use: "root" };
+  const fetch = vi.fn<typeof globalThis.fetch>(async url => {
+    if (String(url) === directory) return response();
+    if (String(url).endsWith("/jwks.json")) return Response.json({ keys: [root] });
+    return new Promise(() => {});
+  });
+  const result = door.verifyAgentRequest(await signed(), { pinnedRoots: { [issuer]: root.kid }, fetch });
+  await vi.advanceTimersByTimeAsync(3001);
+  expect(await result).toEqual({ ok: false, reason: "archive_unavailable" });
+  expect(fetch.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
 });

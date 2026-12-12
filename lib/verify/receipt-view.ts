@@ -1,3 +1,5 @@
+import { loopbackInstanceOrigin } from "@/cli/artifact-jwks.mjs";
+import { decodePqArtifact } from "@/cli/pq-artifact-verification.mjs";
 // Turning a verified receipt — or a failed verification — into words a stranger
 // can act on.
 //
@@ -13,6 +15,7 @@
 // checking up on. The TONE mapping is shared; the words are not.
 import type { DepartureTone } from "@/lib/departures";
 import { MICROCENTS_PER_CENT } from "@/lib/pricing";
+import { acceptCompactSignature, malformedSignatureStep, RECEIPT_VERSION, UPGRADE_DOCS, type ArtifactVersion } from "@/cli/artifact-policy.mjs";
 import { familyLabel } from "@/lib/injection-labels";
 import {
   AGENT_TOKEN_TYP,
@@ -37,6 +40,7 @@ export interface FailurePresentation {
   title: string;
   body: string;
   kind: FailureKind;
+  docs?: string;
 }
 
 /** Every reason sdk/verify.ts can return. Kept exhaustive by tests/receipt-view.test.ts. */
@@ -53,13 +57,39 @@ export const ALL_FAILURES = [
   "wrong_audience",
   "revoked",
   "status_unavailable",
+  "root_not_pinned",
+  "archive_proof_required",
+  "archive_unavailable",
+  "legacy_after_cutover",
 ] as const satisfies readonly VerifyFailure[];
 
 const FAILURES: Record<VerifyFailure, FailurePresentation> = {
+  algorithm_downgrade: { kind: "forged", title: "Signature algorithm downgraded.", body: "A legacy signature follows a post-quantum signature." },
+  lattice_signatures_refused: { kind: "unchecked", title: "Lattice signatures are refused.", body: "Emergency verification policy refused this signature." },
+  root_not_pinned: {
+    kind: "unchecked",
+    title: "This issuer needs a trusted root thumbprint.",
+    body: "Enter the issuer’s post-quantum root thumbprint from a source you already trust.",
+  },
+  archive_proof_required: {
+    kind: "unchecked",
+    title: "This signature requires an archive proof.",
+    body: "The verifier requires archive inclusion to authenticate this Ed25519 signature.",
+  },
+  archive_unavailable: {
+    kind: "unchecked",
+    title: "The archive cutover could not be verified.",
+    body: "The verifier needs an authenticated archive seal from the issuer to check when this signing algorithm was retired.",
+  },
+  legacy_after_cutover: {
+    kind: "forged",
+    title: "The signing algorithm was retired before this artifact was issued.",
+    body: "The issuer must sign artifacts with a post-quantum key after cutover.",
+  },
   claims: {
     kind: "forged",
     title: "This artifact's signed claims contradict each other.",
-    body: "It is signed, but what it says does not hold together: for an ending sent by PassControl on an owner's stop, the thing ended or the stop is missing, or it also claims an agent's credential. Do not rely on it.",
+    body: "The signature is genuine, and the receipt has missing or conflicting claims. Do not rely on it.",
   },
   bad_signature: {
     kind: "forged",
@@ -100,6 +130,7 @@ const FAILURES: Record<VerifyFailure, FailurePresentation> = {
   // Deliberately NOT "forged". We are behind, the receipt is not wrong.
   unsupported_version: {
     kind: "unchecked",
+    docs: UPGRADE_DOCS,
     title: "This receipt is newer than this page.",
     body:
       "It was signed by a newer version of PassControl than this page understands, so it is not checked rather than checked wrongly. Try again later, or verify it with an up-to-date copy of the passcontrol command-line tool.",
@@ -144,35 +175,18 @@ const UNRECOGNISED: FailurePresentation = {
     "Verification stopped for a reason this page does not recognise. This is not a statement that the receipt is invalid — try again, or check it with the passcontrol command-line tool.",
 };
 
-/**
- * `bad_signature` is returned by sdk/verify.ts for two conditions that mean very
- * different things to a reader:
- *
- *   alg !== "EdDSA"          — bailed four gates before a key was ever fetched.
- *                              NOTHING was compared.
- *   ed25519.verify() → false — a real signature really did not match.
- *
- * Only the second is evidence of tampering. Wording the first as "the signature
- * does not match the contents" accuses an artifact of having been altered when
- * all we actually know is that it is not signed the way we sign things — and
- * `alg: "none"`, the classic forgery attempt, lands here too.
- *
- * So the step disambiguates. Pass it whenever it is known; without it the
- * signature-step wording is the safe default, because that is the only way this
- * reason arises once an artifact has got far enough to be checked properly.
- */
 const ALGORITHM_MISMATCH: FailurePresentation = {
   kind: "forged",
   title: "This is not signed the way PassControl signs things.",
   body:
-    "PassControl signs receipts with Ed25519. This artifact declares a different algorithm — or none at all — so there was never a signature of the right kind to check. Nothing about it has been verified.",
+    "This artifact version requires a different signature algorithm.",
 };
 
 export function describeFailure(
   reason: VerifyFailure,
   step?: VerifyStepName
 ): FailurePresentation {
-  if (reason === "bad_signature" && step === "algorithm") return ALGORITHM_MISMATCH;
+  if ((reason === "malformed" || reason === "bad_signature") && step === "algorithm") return ALGORITHM_MISMATCH;
   return FAILURES[reason] ?? UNRECOGNISED;
 }
 
@@ -193,7 +207,7 @@ export interface PeekResult {
 
 const NOT_JWS: PeekResult = { kind: "not_jws", issuer: null, algorithm: null };
 
-function decodeSegment(segment: string): Record<string, unknown> | null {
+export function decodeSegment(segment: string): Record<string, unknown> | null {
   try {
     const b64 = segment.replace(/-/g, "+").replace(/_/g, "/");
     const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
@@ -363,12 +377,25 @@ export function describeUpstreamStatus(status: number): string | null {
  * receipt's author chose. It is checked before anything is handed to fetch().
  */
 export function preflight(input: string): { step: VerifyStepName; reason: VerifyFailure } | null {
-  const peek = peekArtifact(input);
-  if (peek.kind === "not_jws") return { step: "parse", reason: "malformed" };
-  if (peek.algorithm !== "EdDSA") return { step: "algorithm", reason: "bad_signature" };
-  if (peek.kind !== "receipt") return { step: "type", reason: "wrong_type" };
-  if (!isFetchableIssuer(peek.issuer)) return { step: "issuer", reason: "untrusted_issuer" };
-  return null;
+  return preflightArtifact(input, RECEIPT_TYP, RECEIPT_VERSION);
+}
+
+export function preflightArtifact(input: string, typ: string, profile: ArtifactVersion):
+  { step: VerifyStepName; reason: VerifyFailure } | null {
+  const parts = input.trim().split(".");
+  if (parts.length !== 3 || !parts.every(Boolean)) return { step: "parse", reason: "malformed" };
+  const header = decodeSegment(parts[0]!);
+  const claims = decodeSegment(parts[1]!);
+  if (!header || !claims) return { step: "parse", reason: "malformed" };
+  const rule = acceptCompactSignature(header, claims, profile);
+  if (!rule && header.alg !== "EdDSA" && !decodePqArtifact(parts)) return { step: "parse", reason: "malformed" };
+  if (rule === "bad_signature" ||
+      (rule === "malformed" && malformedSignatureStep(header, claims, profile) === "algorithm"))
+    return { step: "algorithm", reason: rule };
+  if (header.typ !== typ) return { step: "type", reason: "wrong_type" };
+  if (!isFetchableIssuer(typeof claims.iss === "string" ? claims.iss : null))
+    return { step: "issuer", reason: "untrusted_issuer" };
+  return rule ? { step: "version", reason: rule } : null;
 }
 
 /**
@@ -396,8 +423,7 @@ export function isFetchableIssuer(issuer: string | null): boolean {
   if (url.search || url.hash) return false;
   if (url.pathname !== "/" && url.pathname !== "") return false;
   if (url.protocol === "https:") return true;
-  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  return url.protocol === "http:" && loopback;
+  return loopbackInstanceOrigin(issuer) !== null;
 }
 
 // ── The verdict the receipt records ──────────────────────────────────────────
@@ -739,6 +765,7 @@ export interface ReceiptAuthenticationPresentation {
     | "Direct Agent Key accepted"
     | "Worker's delegation verified"
     | "Worker's delegation and proof verified"
+    | "Door act evaluated"
     | "Authentication method not recognised";
   detail: string;
   subjectLabel: "Gateway" | "Agent passport" | "Agent identity" | "Worker key" | "Subject";
@@ -764,7 +791,7 @@ export function describeReceiptAuthentication(
       subjectLabel: "Gateway", subject: claims.sub, keyId: null, keyIdLabel: null,
     };
   }
-  if (claims.auth?.kind === "passport_proof_per_request") {
+  if (claims.auth?.kind === "passport_proof_per_request" || (claims.auth?.kind === "passport" && claims.auth.prf)) {
     return {
       label: "Passport proof verified per request",
       detail:
@@ -802,7 +829,7 @@ export function describeReceiptAuthentication(
   }
   // A kind this build does not know must never fall through to "Passport verified":
   // that is how a newer credential type would be shown as the agent's own signature.
-  if (claims.auth) {
+  if (claims.auth && claims.auth.kind !== "passport" && claims.auth.kind !== "door_act") {
     return {
       label: "Authentication method not recognised",
       detail: "This receipt names a way of authenticating that this verifier does not know. Its signature is valid; update the verifier to read what it attests.",
@@ -812,10 +839,16 @@ export function describeReceiptAuthentication(
       keyIdLabel: null,
     };
   }
+  if (claims.auth?.kind === "door_act") return {
+    label: "Door act evaluated",
+    detail: "The gateway recorded the door’s mandate decision for this agent.",
+    subjectLabel: "Agent passport", subject: claims.sub, keyId: null, keyIdLabel: null,
+  };
   return {
     label: "Passport verified",
-    detail:
-      "The gateway accepted a short-lived visa minted from this agent passport's Ed25519 proof.",
+    detail: claims.auth?.kind === "passport"
+      ? "The gateway accepted a short-lived visa minted from this agent’s passport proof."
+      : "The gateway accepted a short-lived visa minted from this agent passport's Ed25519 proof.",
     subjectLabel: "Agent passport",
     subject: claims.sub,
     keyId: null,
@@ -1018,6 +1051,7 @@ export interface StepRow {
   name: VerifyStepName;
   state: RowState;
   ms: number | null;
+  reason?: VerifyFailure;
 }
 
 /** The verifier's real gate order. The rows are this list, always, in this order. */
@@ -1058,10 +1092,10 @@ export function rowsFailingAt(step: VerifyStepName, ms = 0): StepRow[] {
 export function applyStep(
   rows: readonly StepRow[],
   index: number,
-  step: { ok: boolean; ms: number }
+  step: { ok: boolean; ms: number; reason?: VerifyFailure }
 ): StepRow[] {
   return rows.map((row, i) => {
-    if (i === index) return { ...row, state: step.ok ? "pass" : "fail", ms: step.ms };
+    if (i === index) return { ...row, state: step.ok ? "pass" : "fail", ms: step.ms, ...(step.reason ? { reason: step.reason } : {}) };
     // A failed gate stops the run: nothing after it was ever attempted, and
     // saying so is what separates "forged" from "we never got that far".
     if (!step.ok && i > index) return { ...row, state: "not-reached", ms: null };

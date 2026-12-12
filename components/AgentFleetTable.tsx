@@ -1,5 +1,5 @@
 "use client";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Search, ArrowUpRight, SlidersHorizontal } from "lucide-react";
 import { updateAgentBudgets } from "@/app/dashboard/actions-client";
@@ -62,6 +62,34 @@ interface Agent {
 }
 
 type EditorKind = "budgets" | "scopes";
+type FleetEditing = { id: string; kind: EditorKind; layout: "table" | "card"; opener: HTMLButtonElement };
+
+function FleetEditor({ agent, kind, visaTtlSeconds, onClose }: {
+  agent: Agent; kind: EditorKind; visaTtlSeconds: number; onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.focus({ preventScroll: true });
+    ref.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+  return (
+    <div ref={ref} className="pc-fleet-editor" role="region" tabIndex={-1} aria-label={`Edit ${kind} for ${agent.name}`}>
+      <div className="pc-fleet-editor__heading">
+        <div>
+          <span>{kind === "budgets" ? "Budget controls" : "Capability grant"}</span>
+          <strong>{agent.name}</strong>
+        </div>
+        <button type="button" className="ghost" onClick={onClose}>Close</button>
+      </div>
+      {kind === "budgets" ? (
+        <BudgetEditor agent={agent} onClose={onClose} />
+      ) : (
+        <ScopeEditor agentId={agent.id} scopes={toScopeRows(agent.allowed_scopes)} ttlSeconds={visaTtlSeconds}
+          hasPassport={Boolean(agent.passport_pubkey)} onClose={onClose} />
+      )}
+    </div>
+  );
+}
 
 // ── Declared key custody, one row at a time ────────────────────────────────
 //
@@ -253,13 +281,22 @@ export function AgentFleetTable({
     const result = controlResults[agentId];
     return result?.phase === "observed" && result.observation.database ? result.observation.database : status;
   };
-  const [editing, setEditing] = useState<{ id: string; kind: EditorKind } | null>(null);
+  const [editing, setEditing] = useState<FleetEditing | null>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"live" | "all" | "active" | "suspended" | "revoked" | "attention">("live");
   const [sort, setSort] = useState<"name" | "activity" | "spend" | "risk">("activity");
   const { format } = useDashboardTime();
-  const toggle = (id: string, kind: EditorKind) =>
-    setEditing((prev) => (prev?.id === id && prev.kind === kind ? null : { id, kind }));
+  const closeEditor = () => {
+    setEditing(null);
+    editing?.opener.focus();
+  };
+  const toggle = (id: string, kind: EditorKind, layout: FleetEditing["layout"], opener: HTMLButtonElement) => {
+    if (editing?.id === id && editing.kind === kind && editing.layout === layout) {
+      closeEditor();
+    } else {
+      setEditing({ id, kind, layout, opener });
+    }
+  };
   // Null for a Direct Agent Key: a row with no passport key has no custody
   // question, which is a different thing from an unanswered one.
   const custodyOf = (agent: Agent) => (agent.passport_pubkey ? keyCustody[agent.id] ?? null : null);
@@ -304,7 +341,11 @@ export function AgentFleetTable({
     [shown, attentionByAgent],
   );
 
-  const editedAgent = editing ? agents.find((agent) => agent.id === editing.id) ?? null : null;
+  const renderEditor = (agent: Agent, layout: FleetEditing["layout"]) =>
+    editing?.id === agent.id && editing.layout === layout
+      ? <FleetEditor key={`${agent.id}-${editing.kind}`} agent={agent} kind={editing.kind}
+          visaTtlSeconds={visaTtlSeconds} onClose={closeEditor} />
+      : null;
 
   if (!agentsAvailable) {
     return (
@@ -330,7 +371,8 @@ export function AgentFleetTable({
     const attention = attentionByAgent.get(a.id);
     const reasons = attention ? urgentReasonsFor(attention) : [];
     return (
-      <tr key={a.id} data-state={a.status} data-attention={attention ? attentionItemTone(attention) : undefined}>
+      <Fragment key={a.id}>
+      <tr data-state={a.status} data-attention={attention ? attentionItemTone(attention) : undefined}>
         <td>
           <div className="pc-fleet-row__main">
             {reasons.length > 0 ? (
@@ -383,8 +425,8 @@ export function AgentFleetTable({
               <ArrowUpRight aria-hidden="true" />
             </Link>
             <RowMenu label={`Actions for ${a.name}`}>
-              <button onClick={() => toggle(a.id, "budgets")}>Edit budgets</button>
-              <button disabled={a.status === "revoked"} onClick={() => toggle(a.id, "scopes")}>
+              <button onClick={(event) => toggle(a.id, "budgets", "table", event.currentTarget)}>Edit budgets</button>
+              <button disabled={a.status === "revoked"} onClick={(event) => toggle(a.id, "scopes", "table", event.currentTarget)}>
                 Edit scopes
               </button>
               <button
@@ -398,6 +440,10 @@ export function AgentFleetTable({
           </div>
         </td>
       </tr>
+      {editing?.id === a.id && editing.layout === "table" ? (
+        <tr><td colSpan={2}>{renderEditor(a, "table")}</td></tr>
+      ) : null}
+      </Fragment>
     );
   };
 
@@ -435,8 +481,8 @@ export function AgentFleetTable({
           <Link href={`/dashboard/agents/${agent.id}`} className="pc-open-agent">
             Open agent <ArrowUpRight aria-hidden="true" />
           </Link>
-          <button className="ghost" onClick={() => toggle(agent.id, "budgets")}>Budgets</button>
-          <button className="ghost" disabled={agent.status === "revoked"} onClick={() => toggle(agent.id, "scopes")}>Scopes</button>
+          <button className="ghost" onClick={(event) => toggle(agent.id, "budgets", "card", event.currentTarget)}>Budgets</button>
+          <button className="ghost" disabled={agent.status === "revoked"} onClick={(event) => toggle(agent.id, "scopes", "card", event.currentTarget)}>Scopes</button>
           <button
             className="ghost"
             disabled={controlBusy(agent.id) || agent.status === "revoked"}
@@ -452,6 +498,7 @@ export function AgentFleetTable({
           onRetry={() => { const r = controlResults[agent.id]; if (r) void runControl(agent.id, r.intent); }}
           onRefresh={() => { const r = controlResults[agent.id]; if (r) void runControl(agent.id, r.intent, true); }}
         />
+        {renderEditor(agent, "card")}
       </li>
     );
   };
@@ -546,29 +593,6 @@ export function AgentFleetTable({
               <ul className="pc-fleet-cards">{everythingElse.map(renderCard)}</ul>
             </div>
           ) : null}
-        </div>
-      ) : null}
-
-      {editedAgent && editing ? (
-        <div className="pc-fleet-editor" aria-label={`Edit ${editing.kind} for ${editedAgent.name}`}>
-          <div className="pc-fleet-editor__heading">
-            <div>
-              <span>{editing.kind === "budgets" ? "Budget controls" : "Capability grant"}</span>
-              <strong>{editedAgent.name}</strong>
-            </div>
-            <button type="button" className="ghost" onClick={() => setEditing(null)}>Close</button>
-          </div>
-          {editing.kind === "budgets" ? (
-            <BudgetEditor agent={editedAgent} onClose={() => setEditing(null)} />
-          ) : (
-            <ScopeEditor
-              agentId={editedAgent.id}
-              scopes={toScopeRows(editedAgent.allowed_scopes)}
-              ttlSeconds={visaTtlSeconds}
-              hasPassport={Boolean(editedAgent.passport_pubkey)}
-              onClose={() => setEditing(null)}
-            />
-          )}
         </div>
       ) : null}
     </div>

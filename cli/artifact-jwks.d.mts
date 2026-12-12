@@ -1,0 +1,14 @@
+export const DEFAULT_AGENT_ISSUER: string;
+export const CLOUD_ROOT_THUMBPRINT: string;
+export const JWKS_BYTES: 262144;
+export const DOOR_TOKEN_MAX_CHARS: 65536;
+export const JWKS_PATH: "/.well-known/jwks.json";
+export const PQ_ANCHOR_PATH: "/.well-known/passcontrol-pq-root.json";
+export function boundedResponseText(response: Response, cap?: number, signal?: AbortSignal): Promise<string>;
+export function readJwks(response: Response): Promise<any>;
+export const AGENT_NOT_PERMISSION: string;
+export function doorOrigin(raw: unknown): string | null;
+export function fetchPinnedJson(url: string, transport: typeof fetch, revalidate?: boolean, statusPolicy?: 404 | "optional"): Promise<unknown>;
+export function instanceRootOrigin(raw: unknown): string | null;
+export function loopbackInstanceOrigin(raw: unknown): string | null;
+export function instanceArtifactOrigin(raw: unknown): string | null;

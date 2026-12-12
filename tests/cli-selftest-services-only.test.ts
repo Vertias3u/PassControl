@@ -1,29 +1,44 @@
-import { describe, expect, it, vi } from "vitest";
+import { fakeGateway, pqPassport } from "./support/pq-fake-gateway.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Found in the 2026-10-02 Cloud E2E: `doctor --deep` with a passport made for
 // GitHub only told its owner to "Add a provider key in the Control Tower". The
 // demo model call was refused because the passport has no model scope, which is
 // that agent working as designed, not a missing key.
 const lines: string[] = [];
-vi.mock("../cli/config.mjs", () => ({
+vi.mock("../cli/config.mjs", async (original) => ({
+  ...await original<object>(),
   ok: (text: string) => lines.push(`ok ${text}`),
   step: (text: string) => lines.push(`step ${text}`),
   warn: (text: string) => lines.push(`warn ${text}`),
-}));
-vi.mock("../cli/visa-client.mjs", () => ({
-  createVisaClient: () => ({ getVisa: async () => "visa.jwt.value" }),
 }));
 
 const { proveItWorks } = (await import(/* @vite-ignore */ new URL("../cli/selftest.mjs", import.meta.url).href)) as {
   proveItWorks: (input: Record<string, unknown>) => Promise<{ visa: boolean; call: boolean; reason?: string }>;
 };
 
+const passport = pqPassport();
+let configHome: string;
+
+beforeEach(async () => {
+  // Each fake gateway starts without registered passes, so its client must too.
+  configHome = await mkdtemp(join(tmpdir(), "pc-selftest-"));
+  vi.stubEnv("XDG_CONFIG_HOME", configHome);
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(configHome, { recursive: true, force: true });
+});
+
 const run = (response: Response) =>
   proveItWorks({
     origin: "https://gateway.test",
-    passportId: "id",
-    passportSecret: "secret",
-    fetchImpl: async () => response,
+    ...passport,
+    fetchImpl: fakeGateway({ passportId: passport.passportId, upstream: () => response }).transport,
     wait: async () => {},
   });
 

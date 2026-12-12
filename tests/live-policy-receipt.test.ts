@@ -78,18 +78,18 @@ describe("live policy receipt revisions", () => {
     expect(current.ver).toBe(historical.ver);
   });
 
-  it("freezes the revision inside each signature when later policy changes", () => {
+  it("freezes the revision inside each signature when later policy changes", async () => {
     const firstRevision = livePolicyRevision(LIVE);
     const laterRevision = livePolicyRevision({
       ...LIVE,
       budget: { ...LIVE.budget, tokens: 2_000 },
     });
-    const first = signReceipt({ ...RECEIPT, policyRevision: firstRevision })!;
-    const later = signReceipt({
+    const first = (await signReceipt({ ...RECEIPT, policyRevision: firstRevision }))!;
+    const later = (await signReceipt({
       ...RECEIPT,
       receiptId: "receipt-policy-2",
       policyRevision: laterRevision,
-    })!;
+    }))!;
     const signer = loadInstanceSigner()!;
 
     expect(verifyCompactJws(first, signer.publicKey, { typ: RECEIPT_TYP })?.claims.pol)

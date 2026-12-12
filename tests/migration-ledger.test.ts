@@ -51,6 +51,7 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isolatedChildEnv } from "./support/isolated-child-env.mjs";
 
 const repo = process.cwd();
 const read = (p: string) => readFileSync(join(repo, p), "utf8");
@@ -195,13 +196,13 @@ echo "stub psql: unhandled: $sql" >&2; exit 3
     let out = "";
     try {
       out = execFileSync("bash", [join(repo, "scripts/migrate.sh")], {
-        env: {
+        env: isolatedChildEnv({
           NODE_ENV: "test",
           PATH: `${join(dir, "bin")}:${process.env.PATH ?? ""}`,
           DATABASE_URL: "postgresql://stub/stub",
           PC_STUB_DIR: dir,
           ...env,
-        },
+        }),
         stdio: ["ignore", "pipe", "pipe"] as const,
         encoding: "utf8" as const,
       });

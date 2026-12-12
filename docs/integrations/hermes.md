@@ -78,7 +78,7 @@ PassControl profile or OS credential store and is never sent to the gateway; a v
 provider key stays in the Vault — PassControl Cloud's, or your own if you self-host.
 
 To point the connector at Cloud, import with gateway `https://passcontrol.vertias.eu`. The CLI
-validates that the 32-byte secret derives the supplied public ID, stores it in the OS credential
+validates that the post-quantum root backup derives the supplied slh1. ID, stores it in the OS credential
 store, verifies readback, then atomically writes the global profile. Replacement requires
 `--replace`; a project or shell override is reported because it will shadow that profile. The
 base URL Hermes uses stays `http://127.0.0.1:8788/...`.

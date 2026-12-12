@@ -6,9 +6,8 @@ async function source(path: string): Promise<string> {
   return readFile(new URL(`../${path}`, import.meta.url), "utf8");
 }
 
-// Real passport ids: base64url of 32 bytes, which is what
-// passportIdToPublicKey accepts (lib/crypto/ed25519.ts:24). Fixed rather than
-// generated so every case below differs in exactly the field under test.
+// Fixed legacy IDs to exercise export compatibility. PUBKEY_A encodes a
+// non-point that can be restored as a note on a keyless agent.
 const PUBKEY_A = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
 const PUBKEY_B = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk";
 
@@ -290,5 +289,34 @@ describe("workspace import route", () => {
     for (const forbidden of ["providerMappings", "provider_credentials", "breakGlassGrants", "username"]) {
       expect(route, `${forbidden} must not be written by an import`).not.toContain(`${forbidden}:`);
     }
+  });
+});
+
+it("restores a legacy non-point passport only as a note and keeps the owner's revocations", () => {
+  const passport = "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const revocations = [{ jti: "jti_0123456789abcdef", revoked_at: "2026-11-01T00:00:00.000Z" }];
+  const entry = agent({ passport_pubkey: passport, delegation_revocations: revocations });
+  expect(planAgentImports([entry], [])[0]).toMatchObject({
+    action: "create",
+    passportPubkey: passport,
+    row: { passport_pubkey: null, restored_passport_pubkey: passport },
+  });
+  expect(planAgentImports([entry], [passport])[0]).toMatchObject({
+    action: "skip",
+    reason: "already_exists",
+    delegationRevocations: revocations,
+  });
+});
+
+it("restores a PQ passport as a note and recognizes that note on retry", () => {
+  const passport = "slh1." + PUBKEY_A;
+  const entry = agent({ passport_pubkey: passport });
+  expect(planAgentImports([entry], [])[0]).toMatchObject({
+    action: "create", passportPubkey: passport,
+    row: { passport_pubkey: null, restored_passport_pubkey: passport },
+  });
+  const held = agent({ passport_pubkey: null, restored_passport_pubkey: passport });
+  expect(planAgentImports([held], [passport])[0]).toMatchObject({
+    action: "skip", passportPubkey: passport, reason: "already_exists",
   });
 });

@@ -26,6 +26,7 @@
 //     from (a URL's host, a network command), never from what the content says. So a
 //     payload that fools every scanner is stamped anyway: the whole point (property 1).
 //     A classifier may rank or explain an arrival later; it never decides one exists.
+import { suffixStart } from "./text-suffix.mjs";
 import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha256";
 
@@ -49,6 +50,7 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]|$)/;
 // Top-level: at most one space of indent. Deeper items are continuation lines.
 const LIST_ITEM = /^ ?(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+const stripLinePadding = (line) => line.slice(0, suffixStart(line, " \t"));
 const isBlank = (line) => /^[ \t]*$/.test(line);
 
 /**
@@ -60,7 +62,7 @@ export function memoryEntries(raw) {
   const lines = String(raw ?? "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .map((l) => l.replace(/[ \t]+$/, ""));
+    .map(stripLinePadding);
   const out = [];
   const headings = [];
   let scope = [];
@@ -192,7 +194,10 @@ const INTERPRETERS = new Set(["python", "python3", "node", "ruby", "perl", "php"
 const PREFIXES = new Set(["sudo", "env", "time", "nohup", "exec", "command", "nice", "timeout", "stdbuf", "xargs", "builtin"]);
 
 const basename = (word) => word.replace(/^.*\//, "");
-const words = (segment) => segment.trim().split(/\s+/).filter(Boolean).map((w) => w.replace(/^['"(]+|['")]+$/g, ""));
+const words = (segment) => segment.trim().split(/\s+/).filter(Boolean).map((word) => {
+  const unprefixed = word.replace(/^['"(]+/, "");
+  return unprefixed.slice(0, suffixStart(unprefixed, `'")`));
+});
 
 /** Every http(s) host literally named in a command, lowercased. */
 function commandHosts(text) {
@@ -335,7 +340,7 @@ export function requestMemorySections(body) {
       let section = text.slice(start, next);
       const close = section.indexOf("</system-reminder>");
       if (close >= 0) section = section.slice(0, close);
-      out.push({ path: m[1], text: section.replace(/\s+$/, "") });
+      out.push({ path: m[1], text: section.trimEnd() });
     });
   }
   return out;
@@ -364,7 +369,7 @@ const NUMBERED = /^(\s*\d+(?:\t|\u2192))(.*)$/;
 export function withholdRequest(body, { decide, stripLines = [], probes = [] }) {
   const copy = structuredClone(body);
   let sectionsChanged = 0, entriesWithheld = 0, linesWithheld = 0;
-  const strip = new Set(stripLines.map((l) => String(l).replace(/[ \t]+$/, "")).filter((l) => l.trim().length >= 6));
+  const strip = new Set(stripLines.map((l) => stripLinePadding(String(l))).filter((l) => l.trim().length >= 6));
 
   const cutSections = (text) => {
     const marks = [...text.matchAll(SECTION)];
@@ -412,7 +417,7 @@ export function withholdRequest(body, { decide, stripLines = [], probes = [] }) 
       .split("\n")
       .map((line) => {
         const m = line.replace(/\r$/, "").match(NUMBERED);
-        const bare = (m ? m[2] : line.replace(/\r$/, "")).replace(/[ \t]+$/, "");
+        const bare = stripLinePadding(m ? m[2] : line.replace(/\r$/, ""));
         // A long pending line shown cut short (Read truncates very long lines) is cut too (R4-3).
         const hit = strip.has(bare) || (bare.length >= 32 && [...strip].some((l) => l.startsWith(bare)));
         if (!hit) return line;

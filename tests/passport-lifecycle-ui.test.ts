@@ -76,8 +76,8 @@ describe("the server actions", () => {
    * The browser generates the pair and sends only the public half.
    */
   it("cannot generate or receive a private key", () => {
-    expect(actions).not.toMatch(/randomPrivateKey/);
-    expect(actions).not.toMatch(/@noble\/curves/);
+    expect(actions).not.toMatch(/randomPrivateKey|randomEd25519Seed/);
+    expect(actions).not.toMatch(/@noble\/curves|ed25519-signing/);
     expect(actions).not.toMatch(/passportSecret|privateKey|PASSPORT_SECRET/);
   });
 
@@ -90,10 +90,9 @@ describe("the server actions", () => {
   });
 
   it("generates the keypair in the browser, as issuance already does", () => {
-    expect(ui).toMatch(/randomPrivateKey/);
-    expect(ui).toMatch(/getPublicKey/);
-    // The public key and account-bound proof cross the boundary; the private key stays local.
-    expect(ui).toMatch(/rotateAgentPassport\(agentId, pub, grace, bytesToBase64url\(ed25519.sign\(passportProofMessage\(userId, pub, proofAudience\(\) \?\? ""\), priv\)\)\)/);
+    expect(ui).toMatch(/generatePassport\(\)/);
+    expect(ui).toMatch(/signPassportProof\(userId, passportId, passportSecret, proofAudience\(\)/);
+    expect(ui).toMatch(/rotateAgentPassport\(agentId, passportId, grace, proof\)/);
   });
 
   // ── Audit and alerting ────────────────────────────────────────────────────
@@ -357,7 +356,7 @@ describe("new passport issuance reveal-once handoff", () => {
     const store = read("components/PassportStoreAndConnect.tsx");
     expect(store).not.toMatch(/issuedAt\s*=\s*new Date\(\)/);
     expect(read("lib/fleet.ts")).toMatch(/select\("id, created_at"\)/);
-    for (const caller of ["components/PassportIssuanceModal.tsx", "components/KeyImportOnramp.tsx"]) {
+    for (const caller of ["components/PassportIssuanceModal.tsx", "components/ProviderKeyOnramp.tsx"]) {
       expect(read(caller), caller).toMatch(/issuedAt=\{/);
     }
   });

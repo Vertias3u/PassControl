@@ -1,7 +1,7 @@
 import http from "node:http";
 import net from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 
 import { sidecarKey } from "../sidecar-token.mjs";
 import { createSidecar, startSidecar } from "../sidecar.mjs";
@@ -11,9 +11,6 @@ import { createSidecar, startSidecar } from "../sidecar.mjs";
 // absolute-form request lines. Nothing here stubs the sidecar's own transport,
 // because the thing under test is what it does with a destination the client
 // chose rather than one we configured.
-
-const b64url = (bytes) =>
-  Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 const LEAK = "sk-a-real-users-provider-key";
 
@@ -115,13 +112,9 @@ function proxyRequest(port, absoluteUrl, { method = "POST", headers = {}, body =
 beforeEach(async () => {
   received = [];
   refusals = [];
+  const auth = nodePqAuth({ visa: "fake.visa.token" });
   gateway = http.createServer((req, res) => {
-    if (req.url === "/api/auth/challenge") {
-      req.resume();
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-      return;
-    }
+    if (auth(req, res)) return;
     req.resume();
     received.push({ url: req.url, headers: req.headers });
     res.writeHead(200, { "content-type": "application/json" });
@@ -132,12 +125,12 @@ beforeEach(async () => {
   echo = net.createServer((socket) => socket.pipe(socket));
   echoPort = await listen(echo);
 
-  const secret = ed25519.utils.randomPrivateKey();
-  callerKey = sidecarKey(b64url(secret));
+  const { passportId, passportSecret } = pqPassport();
+  callerKey = sidecarKey(passportSecret);
   sidecar = createSidecar({
     gateway: `http://127.0.0.1:${gatewayPort}`,
-    passportId: b64url(ed25519.getPublicKey(secret)),
-    passportSecret: b64url(secret),
+    passportId,
+    passportSecret,
     allowConnectHosts: [`127.0.0.1:${echoPort}`],
     onRefusal: (verdict) => refusals.push(verdict),
   });

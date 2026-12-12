@@ -13,6 +13,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { isolatedChildEnv } from "./support/isolated-child-env.mjs";
 
 import { buildDirectConnectSetup, DIRECT_KEY_PLACEHOLDER } from "@/lib/direct-connect-config";
 
@@ -33,7 +34,7 @@ function childSees(shell: string, script: string, variable: string): { value: st
   // it to the child and the test would pass over the bug.
   const value = execFileSync(shell, ["-c", `${script}\n${probe}`], {
     cwd: dir,
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv,
+    env: isolatedChildEnv({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
     encoding: "utf8",
   });
   return { value, dir };
@@ -82,7 +83,7 @@ describe("Setup's save-and-load paste", () => {
     const dir = mkdtempSync(join(tmpdir(), "pc-envfile-"));
     dirs.push(dir);
     writeFileSync(join(dir, setup.envFileName), "OLD=1\n", { mode: 0o644 });
-    execFileSync(shell, ["-c", setup.saveAndLoadCommand], { cwd: dir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv });
+    execFileSync(shell, ["-c", setup.saveAndLoadCommand], { cwd: dir, env: isolatedChildEnv({ PATH: process.env.PATH ?? "/usr/bin:/bin" }) });
     expect(statSync(join(dir, setup.envFileName)).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(dir, setup.envFileName), "utf8")).toBe(`${setup.envBlock}\n`);
   });
@@ -108,7 +109,7 @@ describe("private before writing", () => {
         chmodSync(join(dir,"passcontrol.env"),0o644);
       }
       writeFileSync(join(dir,"cat"), '#!/bin/sh\nnode -e \'if ((require("node:fs").statSync("passcontrol.env").mode & 511) !== 384) process.exit(71)\' || exit 71\n/bin/cat "$@"\n', {mode:0o755});
-      execFileSync(shell,["-c", "umask 022\n"+setup.saveAndLoadCommand],{cwd:dir,env:{PATH:dir+":"+process.env.PATH} as unknown as NodeJS.ProcessEnv});
+      execFileSync(shell,["-c", "umask 022\n"+setup.saveAndLoadCommand],{cwd:dir,env:isolatedChildEnv({PATH:dir+":"+process.env.PATH})});
       expect(readFileSync(join(dir,"passcontrol.env"),"utf8")).toBe(setup.envBlock+"\n");
     }
   });

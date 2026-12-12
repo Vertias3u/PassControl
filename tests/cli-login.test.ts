@@ -1,3 +1,4 @@
+import { nodePqAuth } from "./support/pq-fake-gateway.mjs";
 // `passcontrol login` driven end to end against a stub gateway.
 //
 // tests/cli-login-shape.test.ts greps the source for the two designs that must
@@ -78,6 +79,7 @@ function stubGateway(
   const seen: Seen[] = [];
   let polls = 0;
   let jwsOverride: string | null = opts.jws ?? null;
+  const auth = nodePqAuth({ visa: "visa-token" });
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -126,9 +128,7 @@ function stubGateway(
         return send(200, { data: { revoked_at: "2026-11-15T00:00:00.000Z", prefix: "pc_kkkkkkkk" } });
       }
       // ── the proof chain ────────────────────────────────────────────────────
-      if (req.url === "/api/auth/challenge") {
-        return send(200, { visa: "visa-token", expires_in: 300 });
-      }
+      if (auth(req, res, body)) return;
       if (req.url === "/api/v1/demo/chat/completions") {
         // `demo` is env-gated OFF by default, so 404 here is the real behaviour
         // of a self-hosted gateway without PASSCONTROL_DEMO=1 — not an error.
@@ -265,7 +265,7 @@ describe("passcontrol login writes a working config", () => {
     const stub = stubGateway({ downgrade: "refuse" });
     await withGateway(stub, (port) => runLogin(port));
     const written = fs.readFileSync(configFile, "utf8");
-    expect(written).toMatch(/^PASSPORT_SECRET=[A-Za-z0-9_-]{43}$/mu);
+    expect(written).toMatch(/^PASSPORT_SECRET=[A-Za-z0-9_-]{64}$/mu);
     expect(written).not.toMatch(/pc_k{43}/u);
     expect(stub.seen.map((r) => `${r.method} ${r.url}`)).toContain("POST /api/control/v1/keys/self/revoke");
   });
@@ -275,8 +275,8 @@ describe("passcontrol login writes a working config", () => {
     const { result, opened } = await withGateway(stub, (port) => runLogin(port).then((r) => r));
     const written = fs.readFileSync(configFile, "utf8");
 
-    expect(written).toMatch(/PASSPORT_ID=[A-Za-z0-9_-]{43}/u);
-    expect(written).toMatch(/PASSPORT_SECRET=[A-Za-z0-9_-]{43}/u);
+    expect(written).toMatch(/PASSPORT_ID=slh1\.[A-Za-z0-9_-]{43}/u);
+    expect(written).toMatch(/PASSPORT_SECRET=[A-Za-z0-9_-]{64}/u);
     expect(written).toMatch(/PASSCONTROL_API_KEY=pc_/u);
     expect(written).toMatch(/PASSCONTROL_GATEWAY=http:\/\/127\.0\.0\.1:/u);
     expect(result.agentId).toBe("agent-123");
@@ -311,7 +311,7 @@ describe("passcontrol login writes a working config", () => {
     const written = fs.readFileSync(configFile, "utf8");
     expect(written).toContain("PROVIDER=groq");
     expect(written).toContain("MODEL=llama-3.1-8b-instant");
-    expect(written).toMatch(/PASSPORT_SECRET=[A-Za-z0-9_-]{43}/u);
+    expect(written).toMatch(/PASSPORT_SECRET=[A-Za-z0-9_-]{64}/u);
   });
 
   it("tightens a config that already existed as 0644", async () => {
@@ -389,6 +389,7 @@ describe("a reused agent without demo access is not sent a doomed test call", ()
           openUrl: () => {},
           now: clock.now,
           sleep: clock.sleep,
+          interactive: true,
           promptLine: async () => "agent-9",
           confirmYes: async () => false,
         }
@@ -815,6 +816,8 @@ describe("login ends by proving the agent works", () => {
     // not that a receipt id came back.
     expect(result.proof?.receipt).toBe("verified");
     expect(out).toMatch(/receipt verified/iu);
+    expect(out).toContain("Saved agent:");
+    expect(out).toContain(`/dashboard/agents/${result.agentId}`);
     // And the operator is handed the command a stranger can run.
     expect(out).toMatch(/passcontrol verify receipt /u);
   });
@@ -841,7 +844,7 @@ describe("login ends by proving the agent works", () => {
     expect(result.target, "the config must still be written").not.toBeNull();
     expect(result.proof?.visa, "the visa half still proves the passport").toBe(true);
     expect(result.proof?.call).toBe(false);
-    expect(fs.readFileSync(configFile, "utf8")).toMatch(/PASSPORT_SECRET=[A-Za-z0-9_-]{43}/u);
+    expect(fs.readFileSync(configFile, "utf8")).toMatch(/PASSPORT_SECRET=[A-Za-z0-9_-]{64}/u);
     expect(out).not.toMatch(/receipt verified/iu);
   });
 
@@ -935,6 +938,7 @@ describe("login offers an existing agent, and warns what reuse costs", () => {
             openUrl: () => {},
             now: clock.now,
             sleep: clock.sleep,
+            interactive: true,
             promptLine: async () => answer,
             confirmYes: async (q: string, o: { default?: boolean } = {}) =>
               /NEW agent/u.test(q) ? createNewInstead : o.default !== false,

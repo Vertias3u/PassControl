@@ -147,6 +147,7 @@ describe("the Cloud commands never invoke git", () => {
         // The shim first, so any `git` the CLI reaches for is ours.
         PATH: [shimDir, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
         HOME: home,
+        XDG_CONFIG_HOME: home,
       },
       timeout: 60_000,
     }).catch(() => undefined); // Both commands are expected to refuse; only the marker matters.

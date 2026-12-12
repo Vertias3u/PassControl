@@ -1708,6 +1708,28 @@ a.pc-metric-card:hover {
   box-shadow: none;
 }
 
+.pc-first-call__keyless {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--pc-line-subtle);
+  color: var(--pc-paper);
+}
+.pc-first-call__keyless h3 { margin: 0 0 8px; font-size: 1.15rem; font-weight: 600; }
+.pc-first-call__keyless p, .pc-first-call__keyless li { margin: 6px 0; font-size: 0.75rem; line-height: 1.65; }
+.pc-first-call__keyless p, .pc-first-call__keyless small { color: var(--pc-quiet); }
+.pc-first-call__keyless small { display: block; font-size: 0.68rem; line-height: 1.6; }
+.pc-first-call__keyless ol { margin: 0; padding-left: 20px; }
+.pc-first-call__keyless code { overflow-wrap: anywhere; font-size: 0.72rem; color: var(--pc-paper); }
+.pc-authentication-refusals { padding: 16px 0; border-bottom: 1px solid var(--pc-line-subtle); font-size: 0.8rem; }
+.pc-authentication-refusals p { margin: 6px 0; color: var(--pc-quiet); }
+.pc-authentication-refusals ul { padding-left: 20px; }
+.pc-authentication-refusals a { color: var(--pc-brand); text-decoration: underline; }
+@media (max-width: 700px) {
+  .pc-first-call__keyless { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+
 .pc-first-call[data-stage="diagnose"] {
   border-top-color: rgba(233, 120, 64, 0.35);
   border-bottom-color: rgba(233, 120, 64, 0.35);

@@ -22,7 +22,7 @@ clear() { :; }
 `);
     await exec("bash", [resolve(`docs/demo/${demo}-demo.sh`)], {
       cwd: dir,
-      env: { NODE_ENV: "test", PATH: process.env.PATH, HOME: dir, BASH_ENV: hooks, CAPTURE: capture, PASSCONTROL_SIDECAR_KEY: "pcs_demo-test-key" },
+      env: { NODE_ENV: "test", PATH: process.env.PATH, HOME: dir, XDG_CONFIG_HOME: dir, BASH_ENV: hooks, CAPTURE: capture, PASSCONTROL_SIDECAR_KEY: "pcs_demo-test-key" },
     });
     const requests = (await readFile(capture, "utf8")).split("REQUEST\n").slice(1);
     expect(requests.length).toBeGreaterThan(0);

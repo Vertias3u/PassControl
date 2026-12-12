@@ -23,3 +23,11 @@ describe("validatePassword", () => {
     expect(validatePassword("Aa1!".repeat(100))).toMatch(/too long/);
   });
 });
+
+it.each(["Aa1!" + "x".repeat(68), "Aa1!" + "é".repeat(34)])(
+  "accepts a strong new password at exactly 72 UTF-8 bytes",
+  (password) => {
+    expect(validatePassword(password)).toBeNull();
+    expect(validatePassword(password + "x")).toMatch(/72 UTF-8 bytes/);
+  },
+);

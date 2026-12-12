@@ -42,11 +42,31 @@ case "$1" in
     args="$*"
     if [[ "$args" != *"client-min-messages=warning"* ]]; then echo "NOTICE:  relation already exists, skipping" >&2; fi
     if [[ "$args" == *"select version || '|'"* ]]; then echo "0001_a.sql|$STUB_SUM_A"; exit 0; fi
+    if [[ "$args" == *"exists (select 1 from public.instance_keys)"* ]]; then echo "\${STUB_PQ_DB_EXISTS:-f}"; exit 0; fi
     input="$(cat 2>/dev/null || true)"
     if [[ "$input" == *"_pc_ledger_state"* ]]; then echo "t|1"; fi
+    if [[ "$input" == *"select 2;"* ]]; then touch migrated; fi
+    if [[ "$input" == *"insert into public.instance_keys"* ]]; then
+      [[ -f migrated && "$args" == *"-1 -q -f -"* && "$input" == *"on conflict (kid) do nothing;"* ]] || exit 1
+      if [[ "\${STUB_PQ_SQL_FAILS:-}" == "1" ]]; then exit 1; fi
+      printf '%s\n' "$input" >> applied-pq.sql
+    fi
     exit 0 ;;
 esac
 exit 0
+`;
+
+const CEREMONY_STUB = String.raw`import assert from "node:assert/strict";
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+assert.equal(args.slice(0, 2).join(" "), "keygen instance-pq");
+assert(!args.includes("--yes-print-secret"));
+const issuer = args[args.indexOf("--issuer") + 1];
+const file = args[args.indexOf("--write-env") + 1];
+assert(readFileSync(file, "utf8").includes("PASSCONTROL_ISSUER=" + issuer + "\n"));
+appendFileSync(file, "INSTANCE_PQ_SIGNING_KEY=op-fixture\nCHECKPOINT_SIGNING_KEY=checkpoint-fixture\nINSTANCE_ROOT_THUMBPRINT=pin-fixture\n");
+appendFileSync("ceremony-calls", issuer + "\n");
+console.log("insert into public.instance_keys (kid) values ('root-fixture');");
 `;
 
 function scratchStack() {
@@ -64,14 +84,15 @@ function scratchStack() {
   writeFileSync(path.join(root, "db", "migrations", "0002_b.sql"), "select 2;\n");
   writeFileSync(path.join(root, "bin", "supabase"), SUPABASE_STUB);
   writeFileSync(path.join(root, "bin", "docker"), DOCKER_STUB);
+  writeFileSync(path.join(root, "bin", "passcontrol.mjs"), CEREMONY_STUB);
   chmodSync(path.join(root, "bin", "supabase"), 0o755);
   chmodSync(path.join(root, "bin", "docker"), 0o755);
   const sumA = createHash("sha256").update(readFileSync(path.join(root, "db", "migrations", "0001_a.sql"))).digest("hex");
   return { root, sumA };
 }
 
-function run(env: Record<string, string>, existingEnvDocker?: string) {
-  const { root, sumA } = scratchStack();
+function run(env: Record<string, string>, existingEnvDocker?: string, stack = scratchStack()) {
+  const { root, sumA } = stack;
   if (existingEnvDocker !== undefined) writeFileSync(path.join(root, ".env.docker"), existingEnvDocker);
   const result = spawnSync("bash", [path.join(root, "scripts", "dev-stack.sh")], {
     cwd: root,
@@ -88,7 +109,8 @@ function run(env: Record<string, string>, existingEnvDocker?: string) {
   const read = (...parts: string[]) => (existsSync(path.join(root, ...parts)) ? readFileSync(path.join(root, ...parts), "utf8") : "");
   const envDocker = read(".env.docker");
   const config = read("supabase", "config.toml");
-  return { ...result, output: `${result.stdout}${result.stderr}`, envDocker, config };
+  return { ...result, output: `${result.stdout}${result.stderr}`, envDocker, config,
+    calls: read("ceremony-calls"), sql: read("applied-pq.sql") };
 }
 
 const hasTools = (() => {
@@ -119,6 +141,45 @@ describe.skipIf(!hasTools)("dev-stack.sh and the dashboard port of an offset ins
     expect(line(envDocker, "PORT")).toBe("PORT=3100");
     expect(line(envDocker, "PASSCONTROL_ISSUER")).toBe("PASSCONTROL_ISSUER=http://localhost:3100");
     expect(line(envDocker, "VISA_SECRET")).toBe("VISA_SECRET=keep");
+  });
+
+  it("provisions after migration and retains the hierarchy during a quiet update", () => {
+    const stack = scratchStack();
+    const env = { PASSCONTROL_PORT_OFFSET: "100", PORT: "" };
+    const first = run(env, undefined, stack);
+    expect(first.status).toBe(0);
+    expect(first.calls).toBe("http://localhost:3100\n");
+    expect(first.sql).toContain("insert into public.instance_keys");
+    const second = run({ ...env, PASSCONTROL_QUIET: "1" }, undefined, stack);
+    expect(second.status).toBe(0);
+    expect(second.calls).toBe(first.calls);
+    expect(second.sql).toBe(first.sql);
+    for (const key of ["INSTANCE_PQ_SIGNING_KEY", "CHECKPOINT_SIGNING_KEY", "INSTANCE_ROOT_THUMBPRINT"]) {
+      expect(Boolean(line(first.envDocker, key))).toBe(true);
+      expect(line(second.envDocker, key) === line(first.envDocker, key)).toBe(true);
+    }
+  });
+
+  it("retries a failed SQL apply without repeating the ceremony", () => {
+    const stack = scratchStack();
+    const first = run({ STUB_PQ_SQL_FAILS: "1" }, undefined, stack);
+    expect(first.status).not.toBe(0);
+    expect(first.calls).toBe("http://localhost:3000\n");
+    expect(first.sql).toBe("");
+    const second = run({}, undefined, stack);
+    expect(second.status).toBe(0);
+    expect(second.calls).toBe(first.calls);
+    expect(second.sql).toContain("insert into public.instance_keys");
+  });
+
+  it("preserves partial operator settings and refuses to replace an existing database hierarchy", () => {
+    const partial = run({}, "CHECKPOINT_SIGNING_KEY=checkpoint-fixture\n");
+    expect(partial.status).toBe(0);
+    expect(partial.calls).toBe("");
+    expect(line(partial.envDocker, "CHECKPOINT_SIGNING_KEY") === "CHECKPOINT_SIGNING_KEY=checkpoint-fixture").toBe(true);
+    const missingEnv = run({ STUB_PQ_DB_EXISTS: "t" });
+    expect(missingEnv.status).not.toBe(0);
+    expect(missingEnv.calls).toBe("");
   });
 
   it("refuses a PORT that is not a port", () => {

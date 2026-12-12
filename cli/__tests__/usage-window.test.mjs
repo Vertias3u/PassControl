@@ -1,6 +1,6 @@
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 
 import { sidecarKey } from "../sidecar-token.mjs";
 import { readUsageWindow, usageWindowText, WINDOW_PATH } from "../usage-window.mjs";
@@ -54,9 +54,6 @@ describe("reading the usage window from Claude Code's status-line input", () => 
 
 // ── Through the real sidecar ──────────────────────────────────────────────────
 
-const b64url = (bytes) =>
-  Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
 let servers = [];
 afterEach(async () => {
   for (const s of servers) if (s.listening) await new Promise((r) => s.close(r));
@@ -70,20 +67,22 @@ async function listen(server) {
 }
 
 async function startSidecar() {
+  const auth = nodePqAuth({ visa: "fake.visa.token" });
   const gateway = http.createServer((req, res) => {
+    if (auth(req, res)) return;
     req.resume();
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(req.url === "/api/auth/challenge" ? JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }) : "{}");
+    res.end("{}");
   });
   const gatewayPort = await listen(gateway);
-  const secret = ed25519.utils.randomPrivateKey();
+  const { passportId, passportSecret } = pqPassport();
   const sidecar = createSidecar({
     gateway: `http://127.0.0.1:${gatewayPort}`,
-    passportId: b64url(ed25519.getPublicKey(secret)),
-    passportSecret: b64url(secret),
+    passportId,
+    passportSecret,
   });
   const port = await listen(sidecar.server);
-  windowKeys.set(port, { authorization: `Bearer ${sidecarKey(b64url(secret))}` });
+  windowKeys.set(port, { authorization: `Bearer ${sidecarKey(passportSecret)}` });
   const events = [];
   sidecar.feed.attach({ write: (line) => events.push(JSON.parse(line)), on: () => {}, writableLength: 0 });
   return { port, sidecar, events };

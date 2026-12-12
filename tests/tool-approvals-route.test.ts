@@ -253,6 +253,15 @@ describe("only what the rules put to the owner", () => {
     expect(h.awaitApproval).not.toHaveBeenCalled();
   });
 
+  it.each(["constructor", "__proto__", "toString"])("treats %s as an unknown path tool", async (tool) => {
+    const rules = { rules: [{ tool, path: "/workspace/*", effect: "ask_owner" }] };
+    h.agentRow.mockResolvedValue({ data: { tool_rules: rules, name: "fixture agent" }, error: null });
+    const res = await post(ask({ tool_name: tool, tool_input: { file_path: "/workspace/readme" } }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "not_ask_owner" });
+    expect(h.awaitApproval).not.toHaveBeenCalled();
+  });
+
   it("says so when the rules cannot be read", async () => {
     h.agentRow.mockResolvedValue({ data: null, error: { code: "57014" } });
     expect((await post(ask())).status).toBe(503);
@@ -279,9 +288,19 @@ describe("asking", () => {
       method: "TOOL",
       path: "Bash",
       preview: "cd repo && git push origin main",
-      dashboardUrl: "https://gw.example/dashboard/approvals",
+      dashboardUrl: `${process.env.PASSCONTROL_ISSUER}/dashboard/approvals`,
       waitNote: "The tool waits up to 120 seconds for your answer, then is refused.",
     });
+  });
+
+  it("keeps the self-host prompt link when the issuer is unset", async () => {
+    vi.stubEnv("PASSCONTROL_ISSUER", undefined);
+    try {
+      await post(ask());
+      expect(asked().prompt.dashboardUrl).toBe("https://gw.example/dashboard/approvals");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("says the agent's own wait in the question", async () => {
@@ -529,5 +548,27 @@ describe("held because the agent is tainted", () => {
     h.agentRow.mockResolvedValue({ data: { tool_rules: RULES, name: "x" }, error: null });
     await post(ask());
     expect(asked().prompt.heldBecause).toBeUndefined();
+  });
+
+  it("refuses with 403 blocked_suspended when the pass is revoked while waiting for approval", async () => {
+    h.agentRow.mockResolvedValue({ data: { tool_rules: RULES, name: "x" }, error: null });
+    h.readKillState
+      .mockResolvedValueOnce({ platformKill: false, userKill: false, denylist: [], passRevoked: false })
+      .mockResolvedValue({ platformKill: false, userKill: false, denylist: [], passRevoked: true });
+    const res = await post(ask());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+  });
+
+  it.each([
+    ["revoked pass", { platformKill: false, userKill: false, denylist: [], passRevoked: true }],
+    ["tenant kill", { platformKill: false, userKill: true, denylist: [], passRevoked: false }],
+  ])("refuses %s at admission before reading policy or evaluating sender proof", async (_label, kill) => {
+    h.readKillState.mockResolvedValueOnce(kill);
+    h.readPolicy.mockResolvedValue({ policy: {}, shadow: null, senderConstraintMode: "required", budget: { known: false }, period: { known: false } });
+    const res = await post(ask());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+    expect(h.readPolicy).not.toHaveBeenCalled();
   });
 });

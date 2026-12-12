@@ -17,7 +17,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { importedPackages } from "./build-cli-package.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,7 +29,13 @@ if (!fs.existsSync(path.join(packageDir, "package.json"))) {
   process.exit(1);
 }
 
+const publicTrustArtifacts = [
+  "public/.well-known/passcontrol-pq-root.json",
+  "public/.well-known/passcontrol-archive-seal.json",
+  "public/.well-known/passcontrol-archive-leaves.csv",
+];
 const allowed = new Set([
+  ...publicTrustArtifacts.filter(file => fs.existsSync(path.join(repoRoot, file))),
   "LICENSE",
   "README.md",
   "package.json",
@@ -47,6 +53,14 @@ const allowed = new Set([
   // installed CLI fail before dispatch rather than merely disabling migration.
   "cli/passport-key-store.mjs",
   "cli/passport-proof.mjs",
+  "cli/passport-proof.d.mts",
+  "cli/challenge-errors.mjs",
+  "cli/challenge-errors.d.mts",
+  "cli/pass-manager.mjs",
+  "cli/pass-manager.d.mts",
+  "cli/pass-store.mjs",
+  "cli/pq-visa-client.mjs",
+  "cli/pq-visa-client.d.mts",
   // Imported by the workspace recovery commands. Keeping it explicit here
   // makes the package gate cover the same helper the executable loads.
   "cli/workspace-import-report.mjs",
@@ -54,6 +68,20 @@ const allowed = new Set([
   // one command a stranger runs against someone else's deployment, so it must
   // work from a bare `npm i -g passcontrol` with no config and no account.
   "cli/instance-key.mjs",
+  "cli/cloud-root.json",
+  "cli/artifact-jwks.mjs",
+  "cli/artifact-jwks.d.mts",
+  "cli/artifact-policy.mjs",
+  "cli/artifact-policy.d.mts",
+  "cli/pq-anchor-verification.mjs",
+  "cli/pq-artifact-verification.mjs",
+  "cli/pq-artifact-verification.d.mts",
+  "cli/receipt-claims.mjs",
+  "cli/receipt-claims.d.mts",
+  "cli/pq-root.mjs",
+  "cli/pq-root.d.mts",
+  "cli/pq-core.mjs",
+  "cli/pq-core.d.mts",
   // The version capability matrix is imported by both the standalone verifier
   // and compiled SDK verifier; omitting it makes receipt verification fail only
   // after installation.
@@ -68,12 +96,27 @@ const allowed = new Set([
   // SDK only after installation, exactly as protocols.mjs would.
   "cli/delegation.mjs",
   "cli/delegation.d.mts",
+  "cli/ed25519-signing.mjs",
+  "cli/ed25519-signing.d.mts",
+  "cli/ed25519-thumbprint.mjs",
+  "cli/ed25519-thumbprint.d.mts",
+  "cli/ed25519-verification.mjs",
+  "cli/ed25519-verification.d.mts",
+  // Receipt checkpoints use portable modules for the CLI and the published SDK.
+  "cli/checkpoint-verification.mjs",
+  "cli/checkpoint-verification.d.mts",
+  "cli/archive-verification.mjs",
+  "cli/archive-verification.d.mts",
+  "cli/indexed-merkle.mjs",
+  "cli/indexed-merkle.d.mts",
   "cli/verify.mjs",
   // `passcontrol login` — the first command a Cloud user runs. bin/passcontrol.mjs
   // imports it unconditionally, so a missing file is not a degraded login, it is
   // an install that cannot start. It carries no dependency of its own: the
   // clipboard is a `spawn` of pbcopy/clip/wl-copy, deliberately not a package.
   "cli/login.mjs",
+  "cli/mandate-credential.mjs",
+  "cli/mandate-credential.d.mts",
   "cli/mandate-currencies.mjs",
   "cli/mandate-currencies.d.mts",
   "cli/logout.mjs",
@@ -179,6 +222,10 @@ const allowed = new Set([
   "cli/tool-rules.d.mts",
   "cli/mission-tools.mjs",
   "cli/mission-tools.d.mts",
+  // Linear trailing-slash trim (no end-anchored regex): config, statusline,
+  // update and verify import it, and so do middleware and the SDK verifier.
+  "cli/text-suffix.mjs",
+  "cli/text-suffix.d.mts",
   "sdk/README.md",
   "sdk/control.d.ts",
   "sdk/control.js",
@@ -255,6 +302,24 @@ if (manifest.scripts) {
 }
 if (manifest.type !== "module" || manifest.exports?.["./sdk"]?.import !== "./sdk/index.js" || manifest.exports?.["./sdk"]?.types !== "./sdk/index.d.ts") {
   problems.push("The generated manifest must expose the compiled ESM SDK and its declarations at passcontrol/sdk.");
+}
+
+// These modules cross the compiled SDK and portable CLI boundary. Loading the
+// packaged paths catches missing relative imports that a dependency scan cannot.
+try {
+  const sdk = await import(pathToFileURL(path.join(packageDir, "sdk/index.js")).href);
+  const verifier = await import(pathToFileURL(path.join(packageDir, "sdk/verify.js")).href);
+  const door = await import(pathToFileURL(path.join(packageDir, "cli/mcp/door-signing.mjs")).href);
+  if ([sdk.createPassManager, sdk.createAgentTokenProof, sdk.signAgentRequest, sdk.checkDelegationChain,
+       sdk.verifyDelegationChainFromDirectory, verifier.verifyAgentRequest, door.createDoorSigningPath].some(value => typeof value !== "function")) {
+    problems.push("Packaged boarding-pass signing or verification entry point is missing.");
+  }
+  if ([sdk.verifyCheckpoint, verifier.verifyCheckpointChain, verifier.verifyIndexedMerkleProof]
+    .some(value => typeof value !== "function")) {
+    problems.push("Packaged checkpoint verification entry point is missing.");
+  }
+} catch (error) {
+  problems.push(`Packaged boarding-pass modules could not load: ${error.message}`);
 }
 
 if (problems.length) {

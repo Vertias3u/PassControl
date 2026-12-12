@@ -37,14 +37,20 @@ describe("derived authentication HMAC keys", () => {
     sign.mockRestore();
   });
 
-  it("keeps one signature-verification implementation and cached purpose keys in the challenge route", () => {
+  it("keeps one signature-verification implementation and cached purpose keys for the challenge route", () => {
     const source = fs.readFileSync(
       path.join(process.cwd(), "app/api/auth/challenge/route.ts"),
       "utf8"
     );
 
-    expect(source.match(/verifySignature\(/gu)).toHaveLength(1);
-    expect(source).toContain("authHmacKey(AUTH_HMAC_LABELS.challengeRateLimit)");
-    expect(source).toContain("authHmacKey(AUTH_HMAC_LABELS.passportSourceFingerprint)");
+    const boardingPass = fs.readFileSync(path.join(process.cwd(), "lib/auth/boarding-pass.ts"), "utf8");
+
+    expect(source).toContain('import { authenticatePass } from "@/lib/auth/boarding-pass"');
+    expect(source).toContain("await authenticatePass(db, agent, payload.passport_id, pid, payloadBytes, body.signature)");
+    expect(source).not.toMatch(/verifySignature\(/u);
+    expect(boardingPass.match(/verifySignature\(/gu)).toHaveLength(1);
+    expect(boardingPass).toContain("verifySignature(alg, key, payloadBytes, signature)");
+    expect(source).toContain("??= authHmacKey(AUTH_HMAC_LABELS.challengeRateLimit)");
+    expect(source).toContain("??= authHmacKey(AUTH_HMAC_LABELS.passportSourceFingerprint)");
   });
 });

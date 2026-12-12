@@ -1,0 +1,19 @@
+{
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.99",
+    "ai": "7.1.0",
+    "passcontrol": "2.0.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=passcontrol.env first-call.mjs",
+    "test": "node --test",
+    "verify": "node verify-receipt.mjs"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "name": "passcontrol-ai-sdk-starter",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true
+}

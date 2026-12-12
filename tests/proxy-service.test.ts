@@ -1045,3 +1045,22 @@ it.each(["text/event-stream", "application/octet-stream", "application/json"])("
   expect(h.captureSecurityEvent).toHaveBeenCalledWith("svc.service_token_reflected", expect.anything());
   expect(JSON.stringify([h.captureSecurityEvent.mock.calls, h.writeLog.mock.calls])).not.toContain(TOKEN);
 });
+
+describe("svc admission kill and pass revocation before policy and sender proof", () => {
+  it.each([
+    ["revoked pass", { platformKill: false, userKill: false, denylist: [], passRevoked: true }],
+    ["tenant kill", { platformKill: false, userKill: true, denylist: [], passRevoked: false }],
+  ])("routes %s through blocked_killed with audit row, security event, and receipt before policy read", async (_label, kill) => {
+    h.readKillState.mockResolvedValueOnce(kill);
+    h.readPolicy.mockResolvedValue({ policy: {}, shadow: null, senderConstraintMode: "required", budget: { known: false }, period: { known: false } });
+    const res = await call("GET", "/user");
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "blocked_suspended" });
+    const receiptId = res.headers.get("x-passcontrol-receipt-id");
+    expect(receiptId).toEqual(expect.any(String));
+    expect(h.readPolicy).not.toHaveBeenCalled();
+    expect(h.writeLog).toHaveBeenCalledWith(expect.objectContaining({ id: receiptId, status: "blocked_killed" }));
+    expect(h.signReceipt).toHaveBeenCalledWith(expect.objectContaining({ receiptId, status: "blocked_killed", httpStatus: 403 }));
+    expect(h.captureSecurityEvent).toHaveBeenCalledWith("svc.blocked_killed", expect.objectContaining({ status: 403, code: "blocked_killed" }));
+  });
+});

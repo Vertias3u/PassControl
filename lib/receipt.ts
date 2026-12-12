@@ -1,3 +1,4 @@
+import { PQ_RECEIPT_VER } from "./receipt-claims";
 // Signed call receipts — the artifact a third party can verify without us.
 //
 // Every proxied call can produce a detached EdDSA JWS binding: which passport
@@ -27,20 +28,13 @@ import { sha256 } from "@noble/hashes/sha256";
 
 import { DOOR_ACT_RECEIPT_VERSION, RECEIPT_PROTOCOL } from "@/cli/protocols.mjs";
 import { bytesToBase64url, utf8ToBytes } from "./encoding";
-import { instanceIssuer, loadInstanceSigner } from "./crypto/instanceKey";
-import { RECEIPT_TYP, signCompactJws } from "./crypto/jws";
+import { instanceIssuer } from "./crypto/instanceKey";
+import { loadInstanceArtifactSigner, signInstanceArtifact, type InstanceArtifactSigner } from "./crypto/instance-artifact-signer";
+import { RECEIPT_TYP } from "./crypto/jws";
 import type { LogEntry } from "./log";
 import type { ClientLineage } from "./client-lineage";
 
-/**
- * Additive-only. A verifier accepts `ver <= its own` and ignores claims it does
- * not recognise.
- *
- * Visa verification accepts only the current version and one explicitly named
- * migration predecessor; older versions remain invalid. A receipt is verified
- * by third parties running code we do not control and cannot upgrade, so its
- * additive range rule is deliberately broader.
- */
+/** Maximum supported receipt version. Signers choose the wire version for each signature family. */
 export const RECEIPT_VER = RECEIPT_PROTOCOL.maximum;
 /**
  * Pinned, not the maximum. Version 2 said "a Direct Agent Key authenticated this";
@@ -370,19 +364,25 @@ export interface InjectionReceiptClaim {
  * never written. A missing receipt is a degraded artifact; a missing reconcile
  * is a silently shrinking budget. tests/receipt.test.ts pins this.
  */
-export function signReceipt(input: ReceiptInput): string | null {
+export function signReceipt(input: ReceiptInput): string | null | Promise<string | null> {
+  const signWith = (signer: InstanceArtifactSigner | null) => {
+    try {
+      if (!signer || !instanceIssuer()) return null;
+      const claims = buildReceiptClaims(input);
+      if (signer.alg !== "EdDSA") {
+        claims.auth = !claims.auth || input.authMethod === "passport_proof_per_request"
+          ? { kind: "passport", ...(input.authMethod === "passport_proof_per_request" ? { prf: true } : {}) }
+          : claims.auth;
+        claims.ver = PQ_RECEIPT_VER;
+      }
+      return signInstanceArtifact(signer, RECEIPT_TYP, claims);
+    } catch {
+      return null;
+    }
+  };
   try {
-    const signer = loadInstanceSigner();
-    if (!signer) return null;
-    // An unverifiable `iss` is worse than no receipt: it looks authoritative and
-    // resolves to no key set.
-    if (!instanceIssuer()) return null;
-    return signCompactJws({
-      typ: RECEIPT_TYP,
-      kid: signer.kid,
-      claims: buildReceiptClaims(input),
-      seed: signer.seed,
-    });
+    const signer = loadInstanceArtifactSigner();
+    return signer instanceof Promise ? signer.then(signWith) : signWith(signer);
   } catch {
     return null;
   }

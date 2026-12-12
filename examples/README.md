@@ -69,7 +69,7 @@ Create one local config file instead of pasting env vars into every command:
 ```bash
 passcontrol init
 # or: cp .passcontrol.example .passcontrol
-# Fill PASSCONTROL_GATEWAY, then add PASSPORT_ID/PASSPORT_SECRET and/or PASSCONTROL_API_KEY.
+# Fill PASSCONTROL_GATEWAY, then add PASSPORT_ID (slh1.…) / PASSPORT_SECRET (pc_slh1_…) and/or PASSCONTROL_API_KEY.
 ```
 
 The CLI/examples load the nearest `.passcontrol` from your current directory or a parent
@@ -148,7 +148,7 @@ passcontrol init
 
 # 1. Mint a test agent (prints its passport ONCE)
 passcontrol agent create test-bot
-#   → paste the printed PASSPORT_ID / PASSPORT_SECRET into .passcontrol
+#   → paste the printed PASSPORT_ID (slh1.…) / PASSPORT_SECRET (pc_slh1_…) into .passcontrol
 
 # 2. Have that agent call a model through the gateway
 passcontrol call "Say hi in 3 words"
@@ -172,9 +172,9 @@ passcontrol agent resume "AGENT_ID"
   not part of the app build or test suite.
 
 
-The sidecar attaches sender proofs; the minimal raw examples, direct CLI `call`,
-and MCP chat do not. Use off/observe with those bearer-visa clients, or a proof-capable
-client for required mode. Supported gateway providers include Gemini via its
+The sidecar, direct CLI `call`, MCP server, TypeScript SDK, and post-quantum example
+scripts (`chat-agent.mjs`, `starter-agent.mjs`) all attach per-request sender proofs
+(`X-PassControl-Proof`) and work in required mode. Supported gateway providers include Gemini via its
 OpenAI-compatible API. Logs/receipts are best-effort and budgets reserve estimates;
 see [the behavior reference](../DOCUMENTATION.md) for uncertainty and recovery.
 

@@ -54,6 +54,8 @@ function describe(row: AdminAuditRow): { label: string; Icon: typeof UserPlus; t
       return m.stopped === false
         ? { label: "Session resumed", Icon: PlayCircle, tone: "info" }
         : { label: "Session stopped", Icon: Power, tone: "warning" };
+    case "agent.authentication_refused":
+      return { label: "Authentication refused: agent suspended", Icon: ShieldAlert, tone: "warning" };
     case "agent.suspend":
       return m.suspended === false
         ? { label: "Agent resumed", Icon: PlayCircle, tone: "info" }

@@ -1,3 +1,4 @@
+import { nodePqAuth, pqPassport } from "./support/pq-fake-gateway.mjs";
 // One identity per coding tool (1.4.0 candidate 4, owner 2026-10-10; design:
 // plans/one-identity-per-tool.md). Named profiles hold a passport and a sidecar
 // port; `configure <tool> --dedicated --write` creates the tool its own agent once;
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const CLI = fileURLToPath(new URL("../bin/passcontrol.mjs", import.meta.url));
-const SEED_A = Buffer.alloc(32, 1).toString("base64url");
+const { passportId: ID_A, passportSecret: SEED_A } = pqPassport();
 
 let server: Server;
 let origin = "";
@@ -23,6 +24,12 @@ const closers: (() => void)[] = [];
 beforeEach(async () => {
   created = [];
   challenges = [];
+  const auth = nodePqAuth({
+    onChallenge: (_req, claims) => {
+      challenges.push(claims.passport_id);
+      return Response.json({ visa: `visa-for-${claims.passport_id}`, expires_in: 300 });
+    },
+  });
   server = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -35,12 +42,13 @@ beforeEach(async () => {
         res.end(JSON.stringify({ id: `agent-${created.length}`, name: parsed.name }));
         return;
       }
-      if (req.url === "/api/auth/challenge") {
-        const payload = JSON.parse(Buffer.from(JSON.parse(body).payload, "base64url").toString());
-        challenges.push(payload.passport_id);
-        res.end(JSON.stringify({ visa: `visa-for-${payload.passport_id}`, expires_in: 300 }));
-        return;
+      if (req.method === "GET" && req.url === "/api/control/v1/agents") {
+        return res.end(JSON.stringify({ data: [
+          { id: "machine-agent", name: "Login machine", passport_pubkey: ID_A },
+          ...created.map((row, i) => ({ id: `agent-${i + 1}`, name: row.name, passport_pubkey: row.passportPubkey })),
+        ] }));
       }
+      if (auth(req, res, body)) return;
       res.end("{}");
     });
   });
@@ -58,9 +66,7 @@ function home(withControlKey = true) {
   mkdirSync(join(h, "passcontrol"), { recursive: true, mode: 0o700 });
   writeFileSync(
     join(h, "passcontrol", "config"),
-    `PASSCONTROL_GATEWAY=${origin}\n${withControlKey ? "PASSCONTROL_API_KEY=pc_test_key\n" : ""}PASSPORT_ID=${Buffer.from(
-      new Uint8Array(32).fill(5)
-    ).toString("base64url")}\nPASSPORT_SECRET=${SEED_A}\n`,
+    `PASSCONTROL_GATEWAY=${origin}\n${withControlKey ? "PASSCONTROL_API_KEY=pc_test_key\n" : ""}PASSPORT_ID=${ID_A}\nPASSPORT_SECRET=${SEED_A}\n`,
     { mode: 0o600 }
   );
   return h;
@@ -70,7 +76,7 @@ function run(args: string[], h: string, env: Record<string, string> = {}, cwd = 
   return new Promise<{ code: number; out: string; err: string }>((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], {
       cwd,
-      env: { PATH: process.env.PATH ?? "", HOME: h, XDG_CONFIG_HOME: h, NO_COLOR: "1", CI: "1", PASSCONTROL_NO_UPDATE_CHECK: "1", ...env } as unknown as NodeJS.ProcessEnv,
+      env: { PATH: process.env.PATH ?? "", PASSCONTROL_KEY_STORAGE: "file", HOME: h, XDG_CONFIG_HOME: h, NO_COLOR: "1", CI: "1", PASSCONTROL_NO_UPDATE_CHECK: "1", ...env } as unknown as NodeJS.ProcessEnv,
     });
     let out = "";
     let err = "";
@@ -118,6 +124,8 @@ describe("configure claude-code --dedicated", () => {
     const settings = JSON.parse(readFileSync(join(h, ".claude", "settings.local.json"), "utf8"));
     expect(settings.env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:8790/api/v1/anthropic");
     expect(r.out).toContain("passcontrol sidecar --profile claude-code");
+    expect(r.out).toContain(`Configured agent: ${created[0]!.name}`);
+    expect(r.out).toContain(`${origin}/dashboard/agents/agent-1`);
   });
 
   it("reuses the profile on a second run instead of creating a second agent", async () => {
@@ -127,6 +135,7 @@ describe("configure claude-code --dedicated", () => {
     const again = await run(["configure", "claude-code", "--dedicated", "--write"], h);
     expect(again.code).toBe(0);
     expect(created).toHaveLength(1);
+    expect(again.out).toContain(`${origin}/dashboard/agents/agent-1`);
     expect(readProfile(h, "claude-code").PASSPORT_ID).toBe(first);
   });
 
@@ -200,7 +209,7 @@ describe("sidecar --profiles", () => {
       writeFileSync(file, readFileSync(file, "utf8").replace(/SIDECAR_PORT=\d+/, `SIDECAR_PORT=${port}`), { mode: 0o600 });
     }
     const child = spawn(process.execPath, [CLI, "sidecar", "--profiles", "claude-code,codex", "--no-journal"], {
-      env: { PATH: process.env.PATH ?? "", HOME: h, XDG_CONFIG_HOME: h, NO_COLOR: "1", CI: "1", PASSCONTROL_NO_UPDATE_CHECK: "1" } as unknown as NodeJS.ProcessEnv,
+      env: { PATH: process.env.PATH ?? "", PASSCONTROL_KEY_STORAGE: "file", HOME: h, XDG_CONFIG_HOME: h, NO_COLOR: "1", CI: "1", PASSCONTROL_NO_UPDATE_CHECK: "1" } as unknown as NodeJS.ProcessEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -228,7 +237,7 @@ describe("sidecar --profile", () => {
     writeFileSync(file, readFileSync(file, "utf8").replace(/SIDECAR_PORT=\d+/, `SIDECAR_PORT=${port}`), { mode: 0o600 });
     challenges = [];
     const child = spawn(process.execPath, [CLI, "sidecar", "--profile", "claude-code", "--no-journal"], {
-      env: { PATH: process.env.PATH ?? "", HOME: h, XDG_CONFIG_HOME: h, NO_COLOR: "1", CI: "1", PASSCONTROL_NO_UPDATE_CHECK: "1" } as unknown as NodeJS.ProcessEnv,
+      env: { PATH: process.env.PATH ?? "", PASSCONTROL_KEY_STORAGE: "file", HOME: h, XDG_CONFIG_HOME: h, NO_COLOR: "1", CI: "1", PASSCONTROL_NO_UPDATE_CHECK: "1" } as unknown as NodeJS.ProcessEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -240,4 +249,14 @@ describe("sidecar --profile", () => {
     expect(out).toContain(`127.0.0.1:${port}`);
     expect(challenges).toEqual([readProfile(h, "claude-code").PASSPORT_ID]);
   }, 30_000);
+});
+
+describe("configure names the login identity", () => {
+  it.each(["claude-code", "codex"])("shows the matching machine agent for %s", async (tool) => {
+    const h = home();
+    const r = await run(["configure", tool, "--write"], h);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("Configured agent: Login machine");
+    expect(r.out).toContain(`${origin}/dashboard/agents/machine-agent`);
+  });
 });

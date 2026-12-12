@@ -32,6 +32,7 @@ const STRIP_REQ = new Set([
   "content-length",
   "accept-encoding",
   "connection",
+  "transfer-encoding",
   "proxy-connection",
   "keep-alive",
   "te",
@@ -79,6 +80,14 @@ function isStripped(name) {
   const key = name.toLowerCase();
   return STRIP_REQ.has(key) || CREDENTIAL_HEADER.test(key);
 }
+// IncomingMessage normalizes header names and joins repeated Connection fields.
+export function forwardableRequestHeaders(headers) {
+  const nominated = new Set(String(headers.connection ?? "").toLowerCase().split(",").map((name) => name.trim()));
+  return Object.fromEntries(Object.entries(headers).filter(([name, value]) =>
+    typeof value === "string" && !isStripped(name) && !nominated.has(name)
+  ));
+}
+
 const STRIP_RES = new Set(["content-encoding", "content-length", "transfer-encoding", "connection"]);
 
 const STATUS_TEXT = { 400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway" };
@@ -173,6 +182,7 @@ export function createSidecar({
   port = 8788,
   host = "127.0.0.1",
   refreshSkewSeconds = 30,
+  passStore,
   allowConnectHosts = [],
   onRefusal = (verdict) => warn(`${verdict.code}: ${verdict.message} → ${verdict.help}`),
   // This run's id: stamped on every forwarded request as `x-passcontrol-run`, the
@@ -204,8 +214,12 @@ export function createSidecar({
     passportSecret,
     keyStorage,
     refreshSkewSeconds,
+    passStore,
     missingVisaMessage: "challenge returned no visa",
   });
+  // Give the first hook a head start on registration and minting. getVisa shares
+  // the in-flight exchange with requests and clears it on failure so they can retry.
+  void visas.getVisa().catch(() => {});
 
   // Used only to print the governed base URL back in a refusal. Read from the
   // live listener when there is one so the advice names the port actually bound.
@@ -725,10 +739,7 @@ export function createSidecar({
   }
 
   async function fetchUpstream(req, path, body, visa) {
-    const headers = {};
-    for (const [k, v] of Object.entries(req.headers)) {
-      if (!isStripped(k) && typeof v === "string") headers[k] = v;
-    }
+    const headers = forwardableRequestHeaders(req.headers);
     headers["authorization"] = `Bearer ${visa}`;
     // Set after the copy, so a client cannot name the run: only the sidecar can.
     headers["x-passcontrol-run"] = runId;

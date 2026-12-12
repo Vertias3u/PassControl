@@ -8,7 +8,7 @@
 //
 // Pure and bounded: only a token of exactly the seed's shape costs one scalar
 // multiplication. The caller decides whether it may spend the database lookup.
-import { ed25519 } from "@noble/curves/ed25519";
+import { deriveEd25519PublicKey } from "@/cli/ed25519-signing.mjs";
 import { base64urlToBytes, bytesToBase64url } from "@/lib/encoding";
 
 const SEED_SHAPE = /^[A-Za-z0-9_-]{43}$/;
@@ -18,7 +18,7 @@ export function passportIdIfSecret(token: string): string | null {
   try {
     const seed = base64urlToBytes(token);
     if (seed.length !== 32) return null;
-    return bytesToBase64url(ed25519.getPublicKey(seed));
+    return bytesToBase64url(deriveEd25519PublicKey(seed));
   } catch {
     return null;
   }

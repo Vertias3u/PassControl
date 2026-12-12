@@ -14,7 +14,8 @@ Cloud path only because it needs none.
 ## What stays where
 
 - PassControl Cloud stores the real provider credential server-side.
-- Your agent runtime stores `PASSPORT_SECRET` and signs challenges locally.
+- Control Tower prints the private root backup once as `PASSPORT_SECRET=pc_slh1_…`. The passport ID begins with `slh1.`.
+- Keep the root in your agent’s private runtime or operating-system credential store. The SDK registers a short-lived ML-DSA-44 boarding pass and uses it to sign challenges and request proofs locally.
 - Cloud receives a public Passport ID, signed challenge and short-lived visa. It never receives
   the private passport key.
 - Every provider call still goes to `https://passcontrol.vertias.eu/api/v1/<provider>/...`.
@@ -108,18 +109,16 @@ contains the receipt. A failed challenge occurs before a tenant call row can be 
 
 Authentication is two steps, and they are separate events:
 
-1. **Challenge / mint.** The passport private key signs a canonical payload; the gateway verifies
-   that Ed25519 signature, burns a single-use nonce, and issues a short-lived HS256 work visa.
-2. **Provider call.** The request presents that visa. The gateway verifies the visa — a reusable
-   bearer token until it expires — and checks kill state, scope and budget. This SDK does not attach an Ed25519 request proof on this step; the gateway can
-   enforce one when a proof-capable client supplies it.
+1. **Challenge / mint.** The SDK registers an ML-DSA-44 boarding pass certified by the
+   `slh1.` passport. The gateway verifies a fresh challenge signed by the pass, burns a
+   single-use nonce, and issues a short-lived HS256 work visa.
+2. **Provider call.** The SDK supplies the visa and a fresh sender proof signed by its
+   boarding pass. The gateway verifies the visa and applies the configured sender-proof,
+   kill-switch, scope, and budget policies.
 
-So a stored `auth_method=passport` row proves the call **used a passport-derived visa**, and
-therefore that a challenge signature was verified earlier when that visa was minted. It does not
-prove the private key signed that particular provider request; a still-valid visa presented by
-anyone who obtained it would produce the same row. That is why the dashboard says *Passport visa
-accepted* rather than *Passport signature accepted*, and why visa lifetime is the window that
-matters when a passport is compromised — suspend the agent to cut an issued visa short.
+The stored `auth_method=passport` label records that the call used a passport-derived visa.
+The gateway records sender-proof enforcement separately from that label. Suspending the agent
+cuts short an issued visa.
 
 The **signed receipt** on the row is a third, different signature: the PassControl deployment
 signs the receipt over the decision it recorded. It is evidence about the gateway's record, not
@@ -138,8 +137,8 @@ import { PassControl, generateWorkerKey } from "passcontrol/sdk";
 // In the worker: make a key, send workerKey.publicKey to the agent.
 const workerKey = generateWorkerKey();
 
-// In the agent: sign the delegation, offline.
-const { chain } = agent.delegate({
+// In the agent: sign with its current boarding pass. The SDK registers one if needed.
+const { chain } = await agent.delegate({
   workerPublicKey: workerKey.publicKey,
   scope: [{ provider: "anthropic", models: ["claude-haiku-4-5"] }],
   capMicrocents: 50_000_000, // $0.50, for the life of the delegation

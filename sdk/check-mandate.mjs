@@ -1,5 +1,5 @@
 import { verifyAgent } from './verify.js';
-import { doorOrigin } from './door.js';
+import { DOOR_TOKEN_MAX_CHARS, doorOrigin } from '../cli/artifact-jwks.mjs';
 
 const headersToForward = ['signature', 'signature-input', 'signature-agent', 'agent-token', 'passcontrol-act'];
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -21,14 +21,15 @@ function validAnswer(answer) {
 }
 
 /** Public door helper; no credentials, discovery, or application internals. */
-export async function checkMandate(request, { act, amount, commit, issuer: rawIssuer, fetch: transport = globalThis.fetch }) {
+export async function checkMandate(request, { act, amount, commit, issuer: rawIssuer, fetch: transport = globalThis.fetch,
+  pinnedRoots, trustOnFirstUse, requirePostQuantum, cutover }) {
   const refused = reason => ({ decision: 'refused', reason });
   const issuer = doorOrigin(rawIssuer);
   if (!issuer) return refused('invalid_issuer');
   const token = request.headers.get('agent-token');
   // This untrusted read can only refuse early, never choose an endpoint or allow.
   try {
-    if (!token || token.length > 65_536) return refused('invalid_token');
+    if (!token || token.length > DOOR_TOKEN_MAX_CHARS) return refused('invalid_token');
     const claims = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
     if (!claims?.mnd) return refused('missing_mandate');
   } catch { return refused('invalid_token'); }
@@ -36,7 +37,8 @@ export async function checkMandate(request, { act, amount, commit, issuer: rawIs
   if (!doorOrigin(target.origin) || target.username || target.password || target.hash ||
       !['read', 'create', 'buy', 'send_message', 'sign_up'].includes(act) || typeof commit !== 'boolean' ||
       (amount !== undefined && (!record(amount) || !nonnegative(amount.value) || typeof amount.currency !== 'string' || !/^[A-Z]{3}$/.test(amount.currency)))) return refused('invalid_request');
-  const identity = await verifyAgent(token, { audience: target.origin, trustedIssuers: [issuer], fetch: transport });
+  const identity = await verifyAgent(token, { audience: target.origin, trustedIssuers: [issuer], fetch: transport,
+    pinnedRoots, trustOnFirstUse, requirePostQuantum, cutover });
   if (!identity.ok) return identity.reason === 'jwks_unreachable' ? { decision: 'unavailable' } : refused('invalid_token');
   if (!identity.mnd || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(identity.mnd.id)) return refused('missing_mandate');
   const url = `${issuer}/api/public/v1/mandates/${identity.mnd.id}/check`;

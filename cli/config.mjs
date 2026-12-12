@@ -1,3 +1,6 @@
+import { errorBody } from "./challenge-errors.mjs";
+export { formatChallengeError } from "./challenge-errors.mjs";
+import { stripTrailingSlashes } from "./text-suffix.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +11,7 @@ import {
   createPassportCredentialStore,
   keyStorageDeclaration,
   resolvePassportKey,
+  passportKeyStrict,
 } from "./passport-key-store.mjs";
 import { defaultClientModelForProvider } from "./integration-defaults.mjs";
 
@@ -58,7 +62,7 @@ const CONFIG_KEYS = [
   "MODEL",
 ];
 
-const trimSlash = (value) => String(value ?? "").replace(/\/+$/, "");
+const trimSlash = (value) => stripTrailingSlashes(String(value ?? ""));
 const ANSI = {
   reset: "\x1b[0m",
   green: "\x1b[32m",
@@ -171,9 +175,18 @@ export function applyConfigSourcesToEnv({ cwd = process.cwd(), env = process.env
   const profile = selectedProfile(argv, env);
   const sources = loadConfigSources({ cwd, env });
   const merged = {};
-  for (const source of sources) Object.assign(merged, source.values);
+  // Custody belongs to the source supplying this identity. Legacy file keys
+  // omit the marker, which must clear a lower-priority source's OS marker.
+  const passportValues = (values) =>
+    Object.hasOwn(values, "PASSPORT_ID") || Object.hasOwn(values, "PASSPORT_SECRET")
+      ? { ...values, PASSPORT_KEY_STORAGE: values.PASSPORT_KEY_STORAGE ?? "" }
+      : values;
+  for (const source of sources) Object.assign(merged, passportValues(source.values));
+  // Credential controls follow operatorEnv's shell-only trust boundary. Do not
+  // inject them from any config source (including a named profile).
+  const operatorOnly = new Set(["PASSCONTROL_KEY_STORAGE", "PASSCONTROL_KEY_STRICT"]);
   for (const [key, value] of Object.entries(merged)) {
-    if (env[key] === undefined) {
+    if (!operatorOnly.has(key) && env[key] === undefined) {
       env[key] = value;
       configInjectedKeys.add(key);
     }
@@ -185,8 +198,8 @@ export function applyConfigSourcesToEnv({ cwd = process.cwd(), env = process.env
     const file = profilePath(profile, env);
     const values = readProfile(profile, env);
     if (!values) throw new Error(`No profile named ${profile}. List them with \`passcontrol profile list\`.`);
-    for (const [key, value] of Object.entries(values)) {
-      if (env[key] === undefined || configInjectedKeys.has(key)) {
+    for (const [key, value] of Object.entries(passportValues(values))) {
+      if (!operatorOnly.has(key) && (env[key] === undefined || configInjectedKeys.has(key))) {
         env[key] = value;
         configInjectedKeys.add(key);
       }
@@ -301,6 +314,7 @@ function currentConfig() {
       return resolvedPassport().storage;
     },
     passportStorageMarker,
+    passportKeyStrict: passportKeyStrict(),
     apiKey: process.env.PASSCONTROL_API_KEY ?? "",
     provider,
     model: resolveModel(provider),
@@ -459,7 +473,7 @@ export function requirePassport(current = config) {
   const storage = current.passportStorage;
   if (!current.passportId || !passportSecret) {
     die(
-      storage?.tier === 1 && storage?.available === false
+      storage?.available === false && (storage.tier === 1 || current.passportKeyStrict)
         ? `No passport key available. ${storage.message}.`
         : "No passport configured. Run `passcontrol init`, copy .passcontrol.example to .passcontrol, or pass PASSPORT_ID/PASSPORT_SECRET as env."
     );
@@ -647,30 +661,6 @@ export function redact(value, keep = 4) {
   const s = String(value);
   if (s.length <= keep) return "configured";
   return `configured (...${s.slice(-keep)})`;
-}
-
-export function formatChallengeError(status, body) {
-  const detail = String(body ?? "").trim();
-  if (status === 403 && detail.includes("agent_not_active")) {
-    return "Challenge failed: this agent is suspended or revoked. Re-enable it in the dashboard, or run `passcontrol agent resume <id>`.";
-  }
-  if (status === 409 && detail.includes("agent_scope_invalid")) {
-    return "Challenge failed: this agent's scope list is malformed, so no visa can be minted for it. The passport itself is fine. Open the agent in the dashboard and save its scopes again.";
-  }
-  if (status === 401) {
-    return `Challenge failed: 401 ${detail}. Check PASSPORT_ID/PASSPORT_SECRET, then retry.`;
-  }
-  return `Challenge failed: ${status} ${detail}`;
-}
-
-/** The gateway's JSON error body, or {} when it is not one. */
-function errorBody(detail) {
-  try {
-    const parsed = JSON.parse(detail);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
 }
 
 export function formatProxyError(status, body) {

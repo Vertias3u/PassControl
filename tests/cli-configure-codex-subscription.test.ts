@@ -45,6 +45,7 @@ describe("configure codex --subscription", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("codex-hook --port 8788");
     expect(r.out).toMatch(/no strict hook mode/);
+    expect(r.out).toContain("allow about 15 seconds with the sidecar and gateway reachable");
     expect(r.out).toMatch(/do not apply here\. Command rules \(Bash\) and MCP tool rules do/);
     expect(existsSync(hooksFile(home))).toBe(false);
     // The API-key setup is not written either: this mode never routes Codex's calls.

@@ -20,7 +20,7 @@ vi.mock("@supabase/ssr", () => ({
 
 import { NextRequest } from "next/server";
 
-const { middleware, signedOutAnswer, SIGNED_OUT_NOT_FOUND_PATH } = await import("@/middleware");
+const { config, middleware, signedOutAnswer, SIGNED_OUT_NOT_FOUND_PATH } = await import("@/middleware");
 
 /** app/[...missing]: every address no route matches, rendered per request (see its file). */
 const CATCH_ALL_DIR = "[...missing]";
@@ -43,8 +43,8 @@ function realRoutes(): string[] {
     }
   };
   walk("app", "");
-  // The matcher keeps these away from the gate entirely.
-  return [...new Set(out)].filter((p) => !/^\/(api|\.well-known|avatars|llms\.txt)(\/|$)/.test(p));
+  // Only classify routes that actually reach the gate; use its real exclusions.
+  return [...new Set(out)].filter((p) => config.matcher.some(pattern => new RegExp(`^${pattern}$`).test(p)));
 }
 
 const request = (pathname: string) =>

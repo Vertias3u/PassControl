@@ -80,6 +80,9 @@ export interface SpendResponse {
   reconciliation: SpendReconciliation;
 }
 
+type PassportOwnershipProof = { passportPubkey: string; passportProof: string };
+type AttachedPassport = { id: string; passport_pubkey: string };
+
 type Query = Record<string, string | number | undefined>;
 
 export class ControlClient {
@@ -153,9 +156,26 @@ export class ControlClient {
       this.req<any[]>("GET", "/agents", { query: params }),
     get: (id: string) => this.req<any>("GET", `/agents/${encodeURIComponent(id)}`),
     create: (
-      body: { name: string; passportPubkey: string; passportProof: string; scopes: { provider: string; models: string[] }[]; budget_tokens?: number | null; budget_cents?: number | null; expiresAt?: string | null },
+      body: PassportOwnershipProof & { name: string; scopes: { provider: string; models: string[] }[]; budget_tokens?: number | null; budget_cents?: number | null; expiresAt?: string | null },
       opts?: WriteOpts
     ) => this.req<{ id: string; name: string; expires_at: string | null }>("POST", "/agents", { body, idempotencyKey: opts?.idempotencyKey }),
+    rotate: (
+      id: string,
+      body: PassportOwnershipProof & { graceSeconds?: number | string | null; expiresAt?: string | null },
+      opts?: WriteOpts
+    ) => this.req<AttachedPassport & {
+      previous_valid_until: string;
+      expires_at: string | null;
+      max_grace_seconds: number;
+    }>("POST", `/agents/${encodeURIComponent(id)}/rotate`, { body, idempotencyKey: opts?.idempotencyKey }),
+    attachPassport: (id: string, body: PassportOwnershipProof, opts?: WriteOpts) =>
+      this.req<AttachedPassport>("POST", `/agents/${encodeURIComponent(id)}/passport`, { body, idempotencyKey: opts?.idempotencyKey }),
+    passes: {
+      revoke: (id: string, body: { pid: string }, opts?: WriteOpts) =>
+        this.req<{ id: string; pid: string; revoked_at: string; immediate: boolean }>(
+          "POST", `/agents/${encodeURIComponent(id)}/passes/revoke`, { body, idempotencyKey: opts?.idempotencyKey }
+        ),
+    },
     update: (
       id: string,
       patch: {

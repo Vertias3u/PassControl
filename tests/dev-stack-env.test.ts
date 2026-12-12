@@ -49,9 +49,9 @@ const genLikeTheScript = () => randomBytes(32).toString("base64");
 // overwrites it. A key named only in the heredoc is regenerated every run.
 const preserveBlock = script.slice(
   script.indexOf('if [[ -f "$ENVF" ]]'),
-  script.indexOf("cat > \"$ENVF\"")
+  script.indexOf("cat > \"$ENV_DRAFT\"")
 );
-const heredoc = script.slice(script.indexOf("cat > \"$ENVF\""), script.indexOf("\nEOF"));
+const heredoc = script.slice(script.indexOf("cat > \"$ENV_DRAFT\""), script.indexOf("\nEOF"));
 
 describe("the local stack's instance signing key", () => {
   it("is written into the generated env at all, or receipts are silently off", () => {
@@ -81,7 +81,7 @@ describe("the local stack's instance signing key", () => {
       const seed = genLikeTheScript();
       process.env.INSTANCE_SIGNING_KEY = seed;
       const signer = loadInstanceSigner();
-      expect(signer, `dev-stack.sh would have written an unusable seed: ${seed}`).not.toBeNull();
+      expect(Boolean(signer)).toBe(true);
       expect(signer!.kid).toBeTruthy();
     }
   });

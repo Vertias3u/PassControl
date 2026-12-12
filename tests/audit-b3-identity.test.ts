@@ -1,3 +1,4 @@
+import { passQuery, pqChallenge, pqPass, testPass, testPassBinding } from "./support/pq-pass";
 // B3 identity review. Storage/network boundaries only; real visa, passport,
 // Ed25519, nonce and gateway authentication. Harnesses follow B2, passport-rotation
 // and client-events-route. Preconditions run OUTSIDE expected-failure bodies.
@@ -47,6 +48,8 @@ vi.mock("@/lib/delegation/store", async (original) => ({
 vi.mock("@/lib/supabase", () => ({ serviceClient: () => ({
   rpc: (...a: unknown[]) => h.rpc(...a),
   from: (table: string) => {
+    if (table === "agent_passes") return passQuery(testPass, otherPass);
+    if (table === "admin_audit") return { insert: async () => ({ error: null }) };
     const filters: [string, unknown][] = [];
     const q = {
       select: () => q, order: () => q, limit: () => q, is: () => q, gt: () => q,
@@ -63,7 +66,7 @@ vi.mock("@/lib/supabase", () => ({ serviceClient: () => ({
 }) }));
 
 import { mintDelegatedVisa, mintVisa, verifyVisa, visaIdentity } from "@/lib/auth/visa";
-import { jwkThumbprint, passportIdToPublicKey, verifySignature } from "@/lib/crypto/ed25519";
+import { passportIdToPublicKey, verifySignature } from "@/lib/crypto/ed25519";
 import { POST as delegatedExchange } from "@/app/api/auth/delegated/route";
 import { POST as agentToken } from "@/app/api/auth/agent-token/route";
 import { AGENT_TOKEN_TYP, verifyCompactJws } from "@/lib/crypto/jws";
@@ -82,17 +85,18 @@ const PASSPORT = bytesToBase64url(ed25519.getPublicKey(SEED));
 const AGENT = "11111111-1111-4111-8111-111111111111";
 const TENANT = "22222222-2222-4222-8222-222222222222";
 const SCOPE = [{ provider: "openai", models: ["gpt-4o-mini"] }];
-const base = { passportId: PASSPORT, agentId: AGENT, userId: TENANT, jti: "b3-visa", scope: SCOPE,
+const otherPass = pqPass(15);
+const base = { ...testPassBinding, agentId: AGENT, userId: TENANT, jti: "b3-visa", scope: SCOPE,
   budgetTokens: null, budgetCents: null, spentTokens: 0, spentMicrocents: 0 };
 const row = (passport = PASSPORT) => ({ id: AGENT, user_id: TENANT, status: "active",
   passport_pubkey: passport, previous_passport_pubkey: null, expires_at: null,
   allowed_scopes: SCOPE, budget_tokens: null, budget_cents: null, spent_tokens: 0, spent_microcents: 0 });
-const claims = () => ({ sub: PASSPORT, agid: AGENT, uid: TENANT, jti: "b3-forged", scope: SCOPE,
-  bt: null, bc: null, st: 0, sc: 0, ver: 2, cnf: { jkt: jwkThumbprint(PASSPORT) },
+const claims = () => ({ sub: testPass.passportId, pid: testPass.pid, agid: AGENT, uid: TENANT, jti: "b3-forged", scope: SCOPE,
+  bt: null, bc: null, st: 0, sc: 0, ver: 5, cnf: { jkt: testPass.pid.slice(6) },
   iss: visaIdentity().issuer, aud: visaIdentity().audience, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300 });
 const forge = (over: Record<string, unknown> = {}, alg = "HS256") =>
   new SignJWT({ ...claims(), ...over }).setProtectedHeader({ alg }).sign(utf8ToBytes(SECRET));
-function proof(over: Record<string, unknown> = {}) {
+function legacyProof(over: Record<string, unknown> = {}) {
   const bytes = utf8ToBytes(JSON.stringify({ passport_id: PASSPORT, ts: Date.now(), nonce: crypto.randomUUID(), purpose: "challenge", ...over }));
   return { payload: bytesToBase64url(bytes), signature: bytesToBase64url(ed25519.sign(bytes, SEED)) };
 }
@@ -103,7 +107,7 @@ function post(body: unknown, path = "/api/auth/challenge", headers: Record<strin
 beforeEach(async () => {
   vi.stubEnv("VISA_SECRET", SECRET); vi.stubEnv("VISA_SECRET_PREV", "");
   vi.stubEnv("VISA_TTL_SECONDS", "300"); vi.stubEnv("PASSCONTROL_ISSUER", "https://instance-a.test");
-  h.rows = [row()]; h.nonce.clear(); h.errors = []; h.evidence = [];
+  h.rows = [row(), row(testPass.passportId)]; h.nonce.clear(); h.errors = []; h.evidence = [];
   h.set.mockReset().mockImplementation(async (key: string, _value: unknown, opts: { nx?: boolean; ex?: number }) => {
     // Model only the Redis SET contract; the real claimNonce supplies NX + expiry.
     if (opts.nx && (h.nonce.get(key) ?? 0) > Date.now()) return null;
@@ -114,9 +118,9 @@ beforeEach(async () => {
   // A broken signer/verifier or route fixture must fail the hook, not satisfy it.fails.
   const token = (await mintVisa(base)).token;
   expect(await verifyVisa(token)).toMatchObject({ agid: AGENT, uid: TENANT, scope: SCOPE });
-  const res = await challenge(post(proof()));
+  const res = await challenge(post(pqChallenge()));
   expect(res.status).toBe(200);
-  expect(await verifyVisa((await res.json()).visa)).toMatchObject({ sub: PASSPORT, agid: AGENT });
+  expect(await verifyVisa((await res.json()).visa)).toMatchObject({ sub: testPass.passportId, agid: AGENT });
   expect(validateAgentInput({ name: "B3 fixture", passportPubkey: PASSPORT, scopes: SCOPE }).passportPubkey).toBe(PASSPORT);
   h.nonce.clear(); h.set.mockClear();
 });
@@ -160,8 +164,9 @@ it("B3-04 a small-order passport must not mint a visa without a private key", as
   expect({ registrationAccepted, refused: [400, 401, 403].includes(res.status) }).toEqual({ registrationAccepted: false, refused: true });
 });
 
-it("B3-05 noncanonical signature encoding must be refused", async () => {
-  const signed = proof(); signed.signature += "==";
+it("B3-05 a challenge signature with partial padding must be refused", async () => {
+  const signed = pqChallenge();
+  signed.signature += "==";
   const res = await challenge(post(signed));
   h.evidence.push(() => expect(res.status).not.toBeGreaterThanOrEqual(500));
   expect([400, 401]).toContain(res.status);
@@ -172,7 +177,7 @@ it("B3-05b noncanonical passport key encoding must be refused", () => {
 });
 
 it.fails("B3-06 a legacy proof without purpose must not mint a challenge visa", async () => {
-  const res = await challenge(post(proof({ purpose: undefined })));
+  const res = await challenge(post(pqChallenge({ purpose: undefined })));
   h.evidence.push(() => expect(res.status).not.toBeGreaterThanOrEqual(500));
   expect([400, 401]).toContain(res.status);
 });
@@ -191,14 +196,14 @@ it("B3 verified nonce NX expiry and challenge replay, skew and signed agent bind
   expect(await claimNonce("isolated", 180)).toBe(true);
   expect(await claimNonce("isolated", 180)).toBe(false);
   expect(h.set).toHaveBeenCalledWith("nonce:isolated", 1, { nx: true, ex: 180 });
-  const signed = proof();
+  const signed = pqChallenge();
   expect((await challenge(post(signed))).status).toBe(200);
   expect(await (await challenge(post(signed))).json()).toMatchObject({ error: "replay_detected" });
-  expect(await (await challenge(post(proof({ ts: Date.now() - 90_001 })))).json()).toMatchObject({ error: "stale_timestamp" });
-  expect(await (await challenge(post(proof({ ts: Date.now() + 91_000 })))).json()).toMatchObject({ error: "stale_timestamp" });
-  const other = bytesToBase64url(ed25519.getPublicKey(new Uint8Array(32).fill(14)));
+  expect(await (await challenge(post(pqChallenge({ ts: Date.now() - 90_001 })))).json()).toMatchObject({ error: "stale_timestamp" });
+  expect(await (await challenge(post(pqChallenge({ ts: Date.now() + 91_000 })))).json()).toMatchObject({ error: "stale_timestamp" });
+  const other = otherPass.passportId;
   h.rows.push({ ...row(other), id: "other-agent" });
-  expect(await (await challenge(post(proof({ passport_id: other })))).json()).toMatchObject({ error: "bad_signature" });
+  expect(await (await challenge(post(pqChallenge({ passport_id: other, pass_id: otherPass.pid })))).json()).toMatchObject({ error: "bad_signature" });
   expect(passportIdToPublicKey(bytesToBase64url(new Uint8Array(31)))).toBeNull();
   expect(verifySignature(new Uint8Array(63), utf8ToBytes("test"), ed25519.getPublicKey(SEED))).toBe(false);
 });
@@ -206,9 +211,10 @@ it("B3 verified nonce NX expiry and challenge replay, skew and signed agent bind
 it("B3 verified control auth ignores direct keys in alternate carriers and refuses delegated visas", async () => {
   const key = generateDirectAgentKey();
   const now = Math.floor(Date.now() / 1000);
-  const delegated = await forge({ ver: 3, act: { sub: PASSPORT, dlg: "d".repeat(16), dep: 1, ch: "c".repeat(43) },
-    dc: [{ dlg: "d".repeat(16), cap: 1, iat: now, exp: now + 300 }] });
-  expect(await verifyVisa(delegated)).toMatchObject({ ver: 3, act: { sub: PASSPORT } });
+  const delegated = await forge({ ver: 6, act: { sub: otherPass.passportId, dlg: "d".repeat(16), dep: 1, ch: "c".repeat(43) },
+    pid: otherPass.pid, cnf: { jkt: otherPass.pid.slice(6) },
+    dc: [{ sub: testPass.passportId, pid: testPass.pid, dlg: "d".repeat(16), cap: 1, iat: now, exp: now + 300 }] });
+  expect(await verifyVisa(delegated)).toMatchObject({ ver: 6, act: { sub: otherPass.passportId } });
   const requests = [new Request("https://b3.test/api/control/v1/agents", { headers: { "x-api-key": key } }),
     new Request(`https://b3.test/api/control/v1/agents?api_key=${key}`),
     new Request("https://b3.test/api/control/v1/agents", { headers: { cookie: `api_key=${key}` } }),
@@ -218,7 +224,7 @@ it("B3 verified control auth ignores direct keys in alternate carriers and refus
 });
 
 
-it("B3 compatibility: CLI key generation registers, signs and mints through challenge", async () => {
+it("B3 compatibility: a valid legacy CLI challenge receives the upgrade refusal", async () => {
   // Same real primitive as bin/passcontrol.mjs and cli/login.mjs.
   const seed = ed25519.utils.randomPrivateKey();
   const publicKey = ed25519.getPublicKey(seed);
@@ -231,8 +237,8 @@ it("B3 compatibility: CLI key generation registers, signs and mints through chal
   const signature = ed25519.sign(payload, seed);
   expect(verifySignature(signature, payload, publicKey)).toBe(true);
   const res = await challenge(post({ payload: bytesToBase64url(payload), signature: bytesToBase64url(signature) }));
-  expect(res.status).toBe(200);
-  expect(await verifyVisa((await res.json()).visa)).toMatchObject({ sub: passport });
+  expect(res.status).toBe(426);
+  expect(await res.json()).toMatchObject({ error: "passport_algorithm_retired" });
 });
 
 it("B3 compatibility: normal and mission and delegated mint layouts verify", async () => {
@@ -240,9 +246,9 @@ it("B3 compatibility: normal and mission and delegated mint layouts verify", asy
   for (const token of [
     (await mintVisa(base)).token,
     (await mintVisa({ ...base, mission: { id: AGENT, hash: "a".repeat(64) } })).token,
-    (await mintDelegatedVisa({ ...base, actor: PASSPORT, delegationJti: "d".repeat(16), depth: 1,
+    (await mintDelegatedVisa({ ...base, actor: otherPass.passportId, pid: otherPass.pid, delegationJti: "d".repeat(16), depth: 1,
       chainHash: bytesToBase64url(new Uint8Array(32)),
-      links: [{ dlg: "d".repeat(16), cap: 100, iat: now, exp: now + 300 }] })).token,
+      links: [{ sub: testPass.passportId, pid: testPass.pid, dlg: "d".repeat(16), cap: 100, iat: now, exp: now + 300 }] })).token,
   ]) expect(await verifyVisa(token)).toMatchObject({ agid: AGENT, uid: TENANT });
 });
 
@@ -256,7 +262,7 @@ it("B3 canonical encodings round trip and aliases are refused", async () => {
   for (const alias of [PASSPORT + "=", " " + PASSPORT, PASSPORT + "\n", "/w", "_x"]) {
     expect(() => canonicalBase64urlToBytes(alias)).toThrow();
   }
-  const signed = proof();
+  const signed = pqChallenge();
   for (const signature of [signed.signature + " ", signed.signature + "\n", signed.signature + "!"]) {
     expect([400, 401]).toContain((await challenge(post({ ...signed, signature }))).status);
   }
@@ -272,20 +278,20 @@ it("B3 rejects small-order raw keys even if already stored", () => {
 
 it("B3 malformed claims each refuse independently without throwing", async () => {
   const now = Math.floor(Date.now() / 1000);
-  const act = { sub: PASSPORT, dlg: "d".repeat(16), dep: 1, ch: "c".repeat(43) };
-  const dc = [{ dlg: act.dlg, cap: 1, iat: now, exp: now + 300 }];
+  const act = { sub: otherPass.passportId, dlg: "d".repeat(16), dep: 1, ch: "c".repeat(43) };
+  const dc = [{ sub: testPass.passportId, pid: testPass.pid, dlg: act.dlg, cap: 1, iat: now, exp: now + 300 }];
   for (const over of [
     { uid: "" }, { uid: "white space" }, { agid: "" }, { jti: "" }, { jti: {} },
     { scope: [null] }, { scope: [{ provider: "openai", models: [false] }] },
     { st: -1 }, { sc: -1 }, { bt: -1 }, { bc: -1 }, { bt: "1" }, { st: null },
-    { ver: 3, act: { ...act, ch: "!".repeat(43) }, dc },
-    { ver: 3, act, dc: [{ ...dc[0], exp: now - 1 }] },
-    { ver: 3, act, dc: [{ ...dc[0], iat: now + 301 }] },
+    { ver: 6, act: { ...act, ch: "!".repeat(43) }, dc },
+    { ver: 6, act, dc: [{ ...dc[0], exp: now - 1 }] },
+    { ver: 6, act, dc: [{ ...dc[0], iat: now + 301 }] },
   ]) expect(await verifyVisa(await forge(over))).toBeNull();
 });
 
 
-it("B3 compatibility: delegated route mints a verifiable visa from a real client chain", async () => {
+it("B3 compatibility: delegated route refuses a real legacy client chain", async () => {
   const worker = ed25519.utils.randomPrivateKey();
   const workerId = bytesToBase64url(ed25519.getPublicKey(worker));
   const chain = [createDelegationLink({ signerPrivateKey: bytesToBase64url(SEED),
@@ -293,18 +299,18 @@ it("B3 compatibility: delegated route mints a verifiable visa from a real client
     capMicrocents: 100, ttlSeconds: 600 })];
   const payload = utf8ToBytes(JSON.stringify({ passport_id: workerId, ts: Date.now(), nonce: crypto.randomUUID(), purpose: "delegated" }));
   const res = await delegatedExchange(post({ chain, payload: bytesToBase64url(payload), signature: bytesToBase64url(ed25519.sign(payload, worker)) }, "/api/auth/delegated"));
-  expect(res.status).toBe(200);
-  expect(await verifyVisa((await res.json()).visa)).toMatchObject({ sub: PASSPORT, ver: 3, act: { sub: workerId } });
+  expect(res.status).toBe(426);
+  expect(await res.json()).toMatchObject({ error: "passport_algorithm_retired" });
 });
 
 it("B3 compatibility: agent-token route still signs a verifiable identity token", async () => {
   vi.stubEnv("INSTANCE_SIGNING_KEY", bytesToBase64url(new Uint8Array(32).fill(25)));
-  const res = await agentToken(post(proof({ purpose: "agent-token", aud: "billing-service" }), "/api/auth/agent-token"));
+  const res = await agentToken(post(pqChallenge({ pass_id: undefined, pid: testPass.pid, purpose: "agent-token", aud: "billing-service" }), "/api/auth/agent-token"));
   expect(res.status).toBe(200);
   const body = await res.json();
   // Agent tokens are EdDSA identity assertions, not work visas.
   expect(verifyCompactJws(body.token, loadInstanceSigner()!.publicKey, { typ: AGENT_TOKEN_TYP })?.claims)
-    .toMatchObject({ sub: PASSPORT, iss: "https://instance-a.test", aud: "billing-service" });
+    .toMatchObject({ sub: testPass.passportId, iss: "https://instance-a.test", aud: "billing-service" });
 });
 
 it("B3 instance fallback is explicit and configured origins normalize identically", async () => {
@@ -320,11 +326,10 @@ it("B3 instance fallback is explicit and configured origins normalize identicall
 });
 
 
-it("B3 non-small-order arbitrary 32-byte registration values are unaffected", () => {
-  // This is deliberately an invalid RFC 8032 point encoding, as distinct from
-  // a generated key. Existing attach callers accept opaque bytes at registration.
+it("B3 refuses a noncanonical Ed25519 point at registration", () => {
+  // These bytes are deliberately outside the RFC 8032 point encoding.
   const bytes = new Uint8Array(32).fill(255);
   expect(() => ed25519.Point.fromHex(bytes, false)).toThrow();
-  expect(passportIdToPublicKey(bytesToBase64url(bytes))).toEqual(bytes);
+  expect(passportIdToPublicKey(bytesToBase64url(bytes))).toBeNull();
   expect(verifySignature(UNIVERSAL_SIGNATURE, utf8ToBytes("test"), bytes)).toBe(false);
 });

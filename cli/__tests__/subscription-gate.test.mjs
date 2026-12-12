@@ -1,6 +1,8 @@
+import { once } from "node:events";
 import http from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { fakeGateway, memoryPassStore, nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 
 import { sidecarKey } from "../sidecar-token.mjs";
 import { createStopGate, GATE_HOOK_TIMEOUT_S, HOOK_PATH, SELF_READ_TIMEOUT_MS, selfAnswerState } from "../subscription-gate.mjs";
@@ -353,9 +355,6 @@ describe("stop gate: the tool rules that come with each answer", () => {
 
 // ── Through the real sidecar, against a fake gateway ──────────────────────────
 
-const b64url = (bytes) =>
-  Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
 let servers = [];
 afterEach(async () => {
   for (const s of servers) if (s.listening) await new Promise((r) => s.close(r));
@@ -364,23 +363,28 @@ afterEach(async () => {
 
 async function listen(server) {
   servers.push(server);
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
   return server.address().port;
 }
 
 async function sidecarWithSelf(selfAnswer, { challengeDelayMs = 0 } = {}) {
   const seen = [];
+  const passport = pqPassport();
+  const passStore = memoryPassStore();
+  const pqGateway = fakeGateway({
+    passportId: passport.passportId,
+    onChallenge: async () => {
+      if (challengeDelayMs) await delay(challengeDelayMs);
+      return Response.json({ visa: "fake.visa.token", expires_in: 300 });
+    },
+  });
+  const auth = nodePqAuth(undefined, pqGateway);
   const gateway = http.createServer((req, res) => {
+    if (auth(req, res)) return;
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
-      if (req.url === "/api/auth/challenge") {
-        setTimeout(() => {
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-        }, challengeDelayMs);
-        return;
-      }
       seen.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") });
       const { status, body, delayMs = 0 } = selfAnswer(req);
       setTimeout(() => {
@@ -390,14 +394,10 @@ async function sidecarWithSelf(selfAnswer, { challengeDelayMs = 0 } = {}) {
     });
   });
   const gatewayPort = await listen(gateway);
-  const secret = ed25519.utils.randomPrivateKey();
-  const sidecar = createSidecar({
-    gateway: `http://127.0.0.1:${gatewayPort}`,
-    passportId: b64url(ed25519.getPublicKey(secret)),
-    passportSecret: b64url(secret),
-  });
+  const origin = `http://127.0.0.1:${gatewayPort}`;
+  const sidecar = createSidecar({ ...passport, gateway: origin, passStore });
   const port = await listen(sidecar.server);
-  hookKeys.set(port, sidecarKey(b64url(secret)));
+  hookKeys.set(port, sidecarKey(passport.passportSecret));
   return { port, seen };
 }
 
@@ -468,6 +468,7 @@ describe("the sidecar's hook endpoint", () => {
     // Seen on Cloud 2026-10-12: a 2 s read gave up on an answer that was coming,
     // and the prompt went ahead with "the gateway did not answer in time".
     const { port } = await sidecarWithSelf(() => ({ status: 403, body: { error: "blocked_suspended" }, delayMs: 3_000 }));
+    await delay(1_500);
     const out = await (await postHook(port, input("UserPromptSubmit"))).json();
     expect(out.decision).toBe("block");
   }, 10_000);

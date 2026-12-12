@@ -9,6 +9,7 @@ import { logFailOpen } from "./observability";
 export interface RateLimitResult {
   success: boolean;
   remaining: number;
+  firstRejection?: boolean;
 }
 
 const RATE_LIMIT_LUA = `
@@ -62,6 +63,7 @@ export async function rateLimitFailClosed(
     if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
       return { success: false, remaining: 0, unreadable: true };
     }
+    if (count === limit + 1) return { success: false, remaining: 0, firstRejection: true };
     return { success: count <= limit, remaining: Math.max(0, limit - count) };
   } catch {
     return { success: false, remaining: 0, unreadable: true };

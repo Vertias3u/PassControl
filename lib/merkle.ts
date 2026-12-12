@@ -164,3 +164,5 @@ export function verifyMerkleProof(
   }
   return sameBytes(node, root);
 }
+
+export { verifyIndexedMerkleProof } from "../cli/indexed-merkle.mjs";

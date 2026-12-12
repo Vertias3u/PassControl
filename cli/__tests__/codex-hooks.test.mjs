@@ -15,7 +15,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ed25519 } from "@noble/curves/ed25519";
+import { nodePqAuth, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -321,24 +321,25 @@ describe("runCodexHook through the real sidecar", () => {
   };
   const b64url = (bytes) => Buffer.from(bytes).toString("base64").replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
   async function sidecarWithSelf(selfAnswer) {
+    const auth = nodePqAuth({ visa: "fake.visa.token" });
     const gateway = http.createServer((req, res) => {
+      if (auth(req, res)) return;
       req.resume();
       req.on("end", () => {
-        const { status, body } =
-          req.url === "/api/auth/challenge" ? { status: 200, body: { visa: "fake.visa.token", expires_in: 300 } } : selfAnswer(req);
+        const { status, body } = selfAnswer(req);
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
       });
     });
     const gatewayPort = await listen(gateway);
-    const secret = ed25519.utils.randomPrivateKey();
+    const { passportId, passportSecret } = pqPassport();
     const sidecar = createSidecar({
       gateway: `http://127.0.0.1:${gatewayPort}`,
-      passportId: b64url(ed25519.getPublicKey(secret)),
-      passportSecret: b64url(secret),
+      passportId,
+      passportSecret,
     });
     // The relay sends the sidecar's key (review C-03 follow-up), as bin/passcontrol.mjs passes it.
-    codexKey = sidecarKey(b64url(secret));
+    codexKey = sidecarKey(passportSecret);
     return listen(sidecar.server);
   }
   let codexKey = null;

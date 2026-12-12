@@ -21,17 +21,19 @@
 //    a database read on the credential path for a check the mint already made.
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { passportProofMessage, proofAudience } from "@/lib/auth/passport-proof";
-import { ed25519 } from "@noble/curves/ed25519";
+import { proofAudience } from "@/lib/auth/passport-proof";
+import { generatePassport } from "@/cli/pass-manager.mjs";
+import { signPassportProof } from "@/cli/passport-proof.mjs";
+import { parsePassportId } from "@/lib/crypto/registry";
 import { Check, Copy, KeyRound } from "lucide-react";
 
-import { bytesToBase64url } from "@/lib/encoding";
 import {
   DEFAULT_PASSPORT_LIFETIME_DAYS,
   MAX_ROTATION_GRACE_S,
   PASSPORT_EXPIRY_WARNING_DAYS,
 } from "@/lib/passport-limits";
 import {
+  revokeAgentPass,
   rotateAgentPassport,
   setAgentPassportExpiry,
 } from "@/app/dashboard/agents/[id]/passport-actions";
@@ -74,6 +76,13 @@ function defaultRenewalExpiry(): string {
   ).toISOString();
 }
 
+export type BoardingPassRow = {
+  pid: string;
+  created_at: string;
+  exp: string;
+  revoked_at: string | null;
+};
+
 export function PassportLifecycle({
   agentId,
   userId,
@@ -83,6 +92,7 @@ export function PassportLifecycle({
   previousValidUntil,
   currentPassportId,
   visaTtlSeconds,
+  passes = [],
 }: {
   agentId: string;
   userId: string;
@@ -92,6 +102,7 @@ export function PassportLifecycle({
   previousValidUntil: string | null;
   currentPassportId: string;
   visaTtlSeconds: number;
+  passes?: BoardingPassRow[] | null;
 }) {
   const now = useHydratedNow();
   const router = useRouter();
@@ -111,6 +122,22 @@ export function PassportLifecycle({
     at && Number.isFinite(Date.parse(at)) ? format(at) : "not set";
 
   const active = status === "active";
+  const pq = parsePassportId(currentPassportId)?.alg === "SLH-DSA-SHA2-128s";
+  const [revoked, setRevoked] = useState<Record<string, string>>({});
+  const [passNotice, setPassNotice] = useState<string | null>(null);
+  const revoke = (pid: string) => {
+    setPassNotice(null);
+    startTransition(async () => {
+      try {
+        const result = await revokeAgentPass(agentId, pid);
+        if (!result.revokedAt) return setPassNotice(result.error ?? "Could not revoke the boarding pass.");
+        setRevoked((current) => ({ ...current, [pid]: result.revokedAt! }));
+        if (result.immediate === false) setPassNotice("Revocation saved. Gateway enforcement is still updating.");
+      } catch {
+        setPassNotice("Could not revoke the boarding pass.");
+      }
+    });
+  };
   // A window only counts as open while its deadline is in the future. The sweep
   // clears these columns after the fact, so between the deadline passing and the
   // next cron run the row still holds a retired key that no longer works —
@@ -141,22 +168,22 @@ export function PassportLifecycle({
   const rotate = () => {
     // Generated in the browser. Only the public half is sent — there is no code
     // path on the server that could produce or receive the private one.
-    const priv = ed25519.utils.randomPrivateKey();
-    const pub = bytesToBase64url(ed25519.getPublicKey(priv));
     setError(null);
     startTransition(async () => {
       try {
-        const result = await rotateAgentPassport(agentId, pub, grace, bytesToBase64url(ed25519.sign(passportProofMessage(userId, pub, proofAudience() ?? ""), priv)));
+        const { passportId, passportSecret } = generatePassport();
+        const proof = signPassportProof(userId, passportId, passportSecret, proofAudience() ?? "");
+        const result = await rotateAgentPassport(agentId, passportId, grace, proof);
         if (result.error) {
           setError(result.error);
           return;
         }
-        setSecret({ id: pub, secret: bytesToBase64url(priv), until: result.previousValidUntil });
+        setSecret({ id: passportId, secret: `pc_slh1_${passportSecret}`, until: result.previousValidUntil });
         setSecretAck(false);
         setCopyState("idle");
         setRotating(false);
-      } finally {
-        priv.fill(0);
+      } catch {
+        setError("This passport could not be rotated. Please try again.");
       }
     });
   };
@@ -234,7 +261,7 @@ export function PassportLifecycle({
               PASSPORT_SECRET (private — never sent to the gateway)
             </span>
             <code className="pc-secret-block">
-              {secret.secret}
+              {`PASSPORT_SECRET=${secret.secret}`}
             </code>
             <button
               type="button"
@@ -530,6 +557,33 @@ export function PassportLifecycle({
           ) : null}
         </>
       )}
+      {pq ? (
+        <div data-state="pq-boarding-passes">
+          <h3 className="font-semibold">Boarding passes</h3>
+          {passes === null ? <p>Boarding passes are temporarily unavailable.</p> : passes.length ? (
+            <ul className="grid gap-3">
+              {passes.map((pass) => {
+                const revokedAt = revoked[pass.pid] ?? pass.revoked_at;
+                const ended = now !== null && Date.parse(pass.exp) <= now;
+                return (
+                  <li key={pass.pid} data-state={revokedAt ? "pass-revoked" : ended ? "pass-expired" : "pass-active"}>
+                    <code className="break-all">{pass.pid}</code>
+                    <dl className="grid gap-2 text-sm sm:grid-cols-3">
+                      <div><dt>Created</dt><dd>{when(pass.created_at)}</dd></div>
+                      <div><dt>Expires</dt><dd>{when(pass.exp)}</dd></div>
+                      <div><dt>Revoked</dt><dd>{revokedAt ? when(revokedAt) : "—"}</dd></div>
+                    </dl>
+                    {!revokedAt && !ended ? (
+                      <button type="button" className="ghost" disabled={pending} onClick={() => revoke(pass.pid)}>Revoke pass</button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : <p>No boarding passes have been registered.</p>}
+          {passNotice ? <p role="status">{passNotice}</p> : null}
+        </div>
+      ) : null}
     </section>
   );
 }

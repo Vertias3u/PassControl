@@ -14,7 +14,7 @@
 // `budget_period` / `budget_period_cents` (0073) are absent for the same reason:
 // PATCH accepts them, GET does not return them yet.
 export const AGENT_COLS =
-  "id, name, passport_pubkey, status, budget_tokens, budget_cents, spent_tokens, spent_microcents, allowed_scopes, created_at, last_seen_at";
+  "id, name, passport_pubkey, passport_alg, status, budget_tokens, budget_cents, spent_tokens, spent_microcents, allowed_scopes, created_at, last_seen_at";
 
 // Gateway-call log fields (cost in micro-cents).
 //

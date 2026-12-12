@@ -1,3 +1,4 @@
+import { nodePqAuth, pqPassport } from "./support/pq-fake-gateway.mjs";
 // The sidecar's journal (sprint Q6, D3): the user's OWN list of the receipt ids
 // their calls produced, which is what makes a session seal checkable (Q4's check 4).
 // Without it a seal is no stronger than a statement.
@@ -23,7 +24,7 @@ import { createSidecar } from "../cli/sidecar.mjs";
 // @ts-expect-error plain ESM CLI module
 import { defaultJournalDir, openJournal } from "../cli/journal.mjs";
 
-const SEED = Buffer.alloc(32, 3).toString("base64url");
+const { passportId, passportSecret: SEED } = pqPassport();
 const RECEIPT = "3760d663-a0ad-4527-adc7-f50b530d357c";
 
 type Seen = { url: string; headers: IncomingMessage["headers"] };
@@ -47,14 +48,11 @@ beforeEach(async () => {
   seen = [];
   receiptHeader = RECEIPT;
   streamed = false;
+  const auth = nodePqAuth({ visa: "fake.visa.token" });
   gateway = createServer((req, res) => {
     seen.push({ url: req.url ?? "", headers: req.headers });
+    if (auth(req, res)) return;
     req.resume();
-    if (req.url === "/api/auth/challenge") {
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ visa: "fake.visa.token", expires_in: 300 }));
-      return;
-    }
     const headers: Record<string, string> = { "content-type": streamed ? "text/event-stream" : "application/json" };
     if (receiptHeader !== null) headers["x-passcontrol-receipt-id"] = receiptHeader;
     res.writeHead(200, headers);
@@ -74,7 +72,7 @@ afterEach(async () => {
 });
 
 async function sidecar(journal: unknown, runId = "run-test-1") {
-  const { server } = createSidecar({ gateway: gatewayOrigin, passportId: "pid", passportSecret: SEED, port: 0, journal, runId, onRefusal: () => {} });
+  const { server } = createSidecar({ gateway: gatewayOrigin, passportId, passportSecret: SEED, port: 0, journal, runId, onRefusal: () => {} });
   const origin = await listen(server);
   closers.push(() => close(server));
   return origin;
@@ -212,7 +210,7 @@ describe("`passcontrol sidecar --no-journal`", () => {
         HOME: home,
         XDG_CONFIG_HOME: home,
         PASSCONTROL_GATEWAY: gatewayOrigin,
-        PASSPORT_ID: "pid",
+        PASSPORT_ID: passportId,
         PASSPORT_SECRET: SEED,
         NO_COLOR: "1",
         CI: "1",

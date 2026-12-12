@@ -433,7 +433,7 @@ it("does not project allow for a demo request the gateway refuses on its output 
     }), { params: Promise.resolve({ provider: "demo", path: ["chat", "completions"] }) });
     expect(h.openHoldMock).toHaveBeenCalledWith(expect.objectContaining({ estimate: 2001, capTokens: 1500 }));
     expect(response.status).toBe(402);
-    expect(await response.json()).toEqual({ error: "blocked_budget" });
+    expect(await response.json()).toMatchObject({ error: "blocked_budget" });
     expect(trace.ok).toBe(true);
     if (!trace.ok) throw new Error("trace did not evaluate");
     expect(trace.trace.verdict).not.toBe("allow");

@@ -118,7 +118,7 @@ import { DISPATCH_AUTHORITY_MAX_AGE_MS } from "@/lib/gateway/dispatch-stops";
 // ═════════════════════════════════════════════════════════════════════════════
 
 type Stop =
-  | "platform" | "tenant" | "denylist" | "service" | "session" | "suspend"
+  | "platform" | "tenant" | "denylist" | "passRevoked" | "service" | "session" | "suspend"
   | "delegation" | "directKey" | "expiry";
 type Source = "kill" | "suspend" | "delegation" | "directKey";
 type Phase = "admission" | "beforeKey" | "atSend" | "qualify";
@@ -142,7 +142,7 @@ type Pc =
 type St = { pc: Pc; stamp: Map<Stop, number>; w: World; acts: Action[] };
 
 const SOURCE: Record<Stop, Source | null> = {
-  platform: "kill", tenant: "kill", denylist: "kill", service: "kill",
+  platform: "kill", tenant: "kill", denylist: "kill", passRevoked: "kill", service: "kill",
   session: "suspend", suspend: "suspend",
   delegation: "delegation", directKey: "directKey", expiry: null,
 };
@@ -153,6 +153,7 @@ const RECHECK_READS_EXPIRY = true;
 const code = (killClosed: boolean): Cfg => ({ killClosed, rereadsExpiry: RECHECK_READS_EXPIRY, maxAge: 2000 });
 
 function applies(r: Req, s: Stop): boolean {
+  if (s === "passRevoked") return r.door === "passport";
   if (s === "service") return r.route === "service";
   if (s === "delegation") return r.route === "llm" && r.door === "passport" && r.delegated;
   if (s === "directKey") return r.door === "directKey";
@@ -168,10 +169,13 @@ function refusesOn(cfg: Cfg, w: World, s: Stop): boolean {
   return w.broken.has(src) || w.armed.has(s);
 }
 
-const redisStops = (r: Req): Stop[] =>
-  r.route === "service"
-    ? ["platform", "tenant", "denylist", "service", "session", "suspend"]
-    : ["platform", "tenant", "denylist", "session", "suspend"];
+const redisStops = (r: Req): Stop[] => {
+  const base: Stop[] = ["platform", "tenant", "denylist"];
+  if (r.door === "passport") base.push("passRevoked");
+  if (r.route === "service") base.push("service");
+  base.push("session", "suspend");
+  return base;
+};
 const authorityOrder: Stop[] = ["directKey", "expiry", "delegation"];
 
 function isDue(cfg: Cfg, r: Req, stamp: Map<Stop, number>, force: boolean, t0: number, a: Stop): boolean {
@@ -367,7 +371,7 @@ const SCOPES = [
 const LLM_HOSTS = ["api.openai.com", "api.groq.com", "api.mistral.ai"];
 const OK = JSON.stringify({ usage: { prompt_tokens: 1, completion_tokens: 1 } });
 const QUOTA = JSON.stringify({ error: { type: "insufficient_quota", code: "insufficient_quota" } });
-const baseClaims = { sub: "passport-id", agid: AGENT, uid: USER, jti: "visa-jti-1", bt: null, bc: null, st: 0, sc: 0, ver: 1 };
+const baseClaims = { sub: "passport-id", pid: "pass-id", agid: AGENT, uid: USER, jti: "visa-jti-1", bt: null, bc: null, st: 0, sc: 0, ver: 1 };
 const drain = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
 
 async function runRoute(s: Scenario) {
@@ -409,10 +413,11 @@ async function runRoute(s: Scenario) {
     if (world.broken.has("redis")) throw new Error("redis unavailable");
     return keys.map((k) => (k.startsWith("dlrev:") && world.armed.has("delegation") ? "1" : k.startsWith("killswitch:loaded:") ? "1" : null));
   });
-  h.killState.mockImplementation(async (_user: string, opts?: { service?: string }) => ({
+  h.killState.mockImplementation(async (_user: string, opts?: { service?: string; pass?: unknown }) => ({
     platformKill: world.armed.has("platform"),
     userKill: world.armed.has("tenant"),
     denylist: world.armed.has("denylist") ? [AGENT] : [],
+    ...(opts?.pass ? { passRevoked: world.armed.has("passRevoked") } : {}),
     ...(opts?.service ? { serviceKill: world.armed.has("service") } : {}),
   }));
   h.isSuspended.mockImplementation(async () => (world.armed.has("suspend") ? true : world.armed.has("session") ? "session" : false));
@@ -573,6 +578,7 @@ function randomScenario(seed: number): Scenario {
   }
   // The stops this principal can be stopped by, and that the harness can arm.
   const stops: Stop[] = ["platform", "tenant", "denylist", "session", "suspend"];
+  if (principal !== "directKey") stops.push("passRevoked");
   if (route === "service") stops.push("service");
   if (principal === "worker") stops.push("delegation", "delegation", "delegation");
   if (principal === "directKey") stops.push("directKey", "directKey", "directKey");
@@ -657,6 +663,12 @@ describe("Core fresh stop before every send: the routes against the proved model
       expect(route.releases).toBe(1);
     });
   }
+  it("a pass revoked during the first attempt stops failover in qualifies()", async () => {
+    const { route } = await check(quiet({ principal: "plain", fails: [true, false], at: { send0: landing({ arm: ["passRevoked"] }) } }), "passRevoked failover");
+    expect(route.hosts).toEqual(["api.openai.com"]);
+    expect(route.holds).toBe(1);
+    expect(route.releases).toBe(0);
+  });
 
   // ── the 2 s rule, both sides ──────────────────────────────────────────────
   for (const [principal, stop] of [["worker", "delegation"], ["directKey", "directKey"]] as const) {

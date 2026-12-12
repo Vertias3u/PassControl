@@ -1,3 +1,4 @@
+import { pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -10,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
 const CLI = path.join(process.cwd(), "bin/passcontrol.mjs");
-const SECRET = "global-passport-secret-marker";
+const { passportId, passportSecret: SECRET } = pqPassport();
 
 let tmp = "";
 
@@ -44,7 +45,7 @@ async function writeGlobalConfig({ secret = SECRET } = {}) {
     file,
     [
       "PASSCONTROL_GATEWAY=https://gateway.test",
-      "PASSPORT_ID=global-passport-id",
+      `PASSPORT_ID=${passportId}`,
       `PASSPORT_SECRET=${secret}`,
       "PROVIDER=anthropic",
       "MODEL=claude-haiku-4-5",

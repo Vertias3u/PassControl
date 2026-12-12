@@ -12,6 +12,7 @@
 //   demo call           app/api/v1/[provider]/[...path]/route.ts, keyless
 //   receipt row         GET /api/control/v1/receipts/{id}
 //   verification        cli/verify.mjs, the same code `passcontrol verify` runs
+import { PQ_RECEIPT_VER } from "./artifact-policy.mjs";
 import { ok, step, warn } from "./config.mjs";
 import { createVisaClient } from "./visa-client.mjs";
 import { verifyReceipt } from "./verify.mjs";
@@ -112,7 +113,7 @@ export async function proveItWorks({
       keyStorage,
       fetch: fetchImpl,
     });
-    const visa = await visas.getVisa();
+    await visas.getVisa();
     proof.visa = true;
     ok("minted a visa with this passport");
 
@@ -123,15 +124,21 @@ export async function proveItWorks({
       return proof;
     }
 
-    const res = await fetchImpl(`${origin}/api/v1/demo/chat/completions`, {
+    const url = `${origin}/api/v1/demo/chat/completions`;
+    const res = await visas.fetchWithVisa((visa) => fetchImpl(url, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${visa}` },
+      redirect: "manual",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${visa}`,
+        "x-passcontrol-proof": visas.createProof(visa, "POST", url),
+      },
       body: JSON.stringify({
         model: "demo-1",
         max_tokens: 32,
         messages: [{ role: "user", content: "Say hello in three words." }],
       }),
-    });
+    }));
 
     if (!res.ok) {
       // A passport with no model scope (an agent made for GitHub or Telegram
@@ -189,13 +196,16 @@ export async function proveItWorks({
     // Verified HERE, on this machine, against the issuer's published key — the
     // same code path `passcontrol verify receipt` runs for a stranger. If this
     // said "verified" without checking, the feature would be a slogan.
-    const verified = await verifyReceipt(jws, { issuer: origin, fetch: fetchImpl });
+    // This diagnostic already trusts the configured gateway. Its dual-signed
+    // anchor can bootstrap that same issuer for the receipt check.
+    const verified = await verifyReceipt(jws, { issuer: origin, fetch: fetchImpl, trustOnFirstUse: true });
     proof.receipt = verified.ok ? "verified" : "unverified";
     if (verified.ok) {
       ok(`receipt verified against ${origin}/.well-known/jwks.json`);
       step("");
       step("Your agent is live. Anyone can check that call for themselves:");
-      step(`  passcontrol verify receipt ${jws} --issuer ${origin}`);
+      const trustFlag = verified.claims.ver === PQ_RECEIPT_VER ? " --trust-on-first-use" : "";
+      step(`  passcontrol verify receipt ${jws} --issuer ${origin}${trustFlag}`);
     } else {
       warn(`A receipt came back but did not verify (${verified.reason}).`);
     }
@@ -203,6 +213,11 @@ export async function proveItWorks({
   } catch (error) {
     // Deliberately quiet. The login worked; this did not, and saying so loudly
     // would teach the operator to distrust a config that is perfectly good.
+    if (error?.code === "blocked_suspended") {
+      proof.reason = "blocked_suspended";
+      step(error.message);
+      return proof;
+    }
     proof.reason = error?.message ?? "unknown";
     step("Could not run the first call just now — your config is written and valid.");
     step('Try it yourself:  passcontrol call "hi"');

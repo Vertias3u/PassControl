@@ -417,17 +417,17 @@ begin
   insert into public.users (id, email) values (v_a, 'a@example.test'), (v_b, 'b@example.test');
   -- Since 0107 a live key needs ownership evidence; the fixture holds the private halves.
   insert into public.agents (user_id, name, passport_pubkey, status, passport_owned_at)
-    values (v_a, '__rls_A__', 'pkA_'||v_a, 'active', now()), (v_b, '__rls_B__', 'pkB_'||v_b, 'active', now());
+    values (v_a, '__rls_A__', 'pkA____' || v_a, 'active', now()), (v_b, '__rls_B__', 'pkB____' || v_b, 'active', now());
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, status)
-    select id, user_id, 'pk', 'j', 'ok' from public.agents where user_id in (v_a, v_b);
+    select id, user_id, passport_pubkey, 'j', 'ok' from public.agents where user_id in (v_a, v_b);
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, model, status)
-    select id, user_id, 'pk', 'j-inference', 'test-model', 'ok'
+    select id, user_id, passport_pubkey, 'j-inference', 'test-model', 'ok'
       from public.agents where user_id = v_a;
   -- 0072: completion is an allowed inference followed by a scope refusal from
   -- the same agent, after the guide's refusal test started. A kill-switch row
   -- is kept in the fixture on purpose — it no longer proves anything.
   insert into public.agent_logs (agent_id, user_id, passport_id, jti, model, status, created_at)
-    select id, user_id, 'pk', 'j-refused', 'other-model', 'blocked_scope', now() + interval '1 second'
+    select id, user_id, passport_pubkey, 'j-refused', 'other-model', 'blocked_scope', now() + interval '1 second'
       from public.agents where user_id = v_a;
   insert into public.admin_audit (user_id, action)
     values (v_a, 'killswitch.master'), (v_b, 'agent.create');
@@ -543,7 +543,7 @@ begin
   -- cross-column case; 0035's trigger raises inside the UPDATE transaction.
   begin
     update public.agents
-       set previous_passport_pubkey = 'pkA_' || v_a
+       set previous_passport_pubkey = 'pkA____' || v_a
      where user_id = v_b;
     raise exception 'a current passport could be registered as another agent''s retired key';
   exception
@@ -557,14 +557,14 @@ begin
   -- Until 0101 this asserted that B could claim it once A's cleanup committed:
   -- a dead passport registered again under another owner.
   update public.agents
-     set passport_pubkey = 'pkA_rotated_' || v_a,
+     set passport_pubkey = 'pkA_rot' || v_a,
          passport_owned_at = now(),
-         previous_passport_pubkey = 'pkA_' || v_a,
+         previous_passport_pubkey = 'pkA____' || v_a,
          previous_valid_until = now() - interval '1 second'
    where user_id = v_a;
   begin
     update public.agents
-       set passport_pubkey = 'pkA_' || v_a, passport_owned_at = now()
+       set passport_pubkey = 'pkA____' || v_a, passport_owned_at = now()
      where user_id = v_b;
     raise exception 'a still-reserved passport could be claimed by another agent';
   exception
@@ -579,7 +579,7 @@ begin
    where user_id = v_a;
   begin
     update public.agents
-       set passport_pubkey = 'pkA_' || v_a, passport_owned_at = now()
+       set passport_pubkey = 'pkA____' || v_a, passport_owned_at = now()
      where user_id = v_b;
     raise exception 'a dead passport could be claimed after stale-key cleanup';
   exception
@@ -590,13 +590,13 @@ begin
   end;
   if not exists (
     select 1 from public.passport_key_namespace
-     where passport_pubkey = 'pkA_' || v_a
+     where passport_pubkey = 'pkA____' || v_a
   ) then
     raise exception 'a dead passport lost its reservation during stale-key cleanup';
   end if;
   if not exists (
     select 1 from public.passport_tombstones
-     where passport_pubkey = 'pkA_' || v_a
+     where passport_pubkey = 'pkA____' || v_a
   ) then
     raise exception 'rotation left no tombstone';
   end if;
@@ -613,9 +613,9 @@ begin
   reset role;
   set local role service_role;
   select count(*) into n
-    from public.passport_key_availability(array['pkA_' || v_a, 'free_' || v_a]) as availability
-   where (availability.passport_pubkey = 'pkA_' || v_a and availability.available = false)
-      or (availability.passport_pubkey = 'free_' || v_a and availability.available = true);
+    from public.passport_key_availability(array['pkA____' || v_a, 'free___' || v_a]) as availability
+   where (availability.passport_pubkey = 'pkA____' || v_a and availability.available = false)
+      or (availability.passport_pubkey = 'free___' || v_a and availability.available = true);
   if n <> 2 then
     raise exception 'passport key availability did not report only the reserved/free state';
   end if;
@@ -631,7 +631,7 @@ begin
   alter table public.agents disable trigger agents_passport_key_namespace_sync;
   -- Legacy data predates 0107's proof rule as well (dropped above; this file rolls back).
   update public.agents
-     set previous_passport_pubkey = 'pkA_rotated_' || v_a
+     set previous_passport_pubkey = 'pkA_rot' || v_a
    where user_id = v_b;
   select count(*) into n
     from (
@@ -648,7 +648,7 @@ begin
        group by claim.passport_pubkey
       having count(distinct claim.agent_id) > 1
     ) as legacy_conflict
-   where legacy_conflict.passport_pubkey = 'pkA_rotated_' || v_a;
+   where legacy_conflict.passport_pubkey = 'pkA_rot' || v_a;
   if n <> 1 then
     raise exception '0035 preflight would not detect a legacy current-versus-retired collision';
   end if;

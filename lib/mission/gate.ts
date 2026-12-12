@@ -2,7 +2,7 @@
 import type { GatewayPrincipal } from "@/lib/gateway/authenticate";
 import type { MissionDb, MissionRecord } from "./store";
 export type CallMission =
-  | { kind: "none" }
+  | { kind: "none"; withoutPrivateEnvelope?: true }
   | { kind: "bound"; record: MissionRecord; enforce: boolean }
   | { kind: "refuse"; status: number; code: string; message: string }
   | { kind: "between" };

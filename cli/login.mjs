@@ -1,7 +1,7 @@
 // `passcontrol login` — browser-approved credentials for this machine.
 //
 // The problem it removes: getting a passport onto a machine used to mean opening
-// the dashboard, issuing an agent, copying two 43-character base64url strings,
+// the dashboard, issuing an agent, copying a passport ID and secret,
 // and pasting both into an interactive prompt with the secret echoed to the
 // terminal. That is the friction that loses the "$5 vs. do it myself" user, and
 // it produced this repo's one real incident — a passport secret pasted into a
@@ -33,11 +33,13 @@
 // obvious reuse, which would make a `git clone` the second thing a Cloud user's
 // first command does. This module opens URLs through `openUrl` only, and the
 // test suite asserts it names neither of the cloning helpers.
+import { configHoldsPassport, saveNewPassportKey } from "./passport-key-store.mjs";
 import { signPassportProof } from "./passport-proof.mjs";
 import { spawn } from "node:child_process";
 import os from "node:os";
-import { ed25519 } from "@noble/curves/ed25519";
+import { generatePassport, requirePqPassportId } from "./pass-manager.mjs";
 import fs from "node:fs";
+import { parseEnv } from "node:util";
 import {
   CLOUD_GATEWAY,
   configInjectedKeys,
@@ -58,7 +60,6 @@ import { proveItWorks } from "./selftest.mjs";
 
 export { CLOUD_GATEWAY };
 
-const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
 
 /** Display form, `FKDR-8T2W`. Presentation only — the wire form has no hyphen. */
 function formatCode(code) {
@@ -288,9 +289,12 @@ async function control(origin, apiKey, method, path, body, fetchImpl = fetch) {
     // on one line and clipped, because it is the gateway's text, not ours.
     const code = typeof parsed?.error?.code === "string" ? parsed.error.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64) : "";
     const message = typeof parsed?.error?.message === "string" ? parsed.error.message.replace(/\s+/gu, " ").trim().slice(0, 240) : "";
-    throw new Error(
+    const error = new Error(
       `Control plane refused ${method} ${path} (${res.status}${code ? ` ${code}` : ""})${message ? `: ${message}` : "."}`
     );
+    error.code = code;
+    error.status = res.status;
+    throw error;
   }
   // Every control route answers `{ data: ... }` (lib/control/respond.ts), and
   // bin/passcontrol.mjs's own `api()` has always unwrapped it. This helper did
@@ -338,9 +342,13 @@ async function confirmReplacingPassport(target, confirm) {
   } catch {
     return true; // Nothing there. Nothing to lose.
   }
-  const current = /^PASSPORT_SECRET=(.+)$/mu.exec(existing)?.[1]?.trim();
-  if (!current) return true;
+  if (!configHoldsPassport(existing)) return true;
 
+  try {
+    requirePqPassportId(parseEnv(existing).PASSPORT_ID);
+  } catch (error) {
+    if (error.status === 426) warn(error.message);
+  }
   warn(`${target} already holds a passport secret.`);
   step("Continuing replaces it, and PassControl has no copy — anything still using that");
   step("passport keeps working only until you revoke or rotate the agent behind it.");
@@ -504,11 +512,39 @@ export async function approveInBrowser(origin, { clientName, title = "Approve th
   return grant;
 }
 
+// Recovery only offers identities the reviewed rotation path accepts. It does
+// not attach passports to keyless agents or reactivate stopped identities.
+function reusableAgents(agents) {
+  return Array.isArray(agents) ? agents.filter((agent) =>
+    agent?.status === "active" && agent.passport_pubkey &&
+    typeof agent.id === "string" && /^[0-9a-f-]{36}$/iu.test(agent.id)
+  ) : [];
+}
+
+function rotationWarning() {
+  warn("Reusing this agent rotates its passport. Other machines using the old passport");
+  step("stop working once the grace window lapses. PassControl cannot recover the old private key.");
+}
+
+function reuseAdvice(origin, agents, opts) {
+  step("Existing agents available for passport reuse (up to 100):");
+  for (const agent of agents) {
+    // Names are display data, never shell arguments. Remove terminal controls.
+    const name = String(agent.name ?? "Unnamed agent").replace(/[\x00-\x1f\x7f-\x9f]/gu, " ").slice(0, 120);
+    step(`${name} — ${agent.id}`);
+    step(`  passcontrol login --reuse ${agent.id} --gateway ${origin}${opts.project ? " --project" : ""}`);
+  }
+  if (!agents.length) step("No active agents with passports are available to reuse.");
+  step("Run a reuse command in an interactive terminal; it asks before rotating the passport.");
+  step(`To remove an unused agent, open ${origin}/dashboard, select the agent and revoke it.`);
+}
+
 export async function loginCommand(opts = {}, deps = {}) {
   const fetchImpl = deps.fetch ?? fetch;
   const openUrl = deps.openUrl ?? (() => {});
   const confirm = deps.confirmYes ?? (async (_q, o = {}) => o.default !== false);
   const promptLine = deps.promptLine ?? (async (_q, fallback) => fallback);
+  const interactive = deps.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   // Only the poll loop reads these, and only a test passes them. Kept on `deps`
   // beside `fetch` rather than on `opts`, because they are seams for the caller,
   // not options for the operator — there is no flag that makes login lie about
@@ -516,8 +552,7 @@ export async function loginCommand(opts = {}, deps = {}) {
   const now = deps.now ?? Date.now;
   const wait = deps.sleep ?? sleep;
 
-  // Validate the destination BEFORE anything is requested — the ordering mintVisa
-  // uses. A rejected gateway must cost zero sockets.
+  // Validate the destination before starting browser approval or provisioning.
   const origin = resolveLoginGateway(opts);
 
   const clientName = String(opts.name || os.hostname() || "this machine");
@@ -528,9 +563,21 @@ export async function loginCommand(opts = {}, deps = {}) {
   // The keypair is generated HERE and only the PUBLIC half is sent. The gateway
   // has never held a passport private key; this command must not be the first
   // thing to change that.
-  const agents = (await control(origin, grant.api_key, "GET", "/agents", null, fetchImpl)) ?? [];
+  let agents = (await control(origin, grant.api_key, "GET", opts.reuse ? "/agents?limit=100" : "/agents", null, fetchImpl)) ?? [];
   let agentId = null;
-  if (agents.length > 0 && !opts.new) {
+  let agentName = null;
+  if (opts.reuse) {
+    if (opts.new) throw new Error("Choose either --new or --reuse <agent-id>.");
+    const candidates = reusableAgents(agents);
+    reuseAdvice(origin, candidates, opts);
+    if (!interactive) throw new Error("Passport reuse requires an interactive terminal to confirm rotation.");
+    if (!candidates.some((agent) => agent.id === opts.reuse)) throw new Error("Choose an agent id from the reuse list.");
+    rotationWarning();
+    if (!(await confirm("Rotate this agent's passport for this machine? [y/N] ", { default: false }))) {
+      throw new Error("Passport reuse cancelled. Local config is unchanged.");
+    }
+    agentId = opts.reuse;
+  } else if (interactive && agents.length > 0 && !opts.new) {
     step(`This workspace has ${agents.length} agent(s).`);
     const existing = await promptLine("Agent id to reuse, or blank to create a new one: ", "");
     if (existing) {
@@ -543,36 +590,70 @@ export async function loginCommand(opts = {}, deps = {}) {
     }
   }
 
-  const priv = ed25519.utils.randomPrivateKey();
-  const passportId = b64url(ed25519.getPublicKey(priv));
-  const passportSecret = b64url(priv);
-  const passportProof = signPassportProof(grant.user_id, passportId, priv, origin);
+  const { passportId, passportSecret } = generatePassport();
+  const passportProof = signPassportProof(grant.user_id, passportId, passportSecret, origin);
 
-  if (agentId) {
+  const rotateSelectedAgent = async () => {
     await control(origin, grant.api_key, "POST", `/agents/${encodeURIComponent(agentId)}/rotate`, {
       passportPubkey: passportId,
       passportProof,
     }, fetchImpl);
+    agentName = agents.find((agent) => agent?.id === agentId)?.name ?? null;
     ok(`rotated passport for agent ${agentId}`);
+  };
+  if (agentId) {
+    await rotateSelectedAgent();
   } else {
-    const created = await control(origin, grant.api_key, "POST", "/agents", {
-      name: clientName,
-      passportPubkey: passportId,
-      passportProof,
-      // The demo scope is what makes `proveItWorks` below possible, and it is
-      // here rather than added-then-removed for one reason: a brand-new tenant
-      // has NO provider key in Vault, so the keyless demo provider is the only
-      // call this agent can legally make on its first day. It reaches a
-      // synthesized response, never `get_provider_key`, and never forwards
-      // anywhere — so it grants no spend and no upstream reach. It also leaves
-      // every agent able to self-test forever, which `doctor` can lean on.
-      scopes: [
-        { provider: "demo", models: ["*"] },
-        { provider: "anthropic", models: [defaultAllowedModelForProvider("anthropic")] },
-      ],
-    }, fetchImpl);
-    agentId = created?.id ?? null;
-    ok(`created agent ${created?.name ?? clientName}`);
+    let created;
+    try {
+      created = await control(origin, grant.api_key, "POST", "/agents", {
+        name: clientName,
+        passportPubkey: passportId,
+        passportProof,
+        // The demo scope is what makes `proveItWorks` below possible, and it is
+        // here rather than added-then-removed for one reason: a brand-new tenant
+        // has NO provider key in Vault, so the keyless demo provider is the only
+        // call this agent can legally make on its first day. It reaches a
+        // synthesized response, never `get_provider_key`, and never forwards
+        // anywhere — so it grants no spend and no upstream reach. It also leaves
+        // every agent able to self-test forever, which `doctor` can lean on.
+        scopes: [
+          { provider: "demo", models: ["*"] },
+          { provider: "anthropic", models: [defaultAllowedModelForProvider("anthropic")] },
+        ],
+      }, fetchImpl);
+    } catch (error) {
+      if (error?.status !== 409 || error?.code !== "account_limit_reached") throw error;
+      // Preserve the server's live/daily limit sentence, including N. Do not
+      // infer a limit from list length: workspaces may already be over it.
+      warn(error.message);
+      try {
+        agents = await control(origin, grant.api_key, "GET", "/agents?limit=100", null, fetchImpl);
+      } catch {
+        step(`Could not list reusable agents. Open ${origin}/dashboard to review or revoke an unused agent.`);
+        throw new Error(`${error.message} Login stopped; local config is unchanged.`);
+      }
+      const candidates = reusableAgents(agents);
+      reuseAdvice(origin, candidates, opts);
+      if (!interactive || !candidates.length) {
+        throw new Error(`${error.message} Login stopped; local config is unchanged.`);
+      }
+      const selected = await promptLine("Agent id to reuse on this machine, or blank to cancel: ", "");
+      if (!candidates.some((agent) => agent.id === selected)) {
+        throw new Error("No reusable agent selected; local config is unchanged.");
+      }
+      rotationWarning();
+      if (!(await confirm("Rotate this agent's passport for this machine? [y/N] ", { default: false }))) {
+        throw new Error("Passport reuse cancelled. Local config is unchanged.");
+      }
+      agentId = selected;
+      await rotateSelectedAgent();
+    }
+    if (created) {
+      agentId = created.id ?? null;
+      agentName = created.name ?? clientName;
+      ok(`created agent ${created.name ?? clientName}`);
+    }
   }
 
   // MERGE, never a full write. writeConfigFile emits every CONFIG_KEY, so a
@@ -602,17 +683,21 @@ export async function loginCommand(opts = {}, deps = {}) {
   // and saved only if that worked. A write command later asks for a one-command
   // key, approved in the browser (cli/write-approval.mjs).
   const keptKey = await keepReadOnly(origin, grant.api_key, fetchImpl, clientName);
-  mergeConfigFile(target, {
-    PASSCONTROL_GATEWAY: origin,
-    PASSPORT_ID: passportId,
-    PASSPORT_SECRET: passportSecret,
-    PASSPORT_KEY_STORAGE: "",
-    PASSCONTROL_API_KEY: keptKey,
+  saveNewPassportKey({ passportId, secret: passportSecret, warn,
+    store: deps.credentialStore,
+    commitConfig: (key) => mergeConfigFile(target, {
+      PASSCONTROL_GATEWAY: origin, ...key, PASSCONTROL_API_KEY: keptKey,
+    }),
   });
   // Known read-only, so later commands do not ask the gateway to lower it again.
   rememberReadKey(keptKey, loweredKeysFile(globalConfigPath()));
   ok(`wrote ${target}`);
   warnIfShadowed(target);
+  if (agentId && agentName) {
+    step(`Saved agent: ${agentName}`);
+    step(`Dashboard: ${origin}/dashboard/agents/${encodeURIComponent(agentId)}`);
+    step("Claude Code and Codex normally share the active CLI passport; --dedicated gives each its own agent.");
+  }
 
   step("");
   // An agent this command created has the demo scope (above). A reused one has

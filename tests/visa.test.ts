@@ -1,15 +1,39 @@
-import { describe, it, expect, beforeAll, beforeEach } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
-import { SignJWT } from "jose";
+import { createHmac } from "node:crypto";
+import { testPassBinding } from "./support/pq-pass";
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { SignJWT, type JWTHeaderParameters, type JWTPayload } from "jose";
 import { bytesToBase64url, utf8ToBytes } from "../lib/encoding";
-import { jwkThumbprint } from "../lib/crypto/instanceKey";
 import { mintVisa, verifyVisa, VISA_AUD, VISA_ISS, VISA_VER } from "../lib/auth/visa";
 
 const STRONG_SECRET = "test-secret-test-secret-test-secret-32";
+const FIXED_TIME = new Date("2026-01-01T00:00:00Z");
+// Pin the PQ visa wire format with an independent Node HMAC at FIXED_TIME.
+const PQ_VISA_CLAIMS: JWTPayload = {
+  agid: "aid",
+  uid: "uid",
+  scope: [],
+  bt: null,
+  bc: null,
+  st: 0,
+  sc: 0,
+  ver: 5,
+  pid: testPassBinding.pid,
+  cnf: { jkt: testPassBinding.pid.slice(6) },
+  iss: "passport.gateway",
+  aud: "llm-proxy",
+  sub: testPassBinding.passportId,
+  jti: "j1",
+  iat: 1767225600,
+  exp: 1767225900,
+};
+const PQ_SIGNING_INPUT = [{ alg: "HS256", typ: "JWT" }, PQ_VISA_CLAIMS]
+  .map((part) => bytesToBase64url(utf8ToBytes(JSON.stringify(part))))
+  .join(".");
+const PQ_VISA = `${PQ_SIGNING_INPUT}.${createHmac("sha256", STRONG_SECRET).update(PQ_SIGNING_INPUT).digest("base64url")}`;
 
 describe("work visa", () => {
   const base = {
-    passportId: bytesToBase64url(ed25519.getPublicKey(new Uint8Array(32).fill(7))),
+    ...testPassBinding,
     agentId: "aid",
     userId: "uid",
     jti: "j1",
@@ -31,6 +55,49 @@ describe("work visa", () => {
     // These cases pin the unconfigured (legacy-namespace) visa; the suite sets an issuer for proofs.
     delete process.env.PASSCONTROL_ISSUER;
     process.env.VISA_TTL_SECONDS = "300";
+  });
+
+  it("verifies the PQ visa wire format and mints the same bytes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(FIXED_TIME);
+      await expect(verifyVisa(PQ_VISA)).resolves.toMatchObject({
+        agid: base.agentId,
+        uid: base.userId,
+        sub: base.passportId,
+        jti: base.jti,
+      });
+      await expect(mintVisa(base)).resolves.toEqual({ token: PQ_VISA, expSeconds: 300 });
+
+      vi.setSystemTime(FIXED_TIME.getTime() + 299_000);
+      await expect(verifyVisa(PQ_VISA)).resolves.toMatchObject({ jti: base.jti });
+      vi.setSystemTime(FIXED_TIME.getTime() + 300_000);
+      await expect(verifyVisa(PQ_VISA)).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const headerCases: { name: string; header: JWTHeaderParameters; expires: boolean; accepted: boolean }[] = [
+    { name: "accepts a visa without typ", header: { alg: "HS256" }, expires: true, accepted: true },
+    { name: "accepts a different typ", header: { alg: "HS256", typ: "visa+jwt" }, expires: true, accepted: true },
+    { name: "refuses HS384", header: { alg: "HS384", typ: "JWT" }, expires: true, accepted: false },
+    {
+      name: "refuses an unrecognized critical header",
+      header: { alg: "HS256", typ: "JWT", crit: ["fixture"], fixture: true },
+      expires: true,
+      accepted: false,
+    },
+    { name: "refuses a visa without exp", header: { alg: "HS256", typ: "JWT" }, expires: false, accepted: false },
+  ];
+
+  it.each(headerCases)("$name", async ({ header, expires, accepted }) => {
+    const { exp: _exp, ...claims } = PQ_VISA_CLAIMS;
+    const visa = new SignJWT(claims).setProtectedHeader(header);
+    if (expires) visa.setExpirationTime("300s");
+    const token = await visa.sign(utf8ToBytes(STRONG_SECRET), header.crit ? { crit: { fixture: true } } : undefined);
+
+    expect(await verifyVisa(token)).toEqual(accepted ? expect.objectContaining({ jti: base.jti }) : null);
   });
 
   it("mints and verifies a visa with correct claims", async () => {
@@ -56,10 +123,10 @@ describe("work visa", () => {
     expect(claims!.st).toBe(42);
     expect(claims!.sc).toBe(12_345);
     expect(claims!.ver).toBe(VISA_VER);
-    expect(claims!.cnf).toEqual({ jkt: jwkThumbprint(base.passportId) });
+    expect(claims!.cnf).toEqual({ jkt: base.pid.slice(6) });
   });
 
-  it("accepts the previous visa version for one deploy cycle", async () => {
+  it.each([1, 2, 3, 4])("refuses legacy visa version %i", async (ver) => {
     const legacy = await new SignJWT({
       agid: base.agentId,
       uid: base.userId,
@@ -68,21 +135,20 @@ describe("work visa", () => {
       bc: base.budgetCents,
       st: base.spentTokens,
       sc: base.spentMicrocents,
-      ver: VISA_VER - 1,
+      pid: base.pid,
+      cnf: { jkt: base.pid.slice(6) },
+      ver,
     })
       .setProtectedHeader({ alg: "HS256", typ: "JWT" })
       .setIssuer(VISA_ISS)
       .setAudience(VISA_AUD)
       .setSubject(base.passportId)
-      .setJti("legacy-jti")
+      .setJti(`legacy-v${ver}`)
       .setIssuedAt()
       .setExpirationTime("300s")
       .sign(utf8ToBytes(STRONG_SECRET));
 
-    await expect(verifyVisa(legacy)).resolves.toMatchObject({
-      sub: base.passportId,
-      ver: VISA_VER - 1,
-    });
+    await expect(verifyVisa(legacy)).resolves.toBeNull();
   });
 
   it("rejects a visa missing the owner claim", async () => {

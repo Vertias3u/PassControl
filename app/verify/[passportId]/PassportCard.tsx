@@ -310,7 +310,7 @@ export function PassportCard({ passport }: { passport: PublicPassportView }) {
                       {passport.passportId}
                     </code>
                     <span className="mt-1 block text-xs text-muted-foreground">
-                      Select to copy the full Ed25519 public key.
+                      Select to copy the full public passport ID.
                     </span>
                   </div>
                 </details>
@@ -348,9 +348,9 @@ export function PassportCard({ passport }: { passport: PublicPassportView }) {
             <dd className="m-0 max-w-prose text-foreground">
               {passport.retired
                 ? passport.retired.notValidAfter
-                  ? `Ed25519 public key · replaced by rotation (deadline ${formatIssued(passport.retired.notValidAfter)})`
-                  : "Ed25519 public key · replaced by rotation (deadline not recorded)"
-                : "Ed25519 public key · current"}
+                  ? `Public key · replaced by rotation (deadline ${formatIssued(passport.retired.notValidAfter)})`
+                  : "Public key · replaced by rotation (deadline not recorded)"
+                : passport.passportId.startsWith("slh1.") ? "SLH-DSA-SHA2-128s public key · current" : "Ed25519 public key · current"}
             </dd>
           </div>
         </dl>

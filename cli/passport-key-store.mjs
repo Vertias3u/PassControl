@@ -6,6 +6,12 @@ import path from "node:path";
 
 export const PASSPORT_KEY_STORAGE_OS = "os";
 
+/** A blank file secret can still identify a passport kept in the OS store. */
+export function configHoldsPassport(text) {
+  return Boolean(/^PASSPORT_SECRET=(.+)$/mu.exec(text)?.[1]?.trim()) ||
+    /^PASSPORT_KEY_STORAGE=os\s*$/mu.test(text);
+}
+
 const SERVICE = "eu.vertias.passcontrol.passport";
 const COMMAND_TIMEOUT_MS = 10_000;
 
@@ -314,15 +320,27 @@ export function keyStorageDeclaration(storage) {
   return null;
 }
 
+export function passportKeyStrict(env = process.env) {
+  return env.PASSCONTROL_KEY_STRICT === "1";
+}
+
 export function resolvePassportKey({
   passportId,
   fileSecret = "",
   fileLabel = "configuration file",
   preferFileSecret = false,
   storageMarker = "",
+  strict = passportKeyStrict(),
   store = createPassportCredentialStore(),
 }) {
-  if (preferFileSecret && fileSecret) {
+  if (strict && (storageMarker !== PASSPORT_KEY_STORAGE_OS || !passportId)) {
+    return {
+      secret: "",
+      storage: { tier: 0, source: fileLabel, available: false, fallback: false,
+        message: "Strict mode requires OS credential storage; file keys are refused. Run passcontrol key migrate --to os." },
+    };
+  }
+  if (!strict && preferFileSecret && fileSecret) {
     return {
       secret: fileSecret,
       storage: {
@@ -347,6 +365,13 @@ export function resolvePassportKey({
           fallback: false,
           message: `tier 1 — ${store.name}`,
         },
+      };
+    }
+    if (strict) {
+      return {
+        secret: "",
+        storage: { tier: 1, source: store.name, available: false, fallback: false,
+          message: `Strict mode: ${store.name} is unavailable; file fallback is refused. Unlock or restore the OS credential store.` },
       };
     }
     if (fileSecret) {
@@ -383,6 +408,16 @@ export function resolvePassportKey({
       message: fileSecret ? `tier 0 — file (${fileLabel})` : "tier 0 — no passport key configured",
     },
   };
+}
+
+/** Apply the same custody rules to a named profile or an unmerged config source. */
+export function resolveConfiguredPassportKey(values = {}, options = {}) {
+  return resolvePassportKey({
+    passportId: values.PASSPORT_ID || "",
+    fileSecret: values.PASSPORT_SECRET || "",
+    storageMarker: values.PASSPORT_KEY_STORAGE || "",
+    ...options,
+  });
 }
 
 function sameSecret(left, right) {
@@ -538,4 +573,42 @@ export function importPassportKey({
       ? `${store.name} already held this Passport key; it was verified and left in place.`
       : `Passport ${passportId} imported into ${store.name}.`,
   };
+}
+
+/** Save a newly supplied/generated key. Existing profiles are never auto-migrated.
+ * Only fixed diagnostics leave the store adapter; neither secrets nor helper output
+ * belong in the warning. A failed/partial OS write retains a durable file copy in
+ * normal mode. Strict mode never passes a file secret to the config writer.
+ */
+export function saveNewPassportKey({
+  passportId, secret, commitConfig, warn = console.warn,
+  env = process.env, store = createPassportCredentialStore(),
+}) {
+  const strict = passportKeyStrict(env);
+  const choice = env.PASSCONTROL_KEY_STORAGE || "os";
+  if (!["os", "file"].includes(choice)) {
+    throw new Error("PASSCONTROL_KEY_STORAGE must be os or file.");
+  }
+  if (strict && choice === "file") {
+    throw new Error("Strict mode refuses file key storage; unset PASSCONTROL_KEY_STORAGE=file.");
+  }
+  if (!passportId || !secret) throw new Error("A Passport ID and secret are required.");
+  if (choice === "os") {
+    const result = importPassportKey({ passportId, secret, store,
+      commitConfig: () => commitConfig({
+        PASSPORT_ID: passportId, PASSPORT_SECRET: "", PASSPORT_KEY_STORAGE: PASSPORT_KEY_STORAGE_OS,
+      }),
+    });
+    if (result.ok) return { storage: "os" };
+    // A verified OS write followed by a filesystem failure is not an OS-store
+    // failure. importPassportKey rolls back only newly created items; preserve
+    // the real error and never retry this commit with a plaintext key.
+    if (result.cause) throw result.cause;
+    if (strict) {
+      throw new Error("Strict mode: OS credential storage could not be written and verified; refusing to write a file key. Unlock or restore the OS credential store and retry.");
+    }
+  }
+  commitConfig({ PASSPORT_ID: passportId, PASSPORT_SECRET: secret, PASSPORT_KEY_STORAGE: "" });
+  warn("Passport key saved in the configuration file; move it later with passcontrol key migrate --to os.");
+  return { storage: "file" };
 }

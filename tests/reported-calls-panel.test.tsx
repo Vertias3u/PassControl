@@ -117,9 +117,19 @@ describe("ReportedCallsPanel", () => {
   });
 
 
-  it("renders nothing when there is nothing reported, or the records are not available", () => {
-    expect(renderToStaticMarkup(<ReportedCallsPanel read={{ state: "ok", rows: [] }} />)).toBe("");
-    expect(renderToStaticMarkup(<ReportedCallsPanel read={{ state: "unavailable" }} />)).toBe("");
+  it("explains how to start reporting when no calls have arrived", () => {
+    const html = renderToStaticMarkup(<ReportedCallsPanel read={{ state: "ok", rows: [] }} />);
+    expect(html).toContain("No reported calls yet");
+    expect(html).toContain("passcontrol sidecar");
+    expect(html).toContain("--subscription");
+    expect(html).toContain('data-state="empty"');
+  });
+
+  it("distinguishes a failed read from an empty history", () => {
+    const html = renderToStaticMarkup(<ReportedCallsPanel read={{ state: "unavailable" }} />);
+    expect(html).toContain("Reported calls could not be read");
+    expect(html).not.toContain("No reported calls yet");
+    expect(html).toContain('data-state="unavailable"');
   });
 });
 

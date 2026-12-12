@@ -84,6 +84,10 @@ describe("failure copy", () => {
     "wrong_audience",
     "revoked",
     "status_unavailable",
+    "root_not_pinned",
+    "archive_proof_required",
+    "archive_unavailable",
+    "legacy_after_cutover",
   ];
 
   it("covers every failure the verifier can return", () => {
@@ -106,6 +110,7 @@ describe("failure copy", () => {
     ["wrong_type", "forged"],
     ["jwks_unreachable", "unchecked"],
     ["status_unavailable", "unchecked"],
+    ["archive_unavailable", "unchecked"],
     ["unsupported_version", "unchecked"],
   ] as const)("classifies %s as %s", (reason, kind) => {
     expect(describeFailure(reason).kind).toBe(kind);
@@ -137,11 +142,11 @@ describe("failure copy", () => {
   // artifact of having been tampered with. It is the same mistake the
   // forged/unchecked split exists to prevent, one level finer.
   it("does not claim a signature was compared when the algorithm ruled it out", () => {
-    const copy = describeFailure("bad_signature", "algorithm");
+    const copy = describeFailure("malformed", "algorithm");
     const text = `${copy.title} ${copy.body}`.toLowerCase();
     expect(text).not.toContain("altered");
     expect(text).not.toContain("does not match");
-    expect(text).toContain("ed25519");
+    expect(text).toContain("artifact version");
   });
 
   it("still says altered when the signature genuinely failed to verify", () => {
@@ -245,8 +250,8 @@ describe("what the page can settle without touching the network", () => {
 
   it.each([
     ["gibberish", "not a jws", "parse", "malformed"],
-    ["an HS256 token", jws({ alg: "HS256", typ: "passcontrol-receipt+jwt" }), "algorithm", "bad_signature"],
-    ["alg:none", jws({ alg: "none", typ: "passcontrol-receipt+jwt" }), "algorithm", "bad_signature"],
+    ["an HS256 token", jws({ alg: "HS256", typ: "passcontrol-receipt+jwt" }), "algorithm", "malformed"],
+    ["alg:none", jws({ alg: "none", typ: "passcontrol-receipt+jwt" }), "algorithm", "malformed"],
     ["an agent token", jws({ alg: "EdDSA", typ: "passcontrol-agent+jwt" }), "type", "wrong_type"],
     ["some other JWS", jws({ alg: "EdDSA", typ: "at+jwt" }), "type", "wrong_type"],
     ["a javascript: issuer", jws(RECEIPT_HEADER, { iss: "javascript:alert(1)" }), "issuer", "untrusted_issuer"],

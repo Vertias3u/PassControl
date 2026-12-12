@@ -1,31 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
+import { fakeGateway, pqPassport } from "../../tests/support/pq-fake-gateway.mjs";
 import { createVisaClient } from "../visa-client.mjs";
 
 const GATEWAY = "https://gateway.test";
-const PASSPORT_ID = Buffer.alloc(32, 3).toString("base64url");
-const PASSPORT_SECRET = Buffer.alloc(32, 7).toString("base64url");
+const passport = pqPassport();
+const passStore = { load: () => null, save: () => {} };
 
-function visaResponse(visa, expiresIn = 300) {
-  return new Response(JSON.stringify({ visa, expires_in: expiresIn }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
+function gateway(responses) {
+  return fakeGateway({
+    passportId: passport.passportId, liveClock: false,
+    onChallenge: () => Response.json({ visa: responses.shift(), expires_in: 300 }),
   });
 }
 
 describe("shared visa client", () => {
   it("single-flights minting, caches outside the skew window, and refreshes inside it", async () => {
-    let now = 1_000;
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(visaResponse("visa-one"))
-      .mockResolvedValueOnce(visaResponse("visa-two"));
+    const fake = gateway(["visa-one", "visa-two"]);
+    fake.now = 1_000;
+    const fetchMock = vi.fn(fake.transport);
     const visas = createVisaClient({
       gateway: GATEWAY,
-      passportId: PASSPORT_ID,
-      passportSecret: PASSPORT_SECRET,
+      ...passport, passStore,
       fetch: fetchMock,
-      now: () => now,
-      randomUUID: () => "nonce-for-test",
+      now: () => fake.now,
       refreshSkewSeconds: 30,
     });
 
@@ -33,57 +30,54 @@ describe("shared visa client", () => {
       "visa-one",
       "visa-one",
     ]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    now = 270_999;
-    await expect(visas.getVisa()).resolves.toBe("visa-one");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    now = 271_000;
-    await expect(visas.getVisa()).resolves.toBe("visa-two");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fake.now = 270_999;
+    await expect(visas.getVisa()).resolves.toBe("visa-one");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fake.now = 271_000;
+    await expect(visas.getVisa()).resolves.toBe("visa-two");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("invalidates and re-mints once when a visa-authenticated request returns 401", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(visaResponse("visa-one"))
-      .mockResolvedValueOnce(visaResponse("visa-two"));
+    const fake = gateway(["visa-one", "visa-two"]);
+    fake.now = 1_000;
+    const fetchMock = vi.fn(fake.transport);
     const request = vi
       .fn()
       .mockResolvedValueOnce(new Response("expired", { status: 401 }))
       .mockResolvedValueOnce(new Response("ok", { status: 200 }));
     const visas = createVisaClient({
       gateway: GATEWAY,
-      passportId: PASSPORT_ID,
-      passportSecret: PASSPORT_SECRET,
+      ...passport, passStore,
       fetch: fetchMock,
-      now: () => 1_000,
-      randomUUID: () => "nonce-for-test",
+      now: () => fake.now,
     });
 
     const response = await visas.fetchWithVisa(request);
 
     expect(response.status).toBe(200);
     expect(request.mock.calls.map(([visa]) => visa)).toEqual(["visa-one", "visa-two"]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
 
 describe("the signed challenge names its door (cloud review CP5)", () => {
   it("signs purpose: challenge inside the payload", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(visaResponse("visa"));
+    const fake = gateway(["visa"]);
+    fake.now = 1_000;
+    const fetchMock = vi.fn(fake.transport);
     const visas = createVisaClient({
       gateway: GATEWAY,
-      passportId: PASSPORT_ID,
-      passportSecret: PASSPORT_SECRET,
+      ...passport, passStore,
       fetch: fetchMock,
-      now: () => 1_000,
-      randomUUID: () => "n",
+      now: () => fake.now,
       refreshSkewSeconds: 30,
     });
     await visas.getVisa();
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const body = JSON.parse(fetchMock.mock.calls[1][1].body);
     const claims = JSON.parse(Buffer.from(body.payload, "base64url").toString("utf8"));
     expect(claims.purpose).toBe("challenge");
   });

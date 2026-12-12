@@ -9,9 +9,11 @@ const { verifyAgentRequest, checkMandate, MemorySeenNonce } = await import('pass
   });
 
 export function createShopHandler({ issuer = process.env.PASSCONTROL_ISSUER,
-  origin = process.env.SHOP_ORIGIN, fetch = globalThis.fetch } = {}) {
+  origin = process.env.SHOP_ORIGIN, fetch = globalThis.fetch,
+  rootThumbprint = process.env.PASSCONTROL_INSTANCE_ROOT_THUMBPRINT } = {}) {
   if (!issuer || !origin || new URL(origin).protocol !== 'https:' || new URL(origin).origin !== origin)
     throw new Error('Set PASSCONTROL_ISSUER and an HTTPS SHOP_ORIGIN');
+  const trust = rootThumbprint ? { pinnedRoots: { [issuer]: rootThumbprint } } : { trustOnFirstUse: true };
   const seenNonce = new MemorySeenNonce(), committed = new Map();
   return async (req, res) => {
     const reply = (status, body) => {
@@ -35,7 +37,8 @@ export function createShopHandler({ issuer = process.env.PASSCONTROL_ISSUER,
       const headers = new Headers();
       for (const [key, value] of Object.entries(req.headers)) {
         if (Array.isArray(value)) return reply(400, { error: 'Duplicate header' });
-        if (value !== undefined) headers.set(key, value);
+        if (typeof value === 'string') headers.set(key, value);
+        else if (value !== undefined) return reply(400, { error: 'Invalid header' });
       }
       const request = new Request(url, { method: req.method, headers });
       const proof = JSON.stringify([request.method, request.url,
@@ -46,11 +49,11 @@ export function createShopHandler({ issuer = process.env.PASSCONTROL_ISSUER,
       // Only exact successful retries bypass nonce claiming. Still verify and
       // live-check every retry so expiry, revocation and stops take priority.
       const identity = await verifyAgentRequest(request, {
-        trustedIssuers: [issuer], fetch, ...(committed.has(proof) ? {} : { seenNonce }),
+        trustedIssuers: [issuer], fetch, ...trust, ...(committed.has(proof) ? {} : { seenNonce }),
       });
       if (!identity.ok) return reply(403, identity);
       const answer = await checkMandate(request, {
-        issuer, fetch, act: 'buy', amount: { value: amount, currency: 'EUR' }, commit: true,
+        issuer, fetch, ...trust, act: 'buy', amount: { value: amount, currency: 'EUR' }, commit: true,
       });
       if (answer.decision === 'inside' && committed.size < 1000)
         committed.set(proof, identity.expires);

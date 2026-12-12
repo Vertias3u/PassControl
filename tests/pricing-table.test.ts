@@ -55,7 +55,7 @@ const TABLE: Record<Exclude<ProviderId, "azure" | "local" | "openrouter">, { sou
       ["gpt-6-astra", 25, 75], ["gpt-6-sol", 5, 15], ["gpt-6-luna", 0.25, 0.75],
       // Read 2026-10-07 (same page, Standard).
       ["gpt-6.1-sol", 5, 15],
-      ["gpt-5.6-sol", 10, 30], ["gpt-5.6-terra", 5, 18], ["gpt-5.6-luna", 0.5, 1.8],
+      ["gpt-5.6-sol", 12.5, 45], ["gpt-5.6-terra", 5, 18], ["gpt-5.6-luna", 0.5, 1.8],
       // gpt-5.6-cyber: the pricing page lists no long-context column, but its model page
       // (read 2026-10-07) prices >272K prompts at 2x input and 1.5x output "for the full
       // request", so the row holds at 2x the cache-write rate and 1.5x output.
@@ -158,7 +158,7 @@ const OPENAI_CACHED: [id: string, cachedUsd: number | null][] = [
   // Read 2026-11-21 (same page, Standard).
   ["gpt-6.2-astra", 0.8], ["gpt-6.2-sol", 0.2], ["gpt-6.1-terra", 0.1],
   ["gpt-6-astra", 2], ["gpt-6-sol", 0.4], ["gpt-6-luna", 0.02], ["gpt-6.1-sol", 0.2],
-  ["gpt-5.6-sol", 0.8], ["gpt-5.6-terra", 0.4], ["gpt-5.6-luna", 0.04],
+  ["gpt-5.6-sol", 1], ["gpt-5.6-terra", 0.4], ["gpt-5.6-luna", 0.04],
   ["gpt-5.6-cyber", 2.5], ["gpt-5.5-cyber", 1.25],
   ["gpt-5.5", 1], ["gpt-5.5-pro", null],
   ["gpt-5.4", 0.5], ["gpt-5.4-mini", 0.075], ["gpt-5.4-nano", 0.02], ["gpt-5.4-pro", null],
@@ -208,7 +208,7 @@ const OPENAI_TIERS: [id: string, short: Rates, long: Rates][] = [
   // Cached reads at 5% of input, not 10% (its model page).
   ["gpt-6.1-sol", [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]],
   ["gpt-6-luna", [0.1, 0.01, 0.125, 0.5], [0.2, 0.02, 0.25, 0.75]],
-  ["gpt-5.6-sol", [4, 0.4, 5, 20], [8, 0.8, 10, 30]],
+  ["gpt-5.6-sol", [5, 0.5, 6.25, 30], [10, 1, 12.5, 45]],
   ["gpt-5.6-terra", [2, 0.2, 2.5, 12], [4, 0.4, 5, 18]],
   ["gpt-5.6-luna", [0.2, 0.02, 0.25, 1.2], [0.4, 0.04, 0.5, 1.8]],
   ["gpt-5.6-cyber", [12.5, 1.25, 15.625, 75], [25, 2.5, 31.25, 112.5]],

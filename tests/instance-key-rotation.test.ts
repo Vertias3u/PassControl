@@ -20,6 +20,7 @@ import { publicJwk, loadInstanceVerifiers } from "@/lib/crypto/instanceKey";
 import { signReceipt } from "@/lib/receipt";
 import { verifyReceipt } from "@/sdk/verify";
 import { GET as jwksRoute } from "@/app/.well-known/jwks.json/route";
+import { withNonzeroTrailingBits } from "./helpers/ed25519-encoding";
 
 const ISSUER = "https://gw.example.com";
 
@@ -84,7 +85,7 @@ beforeEach(() => {
 describe("a receipt signed before two rotations", () => {
   it("still verifies after the issuer has rotated A → B → C", async () => {
     // Signed under A, on an ordinary day, by the real signing path.
-    const receipt = signReceipt(INPUT)!;
+    const receipt = (await signReceipt(INPUT))!;
     expect(await verify(receipt)).toMatchObject({ ok: true });
 
     // First rotation. B signs now; A's public half rides in _PREV.
@@ -101,7 +102,7 @@ describe("a receipt signed before two rotations", () => {
     // The control. `unknown_key` is the right answer here and must keep being
     // the right answer — history that accepted anything would verify forgeries.
     configure({ current: STRANGER });
-    const forged = signReceipt(INPUT)!;
+    const forged = (await signReceipt(INPUT))!;
 
     configure({ current: C, prev: B, history: `${historyEntry(A)},${historyEntry(B)}` });
     expect(await verify(forged)).toMatchObject({ ok: false, reason: "unknown_key" });
@@ -178,10 +179,45 @@ describe("the retired-key history", () => {
   // retired PRIVATE seed left in configuration can mint new receipts backdated
   // under the old kid, which is the whole reason this variable takes public
   // halves rather than seeds.
-  it("is never used for signing", () => {
+  it("is never used for signing", async () => {
     configure({ current: C, history: historyEntry(A) });
-    const receipt = signReceipt(INPUT)!;
+    const receipt = (await signReceipt(INPUT))!;
     const header = JSON.parse(Buffer.from(receipt.split(".")[0] ?? "", "base64url").toString());
     expect(header.kid).toBe(publicJwk(ed25519.getPublicKey(C)).kid);
   });
+
+  it("rejects small-order, non-point and junk-ending history entries, and still loads other spellings of a real key", () => {
+    const currentKid = publicJwk(ed25519.getPublicKey(C)).kid;
+    const weakKeys: Array<[string, Uint8Array]> = [
+      ["identity", Uint8Array.of(1, ...new Uint8Array(31))],
+      ["ZIP-215 small-order alias", Uint8Array.of(1, ...new Uint8Array(30), 128)],
+      ["non-point", Uint8Array.of(2, ...new Uint8Array(31))],
+    ];
+    for (const [label, key] of weakKeys) {
+      const jwk = publicJwk(key);
+      configure({ current: C, history: `${jwk.kid}:${jwk.x}` });
+      expect(loadInstanceVerifiers().map((v) => v.kid), label).toEqual([currentKid]);
+    }
+
+    // Find a real derived Ed25519 public key containing "-" or "_" to test standard-alphabet rejection too.
+    let urlSafeJwk = publicJwk(ed25519.getPublicKey(A));
+    for (let i = 1; i < 64 && !/[-_]/.test(urlSafeJwk.x); i++) {
+      urlSafeJwk = publicJwk(ed25519.getPublicKey(new Uint8Array(32).fill(i)));
+    }
+    expect(/[-_]/.test(urlSafeJwk.x)).toBe(true);
+
+    // Junk endings are refused. Padding and the standard alphabet are only other
+    // spellings of the same key, which the old reader accepted, so they still load.
+    configure({ current: C, history: `${urlSafeJwk.kid}:${withNonzeroTrailingBits(urlSafeJwk.x)}` });
+    expect(loadInstanceVerifiers().map((v) => v.kid), "nonzero trailing bits").toEqual([currentKid]);
+    const otherSpellings: Array<[string, string]> = [
+      ["padded", `${urlSafeJwk.kid}:${urlSafeJwk.x}=`],
+      ["standard base64 alphabet", `${urlSafeJwk.kid}:${urlSafeJwk.x.replace(/-/g, "+").replace(/_/g, "/")}=`],
+    ];
+    for (const [label, entry] of otherSpellings) {
+      configure({ current: C, history: entry });
+      expect(loadInstanceVerifiers().map((v) => v.kid), label).toEqual([currentKid, urlSafeJwk.kid]);
+    }
+  });
 });
+

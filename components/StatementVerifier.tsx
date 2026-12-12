@@ -58,6 +58,7 @@ const STATE_WORD: Record<StepRow["state"], string> = {
 
 export function StatementVerifier() {
   const [input, setInput] = useState("");
+  const [rootPin, setRootPin] = useState("");
   const [rows, setRows] = useState<StepRow[]>(initialStepRows);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [running, setRunning] = useState(false);
@@ -92,6 +93,7 @@ export function StatementVerifier() {
     setRows(initialStepRows());
     const result = await verifyStatement(trimmed, {
       trustedIssuers: [issuer],
+      pinnedRoots: rootPin.trim() ? { [new URL(issuer).origin]: rootPin.trim() } : undefined,
       onStep: (step) => seen.push(step),
     });
 
@@ -111,7 +113,7 @@ export function StatementVerifier() {
         : { kind: "invalid", presentation: describeStatementFailure(result.reason, failedAt?.step) }
     );
     setRunning(false);
-  }, [input, running]);
+  }, [input, rootPin, running]);
 
   return (
     <div className="grid min-w-0 gap-6">
@@ -134,6 +136,18 @@ export function StatementVerifier() {
           placeholder="eyJhbGciOiJFZERTQSIs… (one long line, two dots in it)"
           className="w-full min-w-0 resize-y rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs leading-5 text-foreground outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         />
+        <label className="grid gap-1 text-sm text-foreground">
+          Post-quantum root thumbprint
+          <input
+            value={rootPin}
+            onChange={(e) => setRootPin(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Only for another issuer: paste the root thumbprint it publishes"
+            className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs"
+          />
+        </label>
+
         <div className="pt-1">
           <button
             type="button"
@@ -279,6 +293,7 @@ function InvalidStatement({ presentation }: { presentation: FailurePresentation 
         </h2>
         <p className="mt-2 mb-0 max-w-prose text-sm leading-6 text-muted-foreground">
           {presentation.body}
+          {presentation.docs && <> <a href={presentation.docs} className="underline">Upgrade documentation</a></>}
         </p>
       </div>
     </section>

@@ -167,3 +167,4 @@ describe("the short-circuit happens before Supabase is ever contacted", () => {
     expect(res.headers.get("Content-Security-Policy")).toBeTruthy();
   });
 });
+

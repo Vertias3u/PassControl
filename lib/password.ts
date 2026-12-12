@@ -3,7 +3,7 @@
 // so we gate weak passwords here before calling auth.signUp. Pure + testable.
 
 const MIN_LENGTH = 12;
-const MAX_LENGTH = 200; // bcrypt truncates at 72 bytes, but reject absurd input early.
+const MAX_BYTES = 72; // bcrypt ignores bytes beyond this limit.
 
 // Small embedded list of the most-abused passwords / patterns. Not exhaustive —
 // the length + composition checks below carry most of the weight. We compare
@@ -38,8 +38,8 @@ export function validatePassword(password: string): string | null {
   if (typeof password !== "string" || password.length < MIN_LENGTH) {
     return `Password must be at least ${MIN_LENGTH} characters.`;
   }
-  if (password.length > MAX_LENGTH) {
-    return "Password is too long.";
+  if (password.length > MAX_BYTES || new TextEncoder().encode(password).length > MAX_BYTES) {
+    return `Password is too long. Use at most ${MAX_BYTES} UTF-8 bytes.`;
   }
 
   const lower = password.toLowerCase();

@@ -1,4 +1,18 @@
-import { validDoorActClaims } from "./door-act.mjs";
+import { authenticatedCutover, verifyArchivedReceipt } from "./archive-verification.mjs";
+import { stripTrailingSlashes } from "./text-suffix.mjs";
+import { isCheckpointReceiptId, receiptCheckpointFinality, verifyCheckpoint as verifyCheckpointJws,
+  verifyCheckpointChain as verifyCheckpointHistory } from "./checkpoint-verification.mjs";
+export { CHECKPOINT_TYP } from "./checkpoint-verification.mjs";
+export { verifyIndexedMerkleProof } from "./indexed-merkle.mjs";
+
+export function verifyCheckpoint(jws, options) {
+  return verifyCheckpointJws(jws, { ...options, trustedIssuers: [options.issuer] });
+}
+
+export function verifyCheckpointChain(chain, options) {
+  return verifyCheckpointHistory(chain, { ...options, trustedIssuers: [options.issuer] });
+}
+
 // Offline verification of what a PassControl deployment signs.
 //
 // The plain-ESM twin of sdk/verify.ts, for `passcontrol verify`. Duplicated
@@ -7,21 +21,27 @@ import { validDoorActClaims } from "./door-act.mjs";
 //
 // Nothing here needs a PassControl account, an API key, or a passport. You need
 // the artifact and the issuer's origin. That is the whole point.
-import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
-import { DOOR_ACT_RECEIPT_VERSION, RECEIPT_PROTOCOL, SESSION_PROTOCOL, STATEMENT_PROTOCOL } from "./protocols.mjs";
+import { MANDATE_CREDENTIAL_TYP, evaluateMandateClaims, prepareMandateEvaluation } from "./mandate-credential.mjs";
+import { validReceiptClaims } from "./receipt-claims.mjs";
+import { acceptCompactSignature, malformedSignatureStep, AGENT_TOKEN_VERSION, CRL_VERSION, MANDATE_VERSION, RECEIPT_VERSION, SESSION_VERSION,
+  STATEMENT_VERSION, UPGRADE_DOCS } from "./artifact-policy.mjs";
+import { DOOR_TOKEN_MAX_CHARS, JWKS_PATH, doorOrigin, fetchPinnedJson, instanceArtifactOrigin, instanceRootOrigin, loopbackInstanceOrigin, readJwks } from "./artifact-jwks.mjs";
+import { decodePqArtifact, findPinnedRoot, validPqAgentTokenIdentity, instanceCandidates, matchPqSignature, pqSessionReceiptLimit, resolveInstanceRoot } from "./pq-artifact-verification.mjs";
+import { decodeCanonical } from "./pq-core.mjs";
+import { decodeEd25519Signature, verifyEd25519WithCanonicalPublicKey } from "./ed25519-verification.mjs";
 
 export const RECEIPT_TYP = "passcontrol-receipt+jwt";
 export const AGENT_TOKEN_TYP = "passcontrol-agent+jwt";
 export const STATEMENT_TYP = "passcontrol-statement+jws";
 export const SESSION_TYP = "passcontrol-session+jws";
 // Its own version line, separate from the receipt's — see protocols.mjs.
-export const STATEMENT_SUPPORTED_VER = STATEMENT_PROTOCOL.maximum;
+export const STATEMENT_SUPPORTED_VER = STATEMENT_VERSION.max;
 // Session seals: their own line too.
-export const SESSION_SUPPORTED_VER = SESSION_PROTOCOL.maximum;
+export const SESSION_SUPPORTED_VER = SESSION_VERSION.max;
 // Receipts v2 add Direct Agent identity claims. This is a maximum, not an
 // equality check: v1 receipts remain independently verifiable forever.
-export const SUPPORTED_VER = RECEIPT_PROTOCOL.maximum;
+export const SUPPORTED_VER = RECEIPT_VERSION.max;
 
 const fromB64url = (value) =>
   new Uint8Array(Buffer.from(String(value).replace(/-/g, "+").replace(/_/g, "/"), "base64"));
@@ -34,16 +54,23 @@ const decodeJson = (segment) => JSON.parse(Buffer.from(segment, "base64url").toS
  * `https://evil.com/?x=https://good.com` must both fail.
  */
 export function matchesIssuer(iss, trusted) {
-  const strip = (v) => String(v).replace(/\/+$/, "");
-  return trusted.some((candidate) => strip(candidate) === strip(iss));
+  const issuer = stripTrailingSlashes(String(iss));
+  return trusted.some((candidate) => stripTrailingSlashes(String(candidate)) === issuer);
 }
 
-async function loadJwks(issuer, fetchImpl, cache) {
-  if (cache?.has(issuer)) return cache.get(issuer);
+async function loadJwks(issuer, fetchImpl, cache, revalidate = false, strict = false) {
+  if (!revalidate && cache?.has(issuer)) return cache.get(issuer);
   try {
-    const res = await fetchImpl(new URL("/.well-known/jwks.json", issuer).toString());
-    if (!res.ok) return null;
-    const body = await res.json();
+    const url = new URL(JWKS_PATH, issuer).toString();
+    let body;
+    if (strict) {
+      body = await fetchPinnedJson(url, fetchImpl, revalidate);
+      if (!Array.isArray(body?.keys)) return null;
+    } else {
+      const res = await (revalidate ? fetchImpl(url, { cache: "no-cache" }) : fetchImpl(url));
+      if (!res.ok) return null;
+      body = await readJwks(res);
+    }
     const keys = Array.isArray(body?.keys) ? body.keys : [];
     cache?.set(issuer, keys);
     return keys;
@@ -52,25 +79,31 @@ async function loadJwks(issuer, fetchImpl, cache) {
   }
 }
 
-/**
- * `version` names which claim carries the artifact's version and the newest
- * value understood. Receipts version with `ver`; statements have their own line
- * and use `v`. Without this a statement would flow through the receipt gate,
- * find no `ver`, read as 0 and be accepted whatever it claimed — so a future
- * statement v2 would pass this v1 verifier silently. The default reproduces the
- * receipt behaviour exactly, so the verifyReceipt call site is unchanged.
- *
- * Kept deliberately identical in shape to sdk/verify.ts. These two are twins and
- * the tests below pin them to agree.
- */
+const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+const selectCandidates = (keys, kid) => keys.filter(
+  (key) =>
+    key?.kty === "OKP" &&
+    key.crv === "Ed25519" &&
+    typeof key.x === "string" &&
+    (key.alg === undefined || key.alg === "EdDSA") &&
+    (key.use === undefined || key.use === "sig") &&
+    (!kid || !key.kid || key.kid === kid)
+);
+
+// Each artifact version line has its own claim and ceiling. Receipts default to `ver`.
 async function verifySigned(
   token,
   typ,
-  { issuer, fetch: fetchImpl = fetch, jwksCache },
-  version = { claim: "ver", max: SUPPORTED_VER }
+  options,
+  version = RECEIPT_VERSION,
+  strict = false
 ) {
-  const parts = String(token).split(".");
-  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+  const { issuer, fetch: fetchImpl = fetch, jwksCache } = options;
+  if (typeof token !== "string") return { ok: false, reason: "malformed" };
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts.every(Boolean) ||
+      (strict && (!parts.every(part => /^[A-Za-z0-9_-]+$/.test(part)) || !decodeCanonical(parts[2])))) {
     return { ok: false, reason: "malformed" };
   }
 
@@ -83,66 +116,119 @@ async function verifySigned(
     return { ok: false, reason: "malformed" };
   }
 
-  // EdDSA is pinned, never read from the token. A verifier that dispatches on
-  // the token's own `alg` accepts alg:"none" and accepts an HS256 MAC keyed on
-  // the public key it just fetched — which is public, so anyone can compute it.
-  if (header?.alg !== "EdDSA") return { ok: false, reason: "bad_signature" };
-  if (header?.typ !== typ) return { ok: false, reason: "wrong_type" };
-  if (!claims?.iss || !matchesIssuer(claims.iss, [issuer])) {
+  if (!isRecord(header) || !isRecord(claims)) {
+    return { ok: false, reason: "malformed" };
+  }
+
+  const reason = acceptCompactSignature(header, claims, version, { ...options, strictCutover: true });
+  const needsArchive = reason === "archive_proof_required" && version.legacyLifetime === undefined;
+  const pq = !reason && header.alg !== "EdDSA";
+  if (pq && !decodePqArtifact(parts)) return { ok: false, reason: "malformed" };
+  const edSignature = strict && !reason && !pq ? decodeEd25519Signature(parts[2]) : undefined;
+  if (edSignature === null) return { ok: false, reason: "malformed" };
+  if (reason === "bad_signature" ||
+      (reason === "malformed" && malformedSignatureStep(header, claims, version) === "algorithm"))
+    return { ok: false, reason };
+  if (header.typ !== typ) return { ok: false, reason: "wrong_type" };
+  const rawIssuer = typeof claims.iss === "string" ? claims.iss : "";
+  const strictOrigin = pq ? instanceArtifactOrigin : doorOrigin;
+  const rootOriginRequired = pq || needsArchive;
+  const iss = strict ? strictOrigin(rawIssuer) : rootOriginRequired ? instanceRootOrigin(rawIssuer) : rawIssuer;
+  if (!iss) return { ok: false, reason: "untrusted_issuer" };
+  const trusted = strict ? strictOrigin(issuer) === iss
+    : rootOriginRequired && iss.startsWith("http://") ? loopbackInstanceOrigin(issuer) === iss
+    : matchesIssuer(rawIssuer, [issuer]);
+  if (!trusted) {
     return { ok: false, reason: "untrusted_issuer" };
   }
-  if (Number(claims?.[version.claim] ?? 0) > version.max) {
-    return { ok: false, reason: "unsupported_version" };
-  }
-
-  const keys = await loadJwks(claims.iss, fetchImpl, jwksCache);
+  const pinnedRoot = pq ? findPinnedRoot(options.pinnedRoots, iss) : undefined;
+  if (pinnedRoot && (pinnedRoot.pin === null || (pinnedRoot.pin === undefined && options.trustOnFirstUse !== true)))
+    return { ok: false, reason: "root_not_pinned" };
+  if (reason && (!needsArchive || !findPinnedRoot(options.pinnedRoots, iss).pin)) return { ok: false, reason };
+  if (strict && (typeof header.kid !== "string" || !header.kid)) return { ok: false, reason: "unknown_key" };
+  const pinnedJwks = strict || needsArchive || (pq && iss.startsWith("http://"));
+  let keys = await loadJwks(iss, fetchImpl, jwksCache, false, pinnedJwks);
   if (!keys) return { ok: false, reason: "jwks_unreachable" };
 
-  const candidates = keys.filter(
-    (key) =>
-      key?.kty === "OKP" &&
-      key?.crv === "Ed25519" &&
-      typeof key.x === "string" &&
-      (!header.kid || !key.kid || key.kid === header.kid)
-  );
-  if (candidates.length === 0) return { ok: false, reason: "unknown_key" };
+  const select = async keys => {
+    if (!pq) return { candidates: selectCandidates(strict ? keys.filter(key => typeof key?.kid === "string" && key.kid) : keys, header.kid) };
+    const root = await resolveInstanceRoot(iss, keys, options, pinnedRoot);
+    if (!root.ok) return { candidates: [], reason: root.reason };
+    return { candidates: instanceCandidates(keys, header, { ...root, issuer: iss, at: claims.iat }) };
+  };
+  let selection = await select(keys);
+  if (selection.candidates.length === 0 && (!selection.reason || selection.reason === "unknown_key")) {
+    // A cached key set may predate a rotation. Revalidate once before calling the key unknown.
+    const fresh = await loadJwks(iss, fetchImpl, jwksCache, true, pinnedJwks);
+    if (fresh) {
+      keys = fresh;
+      selection = await select(fresh);
+    }
+  }
+  const { candidates } = selection;
+  if (candidates.length === 0) return { ok: false, reason: selection.reason ?? "unknown_key" };
 
-  const signature = fromB64url(parts[2]);
+  if (pq) {
+    const failure = matchPqSignature(parts, header.alg, candidates);
+    if (failure) return { ok: false, reason: failure };
+    if (typ === AGENT_TOKEN_TYP && !validPqAgentTokenIdentity(claims, header.alg)) {
+      return { ok: false, reason: "claims" };
+    }
+    return { ok: true, claims };
+  }
+
+  const signature = edSignature ?? decodeEd25519Signature(parts[2]);
+  if (!signature) return { ok: false, reason: "malformed" };
   const signed = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
   for (const key of candidates) {
-    try {
-      if (ed25519.verify(signature, signed, fromB64url(key.x))) return { ok: true, claims };
-    } catch {
-      // A malformed JWK entry must not abort verification against the others.
+    if (!verifyEd25519WithCanonicalPublicKey(signature, signed, key.x)) continue;
+    if (!needsArchive) {
+      const archive = await authenticatedCutover(iss, keys, options);
+      if (!archive.ok) return archive;
+      const { cutover } = archive;
+      if (cutover !== undefined && acceptCompactSignature(header, claims, version, { cutover }) === "legacy_after_cutover") {
+        return { ok: false, reason: "legacy_after_cutover" };
+      }
     }
+    if (needsArchive) {
+      if (typ === RECEIPT_TYP && !validReceiptClaims(claims)) return { ok: false, reason: "claims" };
+      if (!await verifyArchivedReceipt(token, claims, header.kid, keys, options)) return { ok: false, reason };
+    }
+    return { ok: true, claims };
   }
   return { ok: false, reason: "bad_signature" };
 }
 
 export async function verifyReceipt(jws, options) {
-  const result = await verifySigned(jws, RECEIPT_TYP, options);
-  if (result.ok && result.claims.ver === 4 && !validGatewayEndingClaims(result.claims)) {
-    return { ok: false, reason: "claims" };
-  }
-  if (result.ok && ((result.claims.ver === DOOR_ACT_RECEIPT_VERSION && !validDoorActClaims(result.claims)) ||
-    (result.claims.ver !== DOOR_ACT_RECEIPT_VERSION && result.claims.auth?.kind === "door_act"))) return {ok:false,reason:"claims"};
-  return result;
+  const trust = options.checkpoint === false ? options : { ...options, jwksCache: options.jwksCache ?? new Map() };
+  const result = await verifySigned(jws, RECEIPT_TYP, trust);
+  if (!result.ok) return result;
+  if (!validReceiptClaims(result.claims)) return { ok: false, reason: "claims" };
+  if (result.claims.ver !== 6) return options.requirePostQuantum ? { ...result, finality: "pq_final" } : result;
+  if (options.checkpoint === false) return result;
+  if (!isCheckpointReceiptId(result.claims.jti)) return { ...result, finality: "unverified" };
+  return { ...result, finality: await receiptCheckpointFinality(jws, result.claims, trust) };
 }
 
-// v4 changes WHO acted. Reject contradictory identity evidence even when signed.
-// Keep in sync with sdk/verify.ts.
-function validGatewayEndingClaims(c) {
-  const auth = c.auth;
-  const end = c.end;
-  return c.sub === "gateway" &&
-    !["vjti", "act", "passportId", "visaJti", "agentAccessKeyId", "credentialUseId"].some((key) => key in c) &&
-    !!auth && typeof auth === "object" && !Array.isArray(auth) && auth.kind === "gateway_ending" &&
-    !["act", "kid", "use", "dlg", "dep", "ch", "prf"].some((key) => key in auth) &&
-    !!end && !Array.isArray(end) &&
-    typeof end.thg === "string" && end.thg.length > 0 &&
-    typeof end.knd === "string" && end.knd.length > 0 &&
-    ["kill_switch", "session", "service", "mission_end", "budget_pause"].includes(end.trg) &&
-    Number.isSafeInteger(end.sat) && end.sat >= 0;
+/** Verify the signature and issuer of a CRL. The door applies freshness and revocation policy. */
+export function verifyRevocationList(jws, options) {
+  return verifySigned(jws, "passcontrol-crl+jws", options, CRL_VERSION, true);
+}
+
+/** Verify the issuer signature of a mandate credential. A door must still evaluate the act. */
+export function verifyMandateCredential(credential, options) {
+  if (typeof credential !== "string" || credential.length > DOOR_TOKEN_MAX_CHARS ||
+      !credential.endsWith("~") || credential.indexOf("~") !== credential.length - 1) {
+    return Promise.resolve({ ok: false, reason: "malformed" });
+  }
+  return verifySigned(credential.slice(0, -1), MANDATE_CREDENTIAL_TYP, options, MANDATE_VERSION, true);
+}
+
+export async function evaluateMandateCredential(credential, options) {
+  const context = prepareMandateEvaluation(options);
+  if (!context) return { ok: false, reason: "invalid_options" };
+  const verified = await verifyMandateCredential(credential, options);
+  return verified.ok ? evaluateMandateClaims(verified.claims, options, context) : verified;
 }
 
 /** Plain identity wording for the owner-stop receipt, not an agent credential. */
@@ -160,10 +246,7 @@ export function describeGatewayEnding(ending) {
  * receipt in the window, which the holder of a statement does not have.
  */
 export function verifyStatement(jws, options) {
-  return verifySigned(jws, STATEMENT_TYP, options, {
-    claim: "v",
-    max: STATEMENT_SUPPORTED_VER,
-  });
+  return verifySigned(jws, STATEMENT_TYP, options, STATEMENT_VERSION);
 }
 
 /**
@@ -208,7 +291,7 @@ export async function verifyAgentToken(token, options) {
   const { audience, now = () => Date.now() } = options;
   if (!audience) return { ok: false, reason: "wrong_audience" };
 
-  const result = await verifySigned(token, AGENT_TOKEN_TYP, options);
+  const result = await verifySigned(token, AGENT_TOKEN_TYP, options, AGENT_TOKEN_VERSION);
   if (!result.ok) return result;
 
   if (result.claims.aud !== audience) return { ok: false, reason: "wrong_audience" };
@@ -338,7 +421,7 @@ function journalIds(journal, session) {
  * never fail the session.
  */
 export async function verifySession(input, options) {
-  const jwksCache = new Map();
+  const jwksCache = options.jwksCache ?? new Map();
   const opts = { ...options, jwksCache };
   const result = {
     ok: false,
@@ -350,14 +433,15 @@ export async function verifySession(input, options) {
     otherSessions: 0,
   };
 
-  const sealed = await verifySigned(input?.seal, SESSION_TYP, opts, { claim: "v", max: SESSION_SUPPORTED_VER });
+  const sealed = await verifySigned(input?.seal, SESSION_TYP, opts, SESSION_VERSION);
   if (!sealed.ok) return { ...result, reason: sealed.reason };
   const claims = sealed.claims;
   result.claims = claims;
   result.checks.signature = true;
 
   const bundle = Array.isArray(input?.bundle) && input.bundle.every((j) => typeof j === "string") ? input.bundle : null;
-  if (!bundle) {
+  const pqHeader = claims.v === SESSION_VERSION.max ? decodePqArtifact(input.seal.split("."))?.header : undefined;
+  if (!bundle || (pqHeader && bundle.length > pqSessionReceiptLimit(pqHeader.alg))) {
     return { ...result, reason: "malformed_bundle", checks: { ...result.checks, bundle: false } };
   }
 
@@ -376,7 +460,7 @@ export async function verifySession(input, options) {
   const seen = new Set();
   for (let index = 0; index < bundle.length; index++) {
     const id = orNull(decoded[index]?.jti);
-    const verified = await verifyReceipt(bundle[index], opts);
+    const verified = await verifyReceipt(bundle[index], { ...opts, checkpoint: false });
     let reason = verified.ok ? null : verified.reason;
     if (verified.ok) {
       const c = verified.claims;
@@ -419,14 +503,19 @@ export async function verifySession(input, options) {
 
 /** Human-readable one-liners. Kept here so the CLI and its tests agree on wording. */
 export const FAILURE_REASONS = {
-  claims: "the receipt carries missing or conflicting gateway ending claims",
-  malformed: "not a compact JWS",
+  claims: "the receipt carries missing or conflicting claims",
+  root_not_pinned: "the issuer has no trusted post-quantum root pin",
+  archive_proof_required: "the Ed25519 signature requires archive inclusion proof",
+  archive_unavailable: "the archive cutover could not be authenticated",
+  lattice_signatures_refused: "lattice signatures are refused during the lattice signature emergency",
+  legacy_after_cutover: "the artifact uses Ed25519 after cutover",
+  malformed: "malformed artifact or invalid version and signature algorithm pairing",
   bad_signature: "signature does not verify against the issuer's published key",
   wrong_type: "this artifact is a different type than the one you asked to verify",
   untrusted_issuer: "the issuer in the artifact is not the one you named",
   unknown_key: "the issuer does not publish the key this was signed with",
   jwks_unreachable: "could not fetch the issuer's key set",
-  unsupported_version: "signed by a newer PassControl than this CLI understands",
+  unsupported_version: `unsupported version, upgrade PassControl (${UPGRADE_DOCS})`,
   wrong_audience: "minted for a different audience",
   expired: "expired",
   malformed_bundle: "the bundle is not a list of receipts",

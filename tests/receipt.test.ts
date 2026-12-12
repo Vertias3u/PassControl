@@ -157,8 +157,8 @@ describe("receipt claims", () => {
 });
 
 describe("signing a receipt", () => {
-  it("produces a JWS that verifies against the instance public key", () => {
-    const jws = signReceipt(INPUT)!;
+  it("produces a JWS that verifies against the instance public key", async () => {
+    const jws = (await signReceipt(INPUT))!;
     const signer = loadInstanceSigner()!;
     const verified = verifyCompactJws(jws, signer.publicKey, { typ: RECEIPT_TYP });
 
@@ -167,14 +167,14 @@ describe("signing a receipt", () => {
     expect(verified!.header.kid).toBe(signer.kid);
   });
 
-  it("is typed as a receipt and does not verify as an agent token", () => {
-    const jws = signReceipt(INPUT)!;
+  it("is typed as a receipt and does not verify as an agent token", async () => {
+    const jws = (await signReceipt(INPUT))!;
     const signer = loadInstanceSigner()!;
     expect(verifyCompactJws(jws, signer.publicKey, { typ: AGENT_TOKEN_TYP })).toBeNull();
   });
 
-  it("detects any alteration of the usage or cost claims", () => {
-    const jws = signReceipt(INPUT)!;
+  it("detects any alteration of the usage or cost claims", async () => {
+    const jws = (await signReceipt(INPUT))!;
     const signer = loadInstanceSigner()!;
     const [header, , signature] = jws.split(".");
     const tampered = buildReceiptClaims({ ...INPUT, costMicrocents: 1 });
@@ -183,22 +183,22 @@ describe("signing a receipt", () => {
     expect(verifyCompactJws(`${header}.${forged}.${signature}`, signer.publicKey)).toBeNull();
   });
 
-  it("returns null rather than signing when no instance key is configured", () => {
+  it("returns null rather than signing when no instance key is configured", async () => {
     delete process.env.INSTANCE_SIGNING_KEY;
-    expect(signReceipt(INPUT)).toBeNull();
+    expect(await signReceipt(INPUT)).toBeNull();
   });
 
-  it("returns null rather than signing when no issuer is configured", () => {
+  it("returns null rather than signing when no issuer is configured", async () => {
     delete process.env.PASSCONTROL_ISSUER;
-    expect(signReceipt(INPUT)).toBeNull();
+    expect(await signReceipt(INPUT)).toBeNull();
   });
 
   // signReceipt is called inline while building the writeLog argument inside
   // reconcile(). A throw there destroys the whole tasks array — the budget is
   // never reconciled and the audit row is never written. It must swallow.
-  it("never throws, whatever the input", () => {
+  it("never throws, whatever the input", async () => {
     const hostile = { ...INPUT, rawBody: undefined, use: null } as never;
-    expect(() => signReceipt(hostile)).not.toThrow();
+    expect(await signReceipt(hostile)).toEqual(expect.any(String));
   });
 
   it("never throws when the signing primitive itself fails", async () => {
@@ -211,7 +211,7 @@ describe("signing a receipt", () => {
     }));
     const { signReceipt: fragile } = await import("@/lib/receipt");
     expect(() => fragile(INPUT)).not.toThrow();
-    expect(fragile(INPUT)).toBeNull();
+    expect(await fragile(INPUT)).toBeNull();
     vi.doUnmock("@/lib/crypto/jws");
     vi.resetModules();
   });
@@ -275,8 +275,8 @@ describe("an unpriced call says so", () => {
     expect(unpriced.ver).toBe(priced.ver);
   });
 
-  it("signs and verifies with the extra claim present, and the claim is covered", () => {
-    const jws = signReceipt({ ...INPUT, costMicrocents: 0, unpriced: true })!;
+  it("signs and verifies with the extra claim present, and the claim is covered", async () => {
+    const jws = (await signReceipt({ ...INPUT, costMicrocents: 0, unpriced: true }))!;
     const signer = loadInstanceSigner()!;
     const verified = verifyCompactJws(jws, signer.publicKey, { typ: RECEIPT_TYP });
 
@@ -289,4 +289,12 @@ describe("an unpriced call says so", () => {
     const forged = bytesToBase64url(utf8ToBytes(JSON.stringify(stripped)));
     expect(verifyCompactJws(`${header}.${forged}.${signature}`, signer.publicKey)).toBeNull();
   });
+});
+
+it("leaves a receipt unsigned if emergency signing has no certified seed", async () => {
+  vi.stubEnv("LATTICE_SIGNATURES", "refuse");
+  vi.stubEnv("INSTANCE_PQ_EMERGENCY_SIGNING_KEY", undefined);
+  try {
+    expect(await signReceipt(INPUT)).toBeNull();
+  } finally { vi.unstubAllEnvs(); }
 });

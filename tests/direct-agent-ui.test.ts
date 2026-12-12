@@ -67,7 +67,7 @@ describe("Direct Agent browser on-ramp", () => {
   });
 
   it("defaults the key-import on-ramp to a Direct Agent Key and keeps Passport as the explicit alternative", () => {
-    const onramp = read("components/KeyImportOnramp.tsx");
+    const onramp = read("components/ProviderKeyOnramp.tsx");
     expect(onramp).toMatch(/useState<WorkerCredential>\("direct"\)/);
     expect(onramp).toMatch(/completeKeyImportDirect\(/);
     expect(onramp).toMatch(/completeKeyImport\(\{/);
@@ -86,7 +86,7 @@ describe("Provider-key import reveal-once handoff", () => {
   });
 
   it("refreshes the fleet only after the private passport is acknowledged", () => {
-    const ui = read("components/KeyImportOnramp.tsx");
+    const ui = read("components/ProviderKeyOnramp.tsx");
     const store = read("components/PassportStoreAndConnect.tsx");
     expect(ui).toMatch(/useRouter/);
     expect(ui).toMatch(/const acknowledgeStored = \(\) =>/);
@@ -138,10 +138,10 @@ describe("Direct Agent Key management", () => {
       actions.indexOf("export async function updateAgent", actions.indexOf("export async function attachAgentPassport"))
     );
     expect(upgrade).toMatch(/attachAgentPassport/);
-    expect(upgrade).toMatch(/randomPrivateKey/);
+    expect(upgrade).toMatch(/generatePassport\(\)/);
     expect(upgrade).toMatch(/Shown once/i);
     expect(upgrade).toMatch(/Existing Direct Agent Keys keep working until revoked/i);
-    expect(upgrade).toMatch(/preventClose=\{Boolean\(secret && !stored\)\}/);
+    expect(upgrade).toMatch(/preventClose=\{busy \|\| Boolean\(secret && !stored\)\}/);
     expect(actionBody).not.toMatch(/revalidatePath/);
   });
 

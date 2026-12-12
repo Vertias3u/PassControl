@@ -20,7 +20,7 @@ vi.mock("@/lib/supabase/client", () => ({
     removeChannel() {},
   }),
 }));
-vi.mock("@/components/KeyImportOnramp", () => ({ KeyImportOnramp: () => null }));
+vi.mock("@/components/ProviderKeyOnramp", () => ({ ProviderKeyOnramp: () => null }));
 vi.mock("@/components/PassportIssuanceModal", () => ({ PassportIssuanceModal: () => null }));
 vi.mock("@/components/DirectAgentConnect", () => ({ DirectAgentConnect: () => null }));
 
@@ -40,7 +40,7 @@ const log = (status: string) => ({
   created_at: "2026-08-20T10:00:00.000Z",
 });
 
-const html = (initialLogs: ReturnType<typeof log>[], overrides: Partial<ComponentProps<typeof FirstCallActivation>> = {}) =>
+const html = (initialLogs: ComponentProps<typeof FirstCallActivation>["initialLogs"], overrides: Partial<ComponentProps<typeof FirstCallActivation>> = {}) =>
   renderToStaticMarkup(
     <FirstCallActivation
       userId="u1"
@@ -59,6 +59,16 @@ const steps = (markup: string) =>
   (markup.match(/<li data-state="([a-z]+)"/g) ?? []).map((li) => li.split('"')[1]);
 
 describe("first-call stepper markup", () => {
+  it("gives subscription users a path beside the API-key checklist", () => {
+    const out = html([], { providerConfigured: false, agents: [] });
+    expect(out).toContain("no provider key is needed");
+    expect(out).toContain("passcontrol configure claude-code --subscription --write");
+    expect(out).toContain("passcontrol sidecar");
+    expect(out).toContain("Reported by Claude Code");
+    expect(out).toContain("this checklist tracks API-key calls");
+    expect(out).toContain('href="https://github.com/Vertias3u/PassControl/blob/main/docs/integrations/claude-code.md#on-a-claude-pro-or-max-subscription"');
+  });
+
   it("shows four steps, ending on proving a refusal", () => {
     const out = html([]);
     expect(out).toContain("Prove a refusal");
@@ -183,11 +193,35 @@ describe("first-call completion count", () => {
     expect(out).toContain(`data-stage="${stage}"`);
     expect(out).toContain(`${count} of 4 done`);
     expect(steps(out).filter((state) => state === "complete")).toHaveLength(count);
-    expect(out.indexOf(`${count} of 4 done`)).toBeLessThan(out.indexOf('<ol'));
+    expect(out.indexOf(`${count} of 4 done`)).toBeLessThan(out.indexOf('<ol class="pc-first-call__steps"'));
   });
 
   it("hides the count with a dismissed guide or unreadable call history", () => {
     expect(html([], { initiallyHidden: true })).toBe("");
     expect(html([], { logsAvailable: false })).toBe("");
+  });
+});
+
+describe("the keyless entrance", () => {
+  it("puts the demo before provider import, with install, login and separate progress", () => {
+    const out = html([], { providerConfigured: false, agents: [] });
+    expect(out.indexOf("Run a keyless test")).toBeGreaterThan(-1);
+    expect(out.indexOf("Run a keyless test")).toBeLessThan(out.indexOf("Provider key"));
+    expect(out).toContain("npm install -g passcontrol");
+    expect(out).toContain("<code>passcontrol login</code>");
+    expect(out).toContain("Approve the device");
+    expect(out).toContain("Demo call");
+    expect(out).toContain("no model and no provider");
+    expect(out).toContain("receipt verified");
+    expect(out).toContain("Real-provider setup");
+    expect(out).toContain("0 of 4 done");
+    expect(out).toContain('data-activation-state="provider"');
+  });
+  it("reports a stored demo receipt without claiming the dashboard verified it", () => {
+    const demo = { ...log("ok"), provider: "demo", model: "demo-1", receipt: "signed.receipt" };
+    const out = html([demo], { providerConfigured: false });
+    expect(out).toContain("Demo receipt stored");
+    expect(out).toContain("0 of 4 done");
+    expect(out).toContain('data-activation-state="provider"');
   });
 });

@@ -130,6 +130,7 @@
 // response). Thinking that does NOT contain the key is never altered, so its signature
 // stays valid: a held event is released as the exact bytes that arrived.
 
+import { suffixStart } from "@/cli/text-suffix.mjs";
 import { LOCAL_NO_KEY } from "@/lib/providers";
 import { STREAM_TEXT_KEYS } from "@/lib/stream-text-keys";
 
@@ -720,7 +721,7 @@ function joinedTextStage(needles: readonly string[], onMasked: () => void, ndjso
     let written = false;
     // Preserve comments, event/id/retry fields and the dispatching blank line.
     // Only matched events are reserialized; ordinary events retain every byte.
-    if (ndjson) return json + (line.raw.match(/[\r\n]+$/)?.[0] ?? "");
+    if (ndjson) return json + line.raw.slice(suffixStart(line.raw, "\r\n"));
     return line.raw.replace(/(^|(?<=[\r\n]))data:[^\r\n]*(?:\r\n|\r|\n|$)/g, (raw) => {
       if (written) return "";
       written = true;
@@ -798,7 +799,7 @@ function joinedTextStage(needles: readonly string[], onMasked: () => void, ndjso
       bypassEvent = true;
       return out;
     }
-    let data = raw.slice(DATA.length).replace(/[\r\n]+$/, "");
+    let data = raw.slice(DATA.length, suffixStart(raw, "\r\n"));
     if (data.startsWith(" ")) data = data.slice(1);
     eventData.push(data);
     return "";

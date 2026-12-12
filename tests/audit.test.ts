@@ -167,10 +167,11 @@ describe("buildAuditRecord — admin-action audit row", () => {
     expect(String(rec.metadata.note).length).toBe(withNewlines.length);
   });
 
-  it("covers exactly the privileged mutations", () => {
+  it("covers exactly the privileged mutations and proved authentication refusals", () => {
     expect([...AUDIT_ACTIONS].sort()).toEqual(
       [
         "agent.create",
+        "agent.authentication_refused",
         "agent.direct_key.create",
         "agent.direct_key.revoke",
         "agent.update",
@@ -191,11 +192,14 @@ describe("buildAuditRecord — admin-action audit row", () => {
         // A worker's delegation revoked, one or all (Bet D).
         "agent.delegation_revoke",
         "agent.revoke",
+        "agent.pass_revoke",
+        "agent.pass_login",
         // A new agent created without the default daily limit, by choice (F1).
         "agent.spending_limit_removed",
         // Idea 11: approving a mission turns a draft into authority; widening is the
         // owner's alone; narrowing and revocation take authority away and are recorded
         // so the trail shows WHO ended a job early; an approval key decides who can approve.
+        "mission.draft",
         "mission.approve",
         "mission.narrow",
         "mission.widen",

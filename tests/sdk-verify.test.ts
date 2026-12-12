@@ -49,7 +49,7 @@ beforeEach(() => {
 
 describe("verifying a genuine receipt", () => {
   it("accepts one the gateway actually signed", async () => {
-    const result = await verifyReceipt(signReceipt(INPUT)!, opts());
+    const result = await verifyReceipt((await signReceipt(INPUT))!, opts());
 
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -61,7 +61,7 @@ describe("verifying a genuine receipt", () => {
 
   it("surfaces passport proof-per-request as signed authentication evidence", async () => {
     const result = await verifyReceipt(
-      signReceipt({ ...INPUT, authMethod: "passport_proof_per_request" })!,
+      (await signReceipt({ ...INPUT, authMethod: "passport_proof_per_request" }))!,
       opts()
     );
 
@@ -73,7 +73,7 @@ describe("verifying a genuine receipt", () => {
   });
 
   it("still verifies historical passport receipts with no authentication block", async () => {
-    const result = await verifyReceipt(signReceipt(INPUT)!, opts());
+    const result = await verifyReceipt((await signReceipt(INPUT))!, opts());
 
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.claims.auth).toBeUndefined();
@@ -82,7 +82,7 @@ describe("verifying a genuine receipt", () => {
   it("fetches the key set from the issuer named in the token", async () => {
     let requested = "";
     await verifyReceipt(
-      signReceipt(INPUT)!,
+      (await signReceipt(INPUT))!,
       opts({
         fetch: async (url: string) => {
           requested = String(url);
@@ -100,7 +100,7 @@ describe("verifying a genuine receipt", () => {
       calls++;
       return { ok: true, status: 200, json: async () => ({ keys: [JWK] }) };
     };
-    const jws = signReceipt(INPUT)!;
+    const jws = (await signReceipt(INPUT))!;
     await verifyReceipt(jws, opts({ fetch: fetchImpl, jwksCache }));
     await verifyReceipt(jws, opts({ fetch: fetchImpl, jwksCache }));
     expect(calls).toBe(1);
@@ -135,20 +135,20 @@ describe("algorithm confusion", () => {
 
     const result = await verifyReceipt(`${header}.${payload}.${bytesToBase64url(mac)}`, opts());
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.reason).toBe("bad_signature");
+    if (!result.ok) expect(result.reason).toBe("malformed");
   });
 });
 
 describe("issuer trust", () => {
   it("rejects a validly signed receipt from an issuer that is not trusted", async () => {
-    const result = await verifyReceipt(signReceipt(INPUT)!, opts({ trustedIssuers: ["https://other.example.com"] }));
+    const result = await verifyReceipt((await signReceipt(INPUT))!, opts({ trustedIssuers: ["https://other.example.com"] }));
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("untrusted_issuer");
   });
 
   it("never trusts an empty issuer list", async () => {
-    const result = await verifyReceipt(signReceipt(INPUT)!, opts({ trustedIssuers: [] }));
+    const result = await verifyReceipt((await signReceipt(INPUT))!, opts({ trustedIssuers: [] }));
     expect(result.ok).toBe(false);
   });
 
@@ -170,7 +170,7 @@ describe("issuer trust", () => {
 
 describe("tampering and transport", () => {
   it("rejects a receipt whose cost was altered after signing", async () => {
-    const [header, payload, signature] = signReceipt(INPUT)!.split(".");
+    const [header, payload, signature] = (await signReceipt(INPUT))!.split(".");
     const claims = JSON.parse(new TextDecoder().decode(Buffer.from(payload!, "base64url")));
     const forged = bytesToBase64url(utf8ToBytes(JSON.stringify({ ...claims, cost: 1 })));
 
@@ -180,13 +180,13 @@ describe("tampering and transport", () => {
 
   it("rejects a receipt signed by a key the issuer does not publish", async () => {
     const strangerJwk = publicJwk(ed25519.getPublicKey(new Uint8Array(32).fill(9)));
-    const result = await verifyReceipt(signReceipt(INPUT)!, opts({ fetch: jwksFetch([strangerJwk]) }));
+    const result = await verifyReceipt((await signReceipt(INPUT))!, opts({ fetch: jwksFetch([strangerJwk]) }));
 
     expect(result.ok).toBe(false);
   });
 
   it("reports an unreachable JWKS distinctly from a bad signature", async () => {
-    const result = await verifyReceipt(signReceipt(INPUT)!, opts({ fetch: jwksFetch([], { ok: false }) }));
+    const result = await verifyReceipt((await signReceipt(INPUT))!, opts({ fetch: jwksFetch([], { ok: false }) }));
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("jwks_unreachable");
@@ -198,7 +198,7 @@ describe("tampering and transport", () => {
   });
 
   it("rejects an agent token presented as a receipt", async () => {
-    const [, payload, signature] = signReceipt(INPUT)!.split(".");
+    const [, payload, signature] = (await signReceipt(INPUT))!.split(".");
     const header = bytesToBase64url(
       utf8ToBytes(JSON.stringify({ alg: "EdDSA", typ: "passcontrol-agent+jwt", kid: JWK.kid }))
     );
@@ -214,7 +214,7 @@ describe("forward compatibility", () => {
   // must keep working — that is the whole reason receipts are versioned
   // additively rather than with the visa's strict equality check.
   it("accepts a receipt carrying a claim this verifier has never heard of", async () => {
-    const jws = signReceipt({ ...INPUT, owner: { kind: "domain", sub: "acme.com", tier: "domain", vat: null } })!;
+    const jws = (await signReceipt({ ...INPUT, owner: { kind: "domain", sub: "acme.com", tier: "domain", vat: null } }))!;
     const result = await verifyReceipt(jws, opts());
 
     expect(result.ok).toBe(true);
@@ -222,7 +222,7 @@ describe("forward compatibility", () => {
   });
 
   it("refuses an artifact from a future version it cannot fully interpret", async () => {
-    const [, , signature] = signReceipt(INPUT)!.split(".");
+    const [, , signature] = (await signReceipt(INPUT))!.split(".");
     const header = bytesToBase64url(
       utf8ToBytes(JSON.stringify({ alg: "EdDSA", typ: "passcontrol-receipt+jwt", kid: JWK.kid }))
     );
@@ -243,7 +243,7 @@ describe("a receipt from a failover chain", () => {
   };
 
   it("verifies, and hands the chain claims through", async () => {
-    const result = await verifyReceipt(signReceipt(CHAINED)!, opts());
+    const result = await verifyReceipt((await signReceipt(CHAINED))!, opts());
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.claims.prev).toBe(INPUT.receiptId);
@@ -256,7 +256,7 @@ describe("a receipt from a failover chain", () => {
   // two optional claims would invalidate every existing verifier for a feature
   // none of them need to understand.
   it("does not bump the version, so older verifiers still accept it", async () => {
-    const result = await verifyReceipt(signReceipt(CHAINED)!, opts());
+    const result = await verifyReceipt((await signReceipt(CHAINED))!, opts());
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.claims.ver).toBe(1);
   });
@@ -265,8 +265,8 @@ describe("a receipt from a failover chain", () => {
     // Both attempts digest the bytes the CLIENT sent, which do not change. That
     // is exactly why the link has to be explicit: matching two receipts by a
     // shared digest would be a guess, `prev` is a statement.
-    const first = await verifyReceipt(signReceipt(INPUT)!, opts());
-    const second = await verifyReceipt(signReceipt(CHAINED)!, opts());
+    const first = await verifyReceipt((await signReceipt(INPUT))!, opts());
+    const second = await verifyReceipt((await signReceipt(CHAINED))!, opts());
     expect(first.ok && second.ok).toBe(true);
     if (first.ok && second.ok) {
       expect(second.claims.req).toEqual(first.claims.req);
@@ -275,7 +275,7 @@ describe("a receipt from a failover chain", () => {
   });
 
   it("omits both claims on a call that never failed over", async () => {
-    const result = await verifyReceipt(signReceipt(INPUT)!, opts());
+    const result = await verifyReceipt((await signReceipt(INPUT))!, opts());
     expect(result.ok).toBe(true);
     if (result.ok) {
       // Absent, not null: presence alone must mean "this attempt followed

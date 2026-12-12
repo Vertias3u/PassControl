@@ -391,7 +391,7 @@ describe("server-side provider model probe", () => {
       models: ["claude-a"],
     });
 
-    // A server revalidation remounts KeyImportOnramp before it can commit the
+    // A server revalidation remounts ProviderKeyOnramp before it can commit the
     // locally generated private key to React state. Refresh belongs after the
     // operator acknowledges storing the reveal-once setup snippet.
     expect(mocks.revalidatePath).not.toHaveBeenCalled();

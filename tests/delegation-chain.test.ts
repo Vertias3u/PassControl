@@ -4,6 +4,8 @@
 // by refusing for the wrong one.
 import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
+import { checkDelegationChain } from "@/cli/delegation.mjs";
+import { signatureSpellings } from "./helpers/ed25519-encoding";
 import { sha256 } from "@noble/hashes/sha256";
 import {
   DELEGATION_TYP,
@@ -229,4 +231,19 @@ describe("verifyDelegationChain: ledger ids", () => {
     const l1 = sign(root.priv, link1());
     expect(reason(verify([l1, sign(worker.priv, link2(l1, { jti: jti(1) }))]))).toBe("malformed");
   });
+});
+
+it.each(signatureSpellings)("matches CLI rejection of a delegation signature with %s", (_, encode) => {
+  const [header, payload, signature] = sign(root.priv, link1()).split(".");
+  const chain = [`${header}.${payload}.${encode(signature!)}`];
+  expect(checkDelegationChain({ chain, rootPassportId: root.id, audience: AUD, nowSeconds: NOW }))
+    .toMatchObject({ ok: false, reason: "malformed" });
+  expect(verify(chain)).toEqual({ ok: false, reason: "malformed" });
+});
+
+it("matches CLI rejection of a delegation subject key that is a non-point", () => {
+  const chain = [sign(root.priv, link1({ sub: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }))];
+  expect(checkDelegationChain({ chain, rootPassportId: root.id, audience: AUD, nowSeconds: NOW }))
+    .toMatchObject({ ok: false, reason: "malformed" });
+  expect(verify(chain)).toEqual({ ok: false, reason: "malformed" });
 });

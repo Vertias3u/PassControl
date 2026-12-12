@@ -27,3 +27,5 @@ export type MissionDb = { from: (table: string) => unknown };
 export async function readActiveMissionForAgent(..._args: unknown[]): Promise<MissionRead> { return { kind: "none" }; }
 export async function readMissionById(..._args: unknown[]): Promise<MissionRead> { return { kind: "none" }; }
 export function missionInForce(_record: MissionRecord, _nowS: number): boolean { return false; }
+export function isMandateOnly(_record: MissionRecord): boolean { return false; }
+export function effectiveMissionStatus(row: { status: unknown; document: unknown }, _nowMs?: number): string { return String(row.status); }

@@ -6,6 +6,42 @@
 // queue below but is not "something needs you", or the title teaches people to
 // ignore it. A source that could not be read is never reported as quiet.
 import { attentionItemTone, type FleetAttentionItem } from "@/lib/dashboard-attention";
+import { effectivePassportStatus } from "@/lib/passport-validity";
+
+export interface FleetAgentCount {
+  /** Agents that can work right now: stored active and, for a passport, not past its deadline. */
+  active: number;
+  /** Every agent that is not revoked: active, suspended, expired. Revoked ones never come back. */
+  total: number;
+  revoked: number;
+}
+
+/**
+ * The home page's agent census. Counted with the same rule the public pages use
+ * (lib/passport-validity.ts), not the stored status alone: an expired passport
+ * keeps `status = 'active'` in the row, the gateway refuses it, and counting it
+ * active contradicted this page's own "Passport expired" alert (owner, 2026-12-01).
+ * The deadline is applied to passport agents only: `agents.expires_at` is the
+ * passport's, and the Direct Agent Key path never reads it.
+ */
+export function countFleetAgents(
+  agents: readonly { status?: unknown; passport_pubkey?: string | null; expires_at?: string | null }[],
+  now: number = Date.now(),
+): FleetAgentCount {
+  let active = 0;
+  let revoked = 0;
+  for (const agent of agents) {
+    if (agent.status === "revoked") {
+      revoked += 1;
+      continue;
+    }
+    const state = agent.passport_pubkey
+      ? effectivePassportStatus({ status: agent.status, expiresAt: agent.expires_at ?? null }, now)
+      : agent.status;
+    if (state === "active") active += 1;
+  }
+  return { active, total: agents.length - revoked, revoked };
+}
 
 export interface HomeHeadlineInput {
   /** The raw stop flags; null when unreadable. */
@@ -48,7 +84,9 @@ export interface HomeStatusLineInput {
   /** Count of agents with warning or danger attention items (excluding housekeeping). */
   urgentAgents: number;
   activeAgents: number;
+  /** Agents that are not revoked. */
   totalAgents: number;
+  revokedAgents?: number;
   agentsAvailable: boolean;
   logsAvailable: boolean;
 }
@@ -95,7 +133,9 @@ export function homeStatusLine(input: HomeStatusLineInput): string {
   }
 
   if (input.totalAgents === 0) {
-    return "No agents connected yet · kill switch disarmed · no approvals waiting.";
+    return input.revokedAgents
+      ? `No live agents (${input.revokedAgents} revoked) · kill switch disarmed · no approvals waiting.`
+      : "No agents connected yet · kill switch disarmed · no approvals waiting.";
   }
 
   return `${input.activeAgents} of ${input.totalAgents} agent${input.totalAgents === 1 ? "" : "s"} active · kill switch disarmed · no approvals waiting.`;

@@ -1,3 +1,4 @@
+import { pqPassport } from "./support/pq-fake-gateway.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,8 +31,7 @@ import { operatorEnv } from "../cli/config.mjs";
  * can never again be both widened and silent.
  */
 const CLI = fileURLToPath(new URL("../bin/passcontrol.mjs", import.meta.url));
-const PASSPORT_ID = "x".repeat(43);
-const PASSPORT_SECRET = "y".repeat(43);
+const { passportId: PASSPORT_ID, passportSecret: PASSPORT_SECRET } = pqPassport();
 
 /** Start the real CLI, capture its banner, and stop it. */
 function banner(args: string[], configLines: string[], port: number): Promise<string> {

@@ -11,6 +11,7 @@ export type SealContext = string & { readonly __sealContext: unique symbol };
 const context = (...parts: (string | number | null)[]) => JSON.stringify(["passcontrol-seal", ...parts]) as SealContext;
 
 export const sealContext = {
+  demoPass: (key: string, rootBinding: string) => context("demo-boarding-pass", 1, key, rootBinding),
   /** A provider key in the proxy's cache: this agent, this provider, this credential (or none). */
   providerKey: (agentId: string, provider: string, credentialId: string | null) =>
     context("provider-key-cache", 1, agentId, provider, credentialId),

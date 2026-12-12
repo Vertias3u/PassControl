@@ -13,7 +13,8 @@ stop control without copying provider secrets into every tool. Bring your own pr
 | [Cloud](#cloud) — free beta, open sign-up | You want a managed gateway without running a database or Docker | Your agents and provider account |
 | [Self-host](#self-host) — full working core | You want the gateway and provider credentials on infrastructure you control | Gateway, dashboard, Supabase Auth + Vault + database, and Redis |
 
-A **Passport** is an Ed25519 signing key used to obtain a short-lived visa. A **Direct
+A **Passport** is an SLH-DSA-SHA2-128s root key (`slh1.` ID) that certifies short-lived
+24-hour ML-DSA-44 boarding passes (`pass1.` ID) used to obtain work-visas. A **Direct
 Agent Key** is a lower-assurance bearer credential bound to one agent; its calls are
 not passport-signed. Both go through gateway controls.
 
@@ -25,8 +26,8 @@ independently audited**. Start with a non-critical provider key. Source-availabl
 ## Cloud
 
 [Create a free account](https://passcontrol.vertias.eu/signup). To look around first, try
-[the keyless browser demo](https://passcontrol.vertias.eu): it synthesizes output and
-does not call a billed provider.
+[the keyless browser sandbox](https://passcontrol.vertias.eu/hijack). The agent’s moves
+and replies are scripted; the server checks are real. No signup, no money moves.
 
 Once you have an account, install the CLI with Node/npm and sign in:
 
@@ -49,7 +50,7 @@ Direct Agent Key and concrete model into your client. The provider key stays in 
 
 Already stuck? See [self-host troubleshooting and operations](./docs/self-host.md).
 
-Use **Node 22+**, npm, Git, Docker and the Supabase CLI. The npm package contains the CLI
+Use **Node 26+**, npm, Git, Docker and the Supabase CLI. The npm package contains the CLI
 and compiled SDK; setup obtains the public application source and starts the local stack.
 
 ```sh
@@ -142,8 +143,8 @@ its scope and suitable budgets. Choose by what your client supports:
 
 Direct Agent Keys point the client at the PassControl gateway origin. Passport Sidecar clients
 point at loopback with a provider path (for example `http://127.0.0.1:8788/api/v1/anthropic`) and the sidecar forwards to the gateway.
-The sidecar adds per-request sender proof; the current SDK and MCP paths use bearer visas and are
-refused when sender proof is required.
+The sidecar, direct CLI `call`, MCP server, and TypeScript SDK all attach per-request
+sender proofs for post-quantum passports, so all of them work when sender proof is required.
 
 For a Passport bridge to Cloud or self-host, start this in one terminal:
 
@@ -192,10 +193,15 @@ import { verifyAgent } from "passcontrol/verify";
 
 const identity = await verifyAgent(tokenFromAuthorizationHeader, {
   audience: "https://your-service.example",
+  pinnedRoots: {
+    "https://passcontrol.vertias.eu": "PASTE_INSTANCE_ROOT_THUMBPRINT",
+  },
 });
 ```
 
-`verifyAgent` trusts `https://passcontrol.vertias.eu` unless you pass `trustedIssuers`. A valid
+`verifyAgent` trusts `https://passcontrol.vertias.eu` unless you pass `trustedIssuers`.
+Pin the issuer's root thumbprint in `pinnedRoots` to verify post-quantum tokens (or opt in
+to `trustOnFirstUse: true` if you accept learning the root from the issuer's anchor). A valid
 passport is **not permission**: your service still decides what that identity may do. Agents can
 also sign their HTTP requests with Web Bot Auth (`signAgentRequest`). Contract, Python example
 and limits: [the public identity API](./docs/public-api-v1.md).
@@ -209,8 +215,8 @@ Run **`passcontrol`** with no arguments in an interactive terminal to open the c
 browser: searchable grouped commands, recent actions, and configuration-aware options.
 Use `passcontrol --help` or explicit commands in scripts.
 
-The direct CLI call uses off/observe sender-proof mode; real provider calls need a stored
-key and matching scope. Key migration moves an existing file key to the OS store.
+The direct CLI `call` attaches per-request sender proofs for post-quantum passports; real
+provider calls need a stored key and matching scope. Key migration moves an existing file key to the OS store.
 
 ```sh
 passcontrol status
@@ -222,9 +228,21 @@ passcontrol logout
 ```
 
 The CLI supports macOS Keychain, Linux Secret Service (`secret-tool`), and Windows
-DPAPI-backed storage. File configuration may contain a storage marker instead of the
-Passport secret; explicit environment secrets take precedence. An unavailable OS store
-can use an existing file fallback with a warning. Custody shown by the gateway is
+DPAPI-backed storage. An OS-backed profile holds a marker instead of the secret.
+
+New Passport keys saved by login, agent create --write, dedicated tool profiles, or
+init with a new secret use the OS credential store first, with verified readback.
+If the store is unavailable, the CLI saves the key in the private configuration file
+and prints how to move it later: `passcontrol key migrate --to os`.
+Set `PASSCONTROL_KEY_STORAGE=file` to choose file storage for CI or containers.
+Set `PASSCONTROL_KEY_STRICT=1` to require OS storage: file keys, environment secret
+overrides, file fallback on read failure, and file writes on creation are refused.
+Strict mode takes precedence over the file opt-out. `passcontrol key status` shows
+whether strict mode is on. Existing file keys keep working with strict mode off;
+upgrading never migrates them silently. Explicit environment secrets still take
+precedence when strict mode is off.
+
+Custody shown by the gateway is
 **DECLARED evidence**, not proof of storage. The signer still reads key material into
 process memory; this is not a non-exportable hardware key.
 
@@ -235,7 +253,8 @@ one-time secret in shell history:
 passcontrol passport import --global --gateway https://YOUR-PASSCONTROL-HOST --id PUBLIC_PASSPORT_ID
 ```
 
-The CLI proves the 32-byte Ed25519 secret matches the public ID, stores it in macOS Keychain,
+The CLI proves the 48-byte SLH-DSA-SHA2-128s root seed (`pc_slh1_…`) matches the `slh1.`
+public ID, stores it in macOS Keychain,
 Linux Secret Service, or Windows DPAPI, verifies readback, and only then atomically updates the
 global profile. Replacement requires `--replace`. The public command contains no secret.
 
@@ -261,23 +280,27 @@ Passport private key ── signs challenge ──> short-lived visa ──> gat
                                               settlement + best-effort log/receipt
 ```
 
-A Passport private key never reaches Cloud or the gateway. It signs challenge bytes
-locally to mint a work-visa; the sidecar also signs request proofs. Visas are
-HS256 tokens, normally valid for five minutes (`VISA_TTL_SECONDS`: 300–900 seconds).
+A Passport root private key never reaches Cloud or the gateway. It uses an
+SLH-DSA-SHA2-128s root (`slh1.` ID, seed printed once as `pc_slh1_…`) to certify a
+24-hour ML-DSA-44 boarding pass (`pass1.` ID) that renews silently. The pass signs
+challenge bytes locally to mint a work-visa and signs per-request proofs when required.
+Ed25519 passports are retired (`426 passport_algorithm_retired`). Visas are HS256 tokens,
+normally valid for five minutes (`VISA_TTL_SECONDS`: 300–900 seconds).
 
 | Credential | What the client does | Boundary |
 |---|---|---|
 | **Direct Agent Key (DAK)** | Sends a named, reveal-once `pc_agent_…` bearer key | Bound to one agent; hash stored server-side, optional expiry, independently revocable. Works with static-key clients. Does not mint visas or authorize control-plane operations. |
-| **Passport** | Holds an Ed25519 keypair and signs challenges for visas | Proves possession at mint. Private key stays in the SDK runtime, CLI, sidecar, or MCP process. |
-| **Passport with required sender proof** | Sends a fresh signed proof with each visa-authenticated request | A stolen visa alone is insufficient. The proof binds method, gateway origin/path, time, nonce, and visa hash. |
+| **Passport** | Holds an SLH-DSA-SHA2-128s root that certifies 24-hour ML-DSA-44 boarding passes for challenges and visas | Proves possession at mint. Private key stays in the SDK runtime, CLI, sidecar, or MCP process. |
+| **Passport with required sender proof** | Sends a fresh pass-signed proof with each visa-authenticated request | A stolen visa alone is insufficient. The proof binds method, gateway origin/path, time, nonce, and visa hash. |
 | **Control key** | Sends `pc_…` to `/api/control/v1` | Manages the workspace; separate from either agent credential. Keep it out of agent integrations. |
 
 Passport sender-proof modes are **off**, **observe**, and **required**. Off ignores
 proofs; observe records what would pass without enforcing it; required rejects missing,
 invalid, stale, or replayed proofs. Only enforced success is recorded as
 `passport_proof_per_request`; observing a valid proof does not upgrade authentication.
-The sidecar supplies proofs; the direct CLI call, MCP chat, and TypeScript SDK
-do not attach them and cannot use required mode without an additional proof implementation.
+The sidecar, direct CLI `call`, MCP server, and TypeScript SDK all attach `X-PassControl-Proof`
+for post-quantum passports and work in required mode. Under `LATTICE_SIGNATURES=refuse`,
+sender proofs pause and receive `lattice_signatures_refused`.
 Proofs do **not** bind the request body or query string and do not attest hardware or
 key storage. See [authentication and lifecycle](./DOCUMENTATION.md#passport-lifecycle-and-sender-proof).
 
@@ -391,23 +414,33 @@ the provider credential. Upstream redirects are refused, never followed.
 
 ### Receipts, statements, and identity evidence
 
-Receipt versions distinguish passport calls (v1), Direct Agent Key calls (v2), delegated worker calls (v3), gateway endings on the owner's stop (v4, with no passport or agent key), and acts a website accepted under a Cloud mandate (v5). Older verifiers refuse versions newer than they know.
+Current **v6** receipts use a root-certified ML-DSA-44 instance key (or a certified
+SLH-DSA-SHA2-128s emergency key under `LATTICE_SIGNATURES=refuse`) and cover all five
+receipt kinds through `auth.kind`: `passport`, `direct_key`, `delegated`,
+`gateway_ending`, and `door_act`. Historical Ed25519 receipt versions remain verifiable:
+passport calls (v1), Direct Agent Key calls (v2), delegated worker calls (v3), gateway
+endings on the owner's stop (v4, with no passport or agent key), and acts a website
+accepted under a Cloud mandate (v5). Pass `--require-post-quantum` to require an
+archive-seal proof for Ed25519 receipts. Older verifiers refuse versions newer than they know.
 
 A signed call receipt records the issuer's decision, authentication method, reported
 usage/cost, and (when read) a digest of client request bytes. It does not include the
-provider response body. Verify it with an explicitly trusted issuer:
+provider response body. Verify it with an explicitly trusted issuer and pinned root thumbprint:
 
 ```bash
-passcontrol verify receipt "<jws>" --issuer https://your-gateway.example
+passcontrol verify receipt "<jws>" --issuer https://your-gateway.example \
+  --root-thumbprint "<root-thumbprint>"
 ```
 
-The public `/.well-known/jwks.json` publishes instance verification keys;
+Hourly SLH-DSA checkpoints commit to sealed v6 receipts so verifiers can report finality
+(`pq_final`, `pending`, or `unverified`). The public `/.well-known/jwks.json` publishes
+the instance root, certified operational and checkpoint keys, and retained historical keys;
 [the hosted receipt verifier](https://passcontrol.vertias.eu/verify/receipt) and
 `/verify/receipt` on your deployment check in the visitor's browser. A valid signature proves that key
 signed those bytes. It does not prove the issuer is honest, the provider billed that
 amount, or all calls were recorded. Logging/signing is best-effort; absent receipts
-prove nothing. Retain old public keys for historical verification when rotating the
-instance signer.
+prove nothing. Retain old public keys and certificates for historical verification when rotating the
+instance signer. See [receipt verification and key pinning](./docs/integrations/verify-receipts.md).
 
 **Cloud signed spend statements** commit to a fixed set of receipts using a Merkle root
 and link to a preceding statement. Inclusion proofs establish membership in that signed
@@ -429,9 +462,9 @@ of an already-dispatched stream.
 <details>
 <summary>Source setup, lifecycle, credential switching and portability</summary>
 
-The CLI package declares Node ≥18, but the full stack needs Node 22+: locked Supabase
-dependencies need ≥20 and Wrangler needs ≥22. Use `passcontrol setup --no-open` to
-suppress browser launch. From a source checkout, the equivalent development path is:
+Both the application and the published CLI package declare **Node 26+** (`package.json`
+sets `engines.node` to `>=26`, which the server uses for native ML-DSA and SLH-DSA). Use
+`passcontrol setup --no-open` to suppress browser launch. From a source checkout, the equivalent development path is:
 
 ```bash
 git clone https://github.com/Vertias3u/PassControl.git

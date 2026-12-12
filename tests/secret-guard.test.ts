@@ -28,6 +28,7 @@ import {
   type SecretKind,
 } from "@/lib/secret-guard";
 import { publiclyCommittedDemoValues } from "@/lib/demo/identity";
+import { expectLinearGrowth, expectWithinBudget } from "./support/secret-timing";
 
 const [DEMO_CONTROL_KEY, DEMO_PASSPORT_SECRET] = publiclyCommittedDemoValues();
 
@@ -198,69 +199,47 @@ describe("the stream detector (a streamed answer arrives in fragments)", () => {
 });
 
 describe("cost", () => {
-  it("scans a 4 MB prompt quickly (edge, attacker-controlled input)", () => {
-    const body = { messages: Array.from({ length: 40 }, () => ({ role: "user", content: pick(`${B62} -_:/=+.`, 100_000) })) };
-    const started = performance.now();
-    findSecrets(body);
-    expect(performance.now() - started).toBeLessThan(1_500);
+  it("scans large prompts in time linear in their size", async () => {
+    const messages = Array.from({ length: 40 }, () => ({
+      role: "user", content: pick(`${B62} -_:/=+.`, 100_000),
+    }));
+    const small = {
+      messages: messages.map(({ role, content }) => ({ role, content: content.slice(0, content.length / 8) })),
+    };
+    const large = { messages };
+    await expectLinearGrowth(() => findSecrets(small), () => findSecrets(large), 1_500);
   });
 
-  // Cloud review 2026-11-03, B3, measured on this file's own findSecrets before the fix:
-  // 1.1 MB of private-key headers with no END took 4,651 ms (each header's lazy block
-  // search read up to 16 KB ahead), and 1.05 MB of one AWS key repeated took 3,219 ms and
-  // 2.1 MB took 8,498 ms (every match was compared with every earlier one). Tool output
-  // stays in the conversation, so one hostile result slowed every later call.
-  const BEGIN = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
-  const END = ["-----END ", "PRIVATE KEY-----"].join("");
-  //
-  // Both bugs were SUPER-LINEAR, and that is what these pin. A stopwatch limit could not
-  // tell them from a busy machine: under the pre-push suite the fixed redactor took
-  // 1,609 and 1,677 ms against a 1,500 ms limit (2026-11-21) and blocked a release push.
-  // A ratio can: load slows both sizes alike, so 8x the input costs about 8x the time
-  // when the scan is linear, and far more when it is not. Checked against the pre-fix
-  // code (8c91b99~1): the repeated-key test measured 47x there.
-  const median = (run: () => unknown) => {
-    const t: number[] = [];
-    for (let i = 0; i < 3; i++) {
-      const s = performance.now();
-      run();
-      t.push(performance.now() - s);
-    }
-    return t.sort((a, b) => a - b)[1] ?? Number.POSITIVE_INFINITY;
-  };
-  const growth = (build: (n: number) => () => unknown, small: number) => {
-    const a = build(small);
-    const b = build(small * 8);
-    a();
-    return median(b) / Math.max(median(a), 1);
-  };
-  const LINEAR_8X = 14;
-  // The header bug was NOT super-linear: each bare header read a fixed 16 KB ahead, a big
-  // constant per header, so a ratio cannot see it (it passed against 8c91b99~1). It keeps
-  // a time limit, set far from both ends: the fixed scan measured 81-99 ms here
-  // (2026-11-21), the old one 4,651-7,100 ms. 2 s is 20x the first and under half the second.
-  it("scans 1.1 MB of private-key headers with no END quickly", () => {
-    const text = `${BEGIN}\n`.repeat(39_286);
-    const started = performance.now();
-    const found = findSecrets(prompt(text));
-    expect(performance.now() - started).toBeLessThan(2_000);
-    expect(found).toHaveLength(39_286);
+  // The old PEM search read a fixed 16 KB ahead per bare header. That still scales
+  // linearly, so keep a CPU budget between the fixed scan (~100 ms) and the old one (>4 s).
+  it("scans 1.1 MB of private-key headers with no END quickly", async () => {
+    const begin = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+    const body = prompt(`${begin}\n`.repeat(39_286));
+    expect(findSecrets(body)).toHaveLength(39_286);
+    await expectWithinBudget(() => findSecrets(body), 2_000);
   });
-  it("scans one real-looking key repeated in time linear in its count, through the redactor too", () => {
+
+  // Comparing each match with all preceding matches used to make this fixture quadratic.
+  // Keep the 100,000-match correctness checks and time both entry points at 6,250 and 50,000.
+  it.each([
+    { name: "finder", scan: (body: ReturnType<typeof prompt>) => findSecrets(body), budget: 1_500 },
+    { name: "redactor", scan: (body: ReturnType<typeof prompt>) => redactSecrets(body, "k").findings, budget: 3_000 },
+  ])("scans repeated keys in linear time through the $name", async ({ scan, budget }) => {
     const key = KEYS.aws();
-    expect(findSecrets(prompt(`${key} `.repeat(100_000)))).toHaveLength(100_000);
-    expect(redactSecrets(prompt(`${key} `.repeat(100_000)), "k").findings).toHaveLength(100_000);
-    const find = growth((n) => { const body = prompt(`${key} `.repeat(n)); return () => findSecrets(body); }, 6_250);
-    expect(find, `find: 8x the keys cost ${find.toFixed(1)}x the time`).toBeLessThan(LINEAR_8X);
-    const redact = growth((n) => { const body = prompt(`${key} `.repeat(n)); return () => redactSecrets(body, "k"); }, 6_250);
-    expect(redact, `redact: 8x the keys cost ${redact.toFixed(1)}x the time`).toBeLessThan(LINEAR_8X);
+    const body = (n: number) => prompt(`${key} `.repeat(n));
+    const small = body(6_250);
+    const large = body(50_000);
+    await expectLinearGrowth(() => scan(small), () => scan(large), budget);
+    expect(scan(body(100_000))).toHaveLength(100_000);
   });
-  it("many keys of several kinds, interleaved, quickly", () => {
+
+  it("scans interleaved keys of several kinds in linear time", async () => {
     const keys = [KEYS.aws(), KEYS.github(), KEYS.google(), KEYS.telegram(), KEYS.passcontrol_control()];
-    const text = Array.from({ length: 60_000 }, (_, i) => keys[i % keys.length]).join(" ");
-    const started = performance.now();
-    expect(findSecrets(prompt(text))).toHaveLength(60_000);
-    expect(performance.now() - started).toBeLessThan(1_500);
+    const body = (n: number) => prompt(Array.from({ length: n }, (_, i) => keys[i % keys.length]).join(" "));
+    const small = body(7_500);
+    const large = body(60_000);
+    expect(findSecrets(large)).toHaveLength(60_000);
+    await expectLinearGrowth(() => findSecrets(small), () => findSecrets(large), 1_500);
   });
 });
 
