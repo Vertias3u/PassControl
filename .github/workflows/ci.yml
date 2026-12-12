@@ -168,7 +168,16 @@ jobs:
 
       - name: Fresh local setup smoke test
         run: |
-          npm run cli -- setup --no-open
+          # Keygen requires a terminal and prints the offline root seed once.
+          (
+            transcript=$(mktemp "$RUNNER_TEMP/setup.XXXXXXXX")
+            trap 'rm -f "$transcript"' EXIT
+            script -qec 'npm run cli -- setup --no-open' /dev/null >"$transcript" 2>&1 || {
+              status=$?
+              LC_ALL=C sed 's/PASSCONTROL_PQ_ROOT_SEED=.*/PASSCONTROL_PQ_ROOT_SEED=[redacted]/' "$transcript" || true
+              exit "$status"
+            }
+          )
           npm run cli -- doctor --fix
           npm run cli -- stop
 
