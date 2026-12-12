@@ -172,8 +172,14 @@ jobs:
           (
             transcript=$(mktemp "$RUNNER_TEMP/setup.XXXXXXXX")
             trap 'rm -f "$transcript"' EXIT
-            script -qec 'npm run cli -- setup --no-open' /dev/null >"$transcript" 2>&1 || {
+            # Keep keygen's stderr on the PTY, but give setup EOF inside it so
+            # seed.mjs won't prompt. Supply a password so it won't print one.
+            DEV_USER_PASSWORD=$(openssl rand -hex 24)
+            export DEV_USER_PASSWORD
+            timeout --kill-after=10s 12m script -qec 'npm run cli -- setup --no-open </dev/null' /dev/null \
+              </dev/null >"$transcript" 2>&1 || {
               status=$?
+              if [[ "$status" == 124 ]]; then echo "Local setup timed out after 12 minutes" >&2; fi
               LC_ALL=C sed 's/PASSCONTROL_PQ_ROOT_SEED=.*/PASSCONTROL_PQ_ROOT_SEED=[redacted]/' "$transcript" || true
               exit "$status"
             }
